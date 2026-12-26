@@ -1,3 +1,14 @@
+## [0.2.0] - 2026-12-26
+
+- Connect without publishing a UDP port. Choose public or private relays independently of rendezvous discovery, or keep a direct IPv4 route.
+- Inspect accessible machines, connection paths and persistent Hour, Day and Week charts in the Hydra session pane.
+- Check the live link path and revoke pairing in machine settings without deleting the machine.
+- Guide an agent through setup and recovery with the bundled hydra-provision skill.
+- Close active channels when a machine loses its pairing. Reconnecting never repeats input from an earlier connection.
+- Change routes with a fresh invitation for the same parent and machine. Upgrade, roll back or remove services without deleting the machine identity or remote files.
+- Let Pi supervise a locally verified parent on Linux without systemd.
+- Use the Pi data directory when the server has no explicit parent path.
+
 ## [0.1.1] - 2026-12-26
 
 - Add an agent guide for `rcarmo.hydra:agent-guide` in Pi Roam’s built-in Docs.

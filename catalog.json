@@ -240,7 +240,7 @@
       "pluginName": "rcarmo.hydra",
       "packageName": "pi-roam-hydra",
       "title": "Hydra",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "description": "Connect Linux machines to Pi Roam over Iroh with a single-use installation command.",
       "icon": "settings_ethernet",
       "iconSvg": "plugins/hydra/icon.svg",
@@ -252,8 +252,14 @@
         "web"
       ],
       "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
         "pi.environments",
-        "pi.harness"
+        "pi.harness",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
       ],
       "tags": [
         "iroh",
@@ -607,7 +613,7 @@
       "pluginName": "rcarmo.scheduler",
       "packageName": "@rcarmo/pi-roam-plugin-scheduler",
       "title": "Scheduler",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "description": "Cron and one-shot scheduled agent prompts and shell scripts with IANA timezones, quiet-hour gates, per-task model overrides, Preferences defaults, and a session Scheduler pane.",
       "icon": "calendar_month",
       "iconSvg": "plugins/scheduler/icon.svg",
@@ -700,7 +706,7 @@
       "pluginName": "rcarmo.systemmap",
       "packageName": "@rcarmo/pi-roam-plugin-systemmap",
       "title": "System Map",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "description": "Trace connections on shared system maps with live cursors, highlights and agent tools.",
       "icon": "lan",
       "iconSvg": "plugins/systemmap/icon.svg",

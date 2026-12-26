@@ -82,6 +82,31 @@ export function parseCronExpression(expression: string): ParsedCron {
 	};
 }
 
+// February counts as 29 days: leap years make Feb 29 possible, Feb 30 never is.
+const DAYS_IN_MONTH: readonly number[] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Rejects expressions whose day-of-month can never occur in the selected
+ * months (e.g. Apr 31, Feb 30). With both DOM and DOW restricted, POSIX OR
+ * semantics let the weekday fire on its own, so those stay valid.
+ */
+function impossibleCronDate(cron: ParsedCron, expression: string): Error | null {
+	if (cron.domWildcard || !cron.dowWildcard) return null;
+	const possible = [...cron.months].some((month) =>
+		[...cron.daysOfMonth].some((day) => day <= DAYS_IN_MONTH[month - 1]!),
+	);
+	return possible
+		? null
+		: new Error(
+				`Cron expression "${expression}" can never fire: that day of month does not exist in the selected month(s).`,
+			);
+}
+
+export function assertCronDatePossible(expression: string): void {
+	const error = impossibleCronDate(parseCronExpression(expression), expression);
+	if (error) throw error;
+}
+
 export function isValidIanaTimezone(tz: string): boolean {
 	if (!tz || typeof tz !== "string") return false;
 	try {
@@ -181,17 +206,17 @@ export function parseClockHhMm(hhmm: string): number {
 }
 
 export function isInQuietHours(epochMs: number, timeZone: string, quiet?: QuietHoursWindow | null): boolean {
-	if (!quiet?.start || !quiet?.end) return false;
+	if (!quiet?.start || !quiet.end) return false;
 	const startMin = parseClockHhMm(quiet.start);
 	const endMin = parseClockHhMm(quiet.end);
 	if (startMin === endMin) return false;
 	const parts = getZonedParts(epochMs, timeZone);
-	const nowMin = parts.hour * 60 + parts.minute;
-	if (startMin < endMin) {
-		return nowMin >= startMin && nowMin < endMin;
-	}
-	// Overnight window (e.g. 23:00 -> 07:00)
-	return nowMin >= startMin || nowMin < endMin;
+	return isQuietMinute(parts.hour * 60 + parts.minute, startMin, endMin);
+}
+
+function isQuietMinute(minute: number, start: number, end: number): boolean {
+	// Equal endpoints mean no quiet hours; an overnight window wraps at midnight.
+	return start <= end ? minute >= start && minute < end : minute >= start || minute < end;
 }
 
 function matchesCronDay(cron: ParsedCron, day: number, weekday: number): boolean {
@@ -204,53 +229,107 @@ function matchesCronDay(cron: ParsedCron, day: number, weekday: number): boolean
 	return domMatch || dowMatch;
 }
 
-/**
- * Computes the next firing epoch timestamp strictly after `afterMs` in `timeZone`,
- * skipping quiet-hour windows when configured. Searches up to 366 days ahead.
- */
+const MINUTE_MS = 60_000;
+const MINUTES_PER_DAY = 24 * 60;
+const MAX_EPOCH_MS = 8.64e15;
+// 8 * 366 days covers any eight calendar years, including the 2096–2104 leap day gap.
+const SEARCH_HORIZON_MS = 8 * 366 * MINUTES_PER_DAY * MINUTE_MS;
+
+export function assertCronSearchTime(ms: number): void {
+	if (!Number.isFinite(ms) || Math.abs(ms) > MAX_EPOCH_MS) {
+		throw new RangeError("Cron search time must be a finite, representable epoch timestamp.");
+	}
+}
+
+// The runtime provides Temporal; the project's Node/TypeScript types do not.
+const { Temporal } = globalThis as typeof globalThis & {
+	Temporal: {
+		Instant: {
+			fromEpochMilliseconds(ms: number): {
+				toZonedDateTimeISO(zone: string): {
+					getTimeZoneTransition(direction: "next"): { epochMilliseconds: number } | null;
+				};
+			};
+		};
+	};
+};
+
+function nextTransitionMinute(ms: number, timeZone: string): number {
+	const transition = Temporal.Instant.fromEpochMilliseconds(ms)
+		.toZonedDateTimeISO(timeZone)
+		.getTimeZoneTransition("next");
+	return transition === null ? Infinity : Math.ceil(transition.epochMilliseconds / MINUTE_MS) * MINUTE_MS;
+}
+
+export function cronHorizonError(expression: string): Error {
+	return new Error(`No firing found for cron expression "${expression}" within the eight-year search window.`);
+}
+
+/** Preflight without walking the calendar. Only these two checks prove impossibility. */
+export function prepareCronSchedule(
+	expression: string,
+	timeZone: string,
+	quiet?: QuietHoursWindow | null,
+): { impossible: Error } | { nextAfter(afterMs: number): number | null } {
+	if (!isValidIanaTimezone(timeZone)) throw new Error(`Invalid IANA timezone "${timeZone}"`);
+	const cron = parseCronExpression(expression);
+	const quietStart = quiet ? parseClockHhMm(quiet.start) : 0;
+	const quietEnd = quiet ? parseClockHhMm(quiet.end) : 0;
+	const dateError = impossibleCronDate(cron, expression);
+	if (dateError) return { impossible: dateError };
+
+	const allowed: number[] = [];
+	const minutes = [...cron.minutes].sort((a, b) => a - b);
+	for (const hour of [...cron.hours].sort((a, b) => a - b)) {
+		for (const minute of minutes) {
+			const time = hour * 60 + minute;
+			if (!isQuietMinute(time, quietStart, quietEnd)) allowed.push(time);
+		}
+	}
+	if (allowed.length === 0) {
+		return {
+			impossible: new Error(
+				`Cron expression "${expression}" can never fire: quiet hours cover every matching time.`,
+			),
+		};
+	}
+
+	return {
+		nextAfter(afterMs) {
+			assertCronSearchTime(afterMs);
+			let candidateMs = (Math.floor(afterMs / MINUTE_MS) + 1) * MINUTE_MS;
+			const maxMs = Math.min(candidateMs + SEARCH_HORIZON_MS, MAX_EPOCH_MS);
+			let transitionMs = -Infinity;
+
+			while (candidateMs <= maxMs) {
+				const p = getZonedParts(candidateMs, timeZone);
+				const time = p.hour * 60 + p.minute;
+				const nextTime =
+					cron.months.has(p.month) && matchesCronDay(cron, p.day, p.weekday)
+						? allowed.find((minute) => minute >= time)
+						: undefined;
+				if (nextTime === time) return candidateMs;
+
+				// Wall minutes advance one-for-one with epoch minutes while the offset
+				// is constant. Recheck at the first epoch minute on the new offset,
+				// even when the proposed destination appears to have the right time.
+				if (candidateMs >= transitionMs) transitionMs = nextTransitionMinute(candidateMs, timeZone);
+				const jumpMs = candidateMs + ((nextTime ?? MINUTES_PER_DAY) - time) * MINUTE_MS;
+				candidateMs = Math.min(jumpMs, transitionMs);
+			}
+			return null;
+		},
+	};
+}
+
+/** Search epoch-minute boundaries strictly after `afterMs`, up to eight years ahead. */
 export function nextCronFireMs(
 	expression: string,
 	timeZone: string,
 	afterMs: number,
 	quiet?: QuietHoursWindow | null,
 ): number | null {
-	if (!isValidIanaTimezone(timeZone)) {
-		throw new Error(`Invalid IANA timezone "${timeZone}"`);
-	}
-	const cron = parseCronExpression(expression);
-	if (quiet?.start && quiet?.end) {
-		parseClockHhMm(quiet.start);
-		parseClockHhMm(quiet.end);
-	}
-
-	const MINUTE_MS = 60_000;
-	let candidateMs = (Math.floor(afterMs / MINUTE_MS) + 1) * MINUTE_MS;
-	const maxMs = candidateMs + 366 * 24 * 60 * MINUTE_MS;
-
-	while (candidateMs <= maxMs) {
-		const p = getZonedParts(candidateMs, timeZone);
-		if (!cron.months.has(p.month)) {
-			// Advance by 12 hours when month doesn't match, then snap when close.
-			candidateMs += (24 - p.hour) * 60 * MINUTE_MS - p.minute * MINUTE_MS;
-			continue;
-		}
-		if (!matchesCronDay(cron, p.day, p.weekday)) {
-			candidateMs += (24 - p.hour) * 60 * MINUTE_MS - p.minute * MINUTE_MS;
-			continue;
-		}
-		if (!cron.hours.has(p.hour)) {
-			candidateMs += (60 - p.minute) * MINUTE_MS;
-			continue;
-		}
-		if (!cron.minutes.has(p.minute)) {
-			candidateMs += MINUTE_MS;
-			continue;
-		}
-		if (quiet && isInQuietHours(candidateMs, timeZone, quiet)) {
-			candidateMs += MINUTE_MS;
-			continue;
-		}
-		return candidateMs;
-	}
-	return null;
+	assertCronSearchTime(afterMs);
+	const schedule = prepareCronSchedule(expression, timeZone, quiet);
+	return "impossible" in schedule ? null : schedule.nextAfter(afterMs);
 }

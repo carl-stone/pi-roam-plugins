@@ -299,7 +299,7 @@ export default defineFacet((host, self) => {
 					const nowMs = Date.now();
 					const s = ensureStore(runtime.value.dataDir);
 					const due = s.claimDueTasks(nowMs);
-					for (const claimed of due) {
+					for (const claimed of due.claimed) {
 						if (ctx.abortSignal?.aborted) break;
 						await executeTaskAttempt(runtime.value.host, things, s, claimed.task, {
 							runId: claimed.runId,
@@ -307,6 +307,16 @@ export default defineFacet((host, self) => {
 							trigger: "schedule",
 							leaseToken: claimed.leaseToken,
 						});
+					}
+
+					if (ctx.abortSignal?.aborted) return;
+					const repair = s.repairCronSchedules(Date.now());
+					if (due.changed || repair.changed) bumpRevision();
+					const reported = new Set<string>();
+					for (const { taskId, error } of [...due.issues, ...repair.issues]) {
+						if (reported.has(taskId)) continue;
+						reported.add(taskId);
+						reportError(`rcarmo.scheduler: schedule for task ${taskId}`, error, BACKGROUND_CONTEXT);
 					}
 
 					for (const job of registeredJobs) {

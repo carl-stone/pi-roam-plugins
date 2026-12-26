@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.9] - 2026-12-26
+
+- Search up to eight years for a cron firing so Feb 29 schedules work across non-leap centuries. Find matches on both sides of clock changes and reject impossible dates or quiet hours that cover every firing.
+- Preserve the next firing when editing a task’s name or other non-scheduling fields. Repair older tasks with no next run in batches after dispatching due tasks. Disable only schedules that provably cannot fire; report and retry unresolved schedules.
+
 ## [0.2.8] - 2026-12-26
 
 - Add an agent guide for `rcarmo.scheduler:agent-guide` in Pi Roam’s built-in Docs.

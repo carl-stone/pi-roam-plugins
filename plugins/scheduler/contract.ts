@@ -21,6 +21,7 @@ import { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness
 import { schedulerPlugin } from "./plugin.ts";
 
 export {
+	assertCronDatePossible,
 	defaultSystemTimezone,
 	getZonedParts,
 	isInQuietHours,

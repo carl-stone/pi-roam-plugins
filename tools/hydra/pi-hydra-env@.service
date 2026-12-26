@@ -5,10 +5,13 @@ Description=Hydra pi-env channel
 ExitType=cgroup
 Environment=SHELL=/bin/sh
 User=pi-hydra
+Group=pi-hydra
 WorkingDirectory=/var/lib/pi-hydra
 Environment=HOME=/var/lib/pi-hydra
+UMask=0077
 NoNewPrivileges=yes
+CapabilityBoundingSet=
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-ExecStart=/usr/local/lib/pi-hydra/run-env
+ExecStart=/usr/local/lib/pi-hydra/current/run-env
