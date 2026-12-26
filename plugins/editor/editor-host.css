@@ -211,89 +211,21 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	color: var(--semantic-color-text-secondary);
 }
 
-/* Editable properties (View mode, writable files): value/rename buttons, pill editor,
- * add-property form, and complex/TOML notice. Controls themselves are Elanor components
- * or the semantic-token native picker styled in `editor.module.css`. */
-[data-editor-frontmatter-value] {
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-x-small);
+/* Writable properties use host controls with a wrapping form in the value cell. */
+[data-editor-frontmatter-structured] {
+	container: editor-properties / inline-size;
 }
 
-[data-editor-frontmatter-value] > :first-child {
-	flex: 1 1 auto;
-	min-inline-size: 0;
-}
-
-[data-editor-frontmatter-value] > input[type="checkbox"]:first-child {
-	flex: none;
-}
-
-button[data-editor-frontmatter-label],
-[data-editor-frontmatter-value-button] {
-	appearance: none;
-	min-inline-size: 0;
-	margin: 0;
-	padding: 2px 4px;
-	border: var(--semantic-dimension-border-width-default) solid transparent;
-	border-radius: var(--semantic-dimension-radius-small);
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	text-align: start;
-	cursor: pointer;
-}
-
-[data-editor-frontmatter-value-button] {
-	overflow-wrap: anywhere;
-}
-
-button[data-editor-frontmatter-label] {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-[data-editor-frontmatter-pill] {
-	gap: 2px;
-}
-
-[data-editor-frontmatter-add-form] > input[type="checkbox"] {
-	flex: none;
-}
-
-@media (hover: hover) {
-	button[data-editor-frontmatter-label]:hover,
-	[data-editor-frontmatter-value-button]:hover {
-		background-color: var(--semantic-color-background-fill-ghost-neutral-hover);
-	}
-}
-
-button[data-editor-frontmatter-label]:focus-visible,
-[data-editor-frontmatter-value-button]:focus-visible {
-	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
-	outline-offset: 0;
-}
-
-[data-editor-frontmatter-pill] button {
-	inline-size: 18px;
-	block-size: 18px;
-	min-inline-size: 18px;
-	min-block-size: 18px;
-	margin-inline-end: -5px;
-	padding: 0;
-	color: inherit;
-}
-
-[data-editor-frontmatter-list-editor] {
+[data-editor-frontmatter-structured] [data-editor-frontmatter-value] {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
 }
 
-[data-editor-frontmatter-list-editor] > :last-child {
-	flex: 1 1 8rem;
+[data-editor-frontmatter-pill] {
+	gap: 2px;
+	overflow-wrap: anywhere;
 	min-inline-size: 0;
 }
 
@@ -301,20 +233,17 @@ button[data-editor-frontmatter-label]:focus-visible,
 	padding-block: 4px;
 }
 
-[data-editor-frontmatter-add-form] {
+[data-editor-frontmatter-pending] {
 	display: flex;
+	flex: 1 1 100%;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
 	padding-block: 4px;
 }
 
-[data-editor-frontmatter-add-form] > :nth-child(1),
-[data-editor-frontmatter-add-form] > :nth-child(3) {
-	flex: 1 1 9rem;
-	min-inline-size: 0;
-}
-
+[data-editor-frontmatter-confirm],
 [data-editor-frontmatter-notice],
 [data-editor-frontmatter-error] {
 	margin: 0;
@@ -328,15 +257,15 @@ button[data-editor-frontmatter-label]:focus-visible,
 	color: var(--semantic-color-text-negative);
 }
 
-@media (max-width: 480px) {
-	[data-editor-frontmatter-row] {
-		grid-template-columns: minmax(5.5rem, 7.5rem) minmax(0, 1fr);
-		gap: var(--semantic-dimension-space-gap-small);
-	}
+[data-editor-frontmatter-confirm],
+[data-editor-frontmatter-pending] [data-editor-frontmatter-error] {
+	flex-basis: 100%;
+}
 
-	[data-editor-frontmatter-add-form] > :nth-child(1),
-	[data-editor-frontmatter-add-form] > :nth-child(3) {
-		flex-basis: 100%;
+@container editor-properties (width < 27rem) {
+	[data-editor-frontmatter-row] {
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--semantic-dimension-space-gap-x-small);
 	}
 }
 

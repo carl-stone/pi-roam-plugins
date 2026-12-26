@@ -2,6 +2,7 @@
 // and imperative `buildFrontmatterElement` for `pi.files.markdown`), with property-type icons, bold field names,
 // formatted dates, rounded tag pills, and Elanor horizontal lines (no outer box).
 
+import { Checkbox } from "@earendil-works/elanor-react";
 import {
 	type FrontmatterEntry,
 	type FrontmatterFieldKind,
@@ -186,7 +187,7 @@ export function renderFrontmatterEntryValue(entry: FrontmatterEntry) {
 	if (entry.kind === "date" || entry.kind === "datetime") {
 		return (
 			<span data-editor-frontmatter-date="">
-				<span>{formatFrontmatterDate(scalar)}</span>
+				<span title={scalar}>{formatFrontmatterDate(scalar)}</span>
 				<span data-editor-frontmatter-calendar="">
 					<CalendarIcon />
 				</span>
@@ -196,14 +197,9 @@ export function renderFrontmatterEntryValue(entry: FrontmatterEntry) {
 	if (entry.kind === "checkbox") {
 		const checked = scalar.toLowerCase() === "true";
 		return (
-			<input
-				aria-label={entry.key}
-				checked={checked}
-				data-editor-frontmatter-bool=""
-				disabled
-				readOnly
-				type="checkbox"
-			/>
+			<Checkbox.Root aria-label={entry.key} checked={checked} data-editor-frontmatter-bool="" disabled>
+				<Checkbox.Indicator />
+			</Checkbox.Root>
 		);
 	}
 	if (entry.kind === "link") {
@@ -222,8 +218,8 @@ export function FrontmatterProperties({ frontmatter }: { readonly frontmatter: P
 	return (
 		<div data-editor-frontmatter={frontmatter.format}>
 			<dl data-editor-frontmatter-fields="">
-				{frontmatter.entries.map((entry) => (
-					<div data-editor-frontmatter-row="" key={entry.key}>
+				{frontmatter.entries.map((entry, index) => (
+					<div data-editor-frontmatter-row="" key={`${index}-${entry.key}`}>
 						<dt data-editor-frontmatter-key="">
 							<span data-editor-frontmatter-icon="">
 								<FrontmatterFieldIcon kind={entry.kind} />

@@ -24,7 +24,7 @@ import {
 	EditorVimPreference,
 	EditorWhitespacePreference,
 } from "../contract.ts";
-import { EditorPane, editorPaneRoute, encodeShowPartSpot } from "../contract.web.ts";
+import { EditorPane, editorPaneKey, editorPaneRoute, encodeShowPartSpot } from "../contract.web.ts";
 import editorWeb, { EditorFileViewer, EditorIcon, EditorPaneCloseWatcher, EditorSidePane } from "../web.tsx";
 
 const pi = ids.workspace("pi");
@@ -35,11 +35,13 @@ const NOOP = () => {};
 
 function ViewerTestHarness({
 	hidden,
+	closeKey,
 	path,
 	name,
 	onStatus,
 }: {
 	readonly hidden?: boolean;
+	readonly closeKey?: string;
 	readonly path: string;
 	readonly name: string;
 	readonly onStatus: (st: ViewerStatus) => void;
@@ -56,6 +58,7 @@ function ViewerTestHarness({
 			<div data-files-shown="rcarmo.editor.edit" style={{ flex: "1 1 0", minBlockSize: 0 }}>
 				<div data-files-viewer-wrapper="" hidden={hidden}>
 					<EditorFileViewer
+						closeKey={closeKey}
 						file={{
 							name,
 							path,
@@ -886,7 +889,7 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 		const labels = [...fm.querySelectorAll("[data-editor-frontmatter-label]")].map((el) => el.textContent);
 		assert.deepEqual(labels, ["title", "created", "updated", "tags"], "renders bold property labels");
 		assert.equal(fm.querySelectorAll("[data-editor-frontmatter-icon] svg").length, 4, "renders property-type icons");
-		const pills = [...fm.querySelectorAll("[data-editor-frontmatter-pill]")].map((el) => el.textContent);
+		const pills = [...fm.querySelectorAll("[data-editor-frontmatter-item-text]")].map((el) => el.textContent);
 		assert.deepEqual(pills, ["3dprinting", "flashforge", "orcaslicer", "reviews"], "renders rounded tag pills");
 		assert.match(fm.textContent ?? "", /07\/07\/2026, 09:48 PM/, "formats ISO timestamps cleanly");
 		assert.match(preview.textContent ?? "", /Section Heading/);
@@ -1145,9 +1148,19 @@ it("closes exact Editor paths once per area for each event ID and timestamp", as
 	assert.deepEqual(page.errors, []);
 });
 
-async function openMarkdownEditor(initial: string): Promise<{ disk: () => string }> {
+async function openMarkdownEditor(initial: string, writable = true) {
+	const part = EditorPane.part;
+	const spot = { machine: testMachine, path: "/workspace/note.md" };
+	const note = sidePaneId(part, editorPaneRoute.format(spot));
+	const active = sidePaneId(part, editorPaneRoute.format({ ...spot, path: "/workspace/another.md" }));
+	const { tabs, closed } = tabArea(active, [note]);
+	let emit: ((value: { id: number }) => void) | undefined;
+	let closeId = 0;
+	let mtime = 1000;
+	let saves = 0;
+	let waitToSave: Promise<void> | undefined;
 	let diskContent = initial;
-	let diskSha = "sha256_frontmatter_0001";
+	let diskSha = "sha256_frontmatter_1000";
 	let status: ViewerStatus = { kind: "loading" };
 	page = await pageStandIns(
 		{
@@ -1158,6 +1171,19 @@ async function openMarkdownEditor(initial: string): Promise<{ disk: () => string
 				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Frontmatter demo" }],
 			},
 			serve: [
+				{
+					session: testSession,
+					serve: (host) =>
+						host.serve(
+							EditorPaneClose,
+							(_params, _principal, _admitted, self) => {
+								const event = self.events<{ id: number }>();
+								emit = (value) => event.emit(value);
+								return { requested: () => event };
+							},
+							{ admit: () => constant(allow({ granted: ["read"] })) },
+						),
+				},
 				{
 					serve: (host) => {
 						host.serve(
@@ -1174,9 +1200,9 @@ async function openMarkdownEditor(initial: string): Promise<{ disk: () => string
 									path,
 									content: diskContent,
 									size: diskContent.length,
-									mtimeMs: 1000,
+									mtimeMs: mtime,
 									sha256: diskSha,
-									writable: true,
+									writable,
 								}),
 								resolveMarkdownTarget: async ({ path }) => ({
 									machine: testMachine,
@@ -1190,17 +1216,25 @@ async function openMarkdownEditor(initial: string): Promise<{ disk: () => string
 									size: 0,
 									base64: "",
 								}),
-								saveFile: async ({ path, content, expectedSha256 }) => {
-									assert.equal(expectedSha256, diskSha);
+								saveFile: async ({ path, content, expectedSha256, expectedMtimeMs }) => {
+									assert.equal(writable, true);
+									assert.equal(path, spot.path);
+									saves++;
+									await waitToSave;
+									if (expectedSha256 !== diskSha || expectedMtimeMs !== mtime) {
+										return {
+											ok: false as const,
+											conflict: true as const,
+											error: "Fixture changed on disk",
+											remoteContent: diskContent,
+											remoteSha256: diskSha,
+											remoteMtimeMs: mtime,
+										};
+									}
 									diskContent = content;
-									diskSha = "sha256_frontmatter_0002";
-									return {
-										ok: true as const,
-										path,
-										size: content.length,
-										mtimeMs: 2000,
-										sha256: diskSha,
-									};
+									mtime++;
+									diskSha = `sha256_frontmatter_${mtime}`;
+									return { ok: true as const, path, size: content.length, mtimeMs: mtime, sha256: diskSha };
 								},
 							}),
 							{ admit: () => constant(allow({})) },
@@ -1225,14 +1259,14 @@ async function openMarkdownEditor(initial: string): Promise<{ disk: () => string
 		},
 		context,
 	);
+	const onStatus = (st: ViewerStatus) => {
+		status = st;
+	};
 	page.render(
-		<ViewerTestHarness
-			name="note.md"
-			onStatus={(st) => {
-				status = st;
-			}}
-			path="/workspace/note.md"
-		/>,
+		<TestSessionTabsProvider value={tabs}>
+			<ViewerTestHarness closeKey={editorPaneKey(spot)} name="note.md" onStatus={onStatus} path={spot.path} />
+			<EditorPaneCloseWatcher session={testSession} />
+		</TestSessionTabsProvider>,
 	);
 	await waitFor(() => {
 		assert.equal(status.kind, "shown");
@@ -1240,130 +1274,214 @@ async function openMarkdownEditor(initial: string): Promise<{ disk: () => string
 	});
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!);
 	await waitFor(() => assert.ok(document.querySelector("[data-editor-markdown-preview]") !== null));
-	return { disk: () => diskContent };
+	return {
+		disk: () => diskContent,
+		saves: () => saves,
+		remote: (content: string) => {
+			diskContent = content;
+			mtime++;
+			diskSha = `sha256_frontmatter_${mtime}`;
+		},
+		pauseSaveUntil: (promise: Promise<void>) => {
+			waitToSave = promise;
+		},
+		requestClose: async (removable: boolean) => {
+			const expect = [...closed, removable ? [active, note] : [active]];
+			await waitFor(() => assert.equal(Boolean(emit), true));
+			emit!({ id: ++closeId });
+			await waitFor(() => assert.deepEqual(closed, expect));
+		},
+	};
 }
 
-it("edits frontmatter properties in View mode and saves through the draft flow", async () => {
+function propertyForm() {
+	return document.querySelector<HTMLElement>("[data-editor-frontmatter-pending]")!;
+}
+
+function propertyInput(selector: string) {
+	return propertyForm().querySelector<HTMLInputElement>(selector)!;
+}
+
+const editorStatus = () => document.querySelector("[data-editor-status]")?.getAttribute("data-editor-status");
+const saveButton = () => document.querySelector<HTMLButtonElement>("[data-editor-save] button")!;
+const propertyAction = (key: string, action = "edit") =>
+	document.querySelector<HTMLButtonElement>(`[data-editor-frontmatter-${action}="${key}"]`)!;
+
+it("applies explicit property edits, preserves list and scalar tokens, then saves the exact draft", async () => {
 	const initial = [
 		"---",
-		"title: Note",
+		"title: 'Note' # title",
 		"created: 2026-07-07",
-		"updated: 2026-07-07T21:48:00",
-		"done: false",
-		"tags:",
-		"  - alpha",
+		'updated: "2026-07-07T21:48:00.0020300+02:00"',
+		"done: False",
+		"link: https://example.com/note",
+		"values: [true, \"true\", '', 10, true, ] # keep",
 		"---",
 		"",
 		"# Heading",
 		"",
-	].join("\n");
+	].join("\r\n");
 	const { disk } = await openMarkdownEditor(initial);
-	const activePage = page!;
-	const fm = () => document.querySelector<HTMLElement>("[data-editor-frontmatter]")!;
+	const { screen, user } = page!;
+	const apply = () => user.click(within(propertyForm()).getByRole("button", { name: "Apply" }));
 
-	// Tags: click the value, add a pill with Enter, commit with a second Enter.
-	await activePage.user.click(fm().querySelector<HTMLButtonElement>('[data-editor-frontmatter-edit="tags"]')!);
-	const tagInput = await waitFor(() => {
-		const input = fm().querySelector<HTMLInputElement>("[data-editor-frontmatter-list-input]");
-		assert.ok(input !== null);
-		return input;
-	});
-	await activePage.user.type(tagInput, "gamma{Enter}");
-	await waitFor(() =>
-		assert.deepEqual(
-			[...fm().querySelectorAll("[data-editor-frontmatter-pill]")].map((el) => el.textContent?.replace("×", "")),
-			["alpha", "gamma"],
-		),
+	// The link remains navigable, with a separate edit action.
+	assert.equal(
+		screen.getByRole("link", { name: "https://example.com/note" }).getAttribute("href"),
+		"https://example.com/note",
 	);
-	await activePage.user.keyboard("{Enter}");
-	await waitFor(() => {
-		assert.equal(document.querySelector("[data-editor-status]")?.getAttribute("data-editor-status"), "dirty");
-		assert.ok(fm().querySelector('[data-editor-frontmatter-edit="tags"]') !== null);
-	});
+	assert.equal(Boolean(propertyAction("link").closest("a")), false);
+	await user.click(propertyAction("done"));
+	const box = within(propertyForm()).getByRole("checkbox", { name: "Edit done" });
+	await user.tab();
+	assert.equal(editorStatus(), "clean", "focus and blur never normalize False");
+	await apply();
+	assert.equal(editorStatus(), "clean", "applying an unchanged control is a no-op");
+	assert.equal(document.activeElement === propertyAction("done"), true);
+	await user.click(propertyAction("done"));
+	await user.click(within(propertyForm()).getByRole("checkbox", { name: "Edit done" }));
+	assert.equal(box.isConnected, false);
+	await apply();
 
-	// Date and datetime use native pickers; the datetime keeps its original seconds.
-	await activePage.user.click(fm().querySelector<HTMLButtonElement>('[data-editor-frontmatter-edit="created"]')!);
-	const dateInput = await waitFor(() => {
-		const input = fm().querySelector<HTMLInputElement>('[data-editor-frontmatter-native="date"]');
-		assert.ok(input !== null);
-		assert.equal(input.value, "2026-07-07");
-		return input;
-	});
-	fireEvent.change(dateInput, { target: { value: "2026-08-01" } });
-	fireEvent.keyDown(dateInput, { key: "Enter" });
-	await waitFor(() => assert.match(fm().textContent ?? "", /2026-08-01/));
+	await user.click(propertyAction("title", "rename"));
+	const rename = propertyInput('[data-editor-frontmatter-input="rename"]');
+	await user.clear(rename);
+	await user.type(rename, "headline{Enter}");
+	await waitFor(() => assert.equal(Boolean(propertyAction("headline", "rename")), true));
 
-	await activePage.user.click(fm().querySelector<HTMLButtonElement>('[data-editor-frontmatter-edit="updated"]')!);
-	const datetimeInput = await waitFor(() => {
-		const input = fm().querySelector<HTMLInputElement>('[data-editor-frontmatter-native="datetime-local"]');
-		assert.ok(input !== null);
-		assert.equal(input.value, "2026-07-07T21:48");
-		return input;
-	});
-	fireEvent.change(datetimeInput, { target: { value: "2026-08-02T10:30" } });
-	fireEvent.keyDown(datetimeInput, { key: "Enter" });
-	await waitFor(() => assert.match(fm().textContent ?? "", /08\/02\/2026, 10:30 AM/));
+	await user.click(propertyAction("updated"));
+	const datetime = propertyInput('[type="datetime-local"]');
+	assert.equal(datetime.value, "2026-07-07T21:48");
+	fireEvent.input(datetime, { target: { value: "2026-08-02T10:30" } });
+	await apply();
 
-	// Checkbox toggles in place, the title key renames inline, and done is then removed.
-	const doneBox = fm().querySelector<HTMLInputElement>('[data-editor-frontmatter-edit="done"]')!;
-	await activePage.user.click(doneBox);
-	await waitFor(() => assert.equal(doneBox.checked, true));
+	await user.click(propertyAction("values"));
+	await user.type(propertyInput('[data-editor-frontmatter-input="append"]'), "true, new");
+	await apply();
+	await user.click(propertyAction("1", "remove-item"));
+	await user.click(within(propertyForm()).getByRole("button", { name: "Cancel" }));
+	assert.equal(document.activeElement === propertyAction("1", "remove-item"), true);
+	await user.click(propertyAction("1", "remove-item"));
+	await user.click(within(propertyForm()).getByRole("button", { name: "Remove" }));
 
-	await activePage.user.click(fm().querySelector<HTMLButtonElement>('[data-editor-frontmatter-rename="title"]')!);
-	const renameInput = await waitFor(() => {
-		const input = fm().querySelector<HTMLInputElement>("[data-editor-frontmatter-rename-input]");
-		assert.ok(input !== null);
-		return input;
-	});
-	fireEvent.change(renameInput, { target: { value: "headline" } });
-	fireEvent.keyDown(renameInput, { key: "Enter" });
-	await waitFor(() => assert.ok(fm().querySelector('[data-editor-frontmatter-rename="headline"]') !== null));
-
-	await activePage.user.click(fm().querySelector<HTMLButtonElement>('[data-editor-frontmatter-remove="done"]')!);
-	await waitFor(() => assert.ok(fm().querySelector('[data-editor-frontmatter-edit="done"]') === null));
-
-	// Add a tags property, then save and verify the exact document on disk.
-	await activePage.user.click(activePage.screen.getByRole("button", { name: "Add property" }));
-	const nameInput = await waitFor(() => {
-		const input = fm().querySelector<HTMLInputElement>("[data-editor-frontmatter-add-name]");
-		assert.ok(input !== null);
-		return input;
-	});
-	await activePage.user.type(nameInput, "aliases");
-	fireEvent.change(fm().querySelector<HTMLSelectElement>("[data-editor-frontmatter-add-type]")!, {
-		target: { value: "tags" },
-	});
-	const valueInput = fm().querySelector<HTMLInputElement>(
-		"[data-editor-frontmatter-add-form] [data-editor-frontmatter-input]",
-	)!;
-	await activePage.user.type(valueInput, "one, two");
-	await activePage.user.click(activePage.screen.getByRole("button", { name: "Add" }));
-	await waitFor(() => assert.ok(fm().querySelector('[data-editor-frontmatter-edit="aliases"]') !== null));
-
-	await activePage.user.click(document.querySelector<HTMLButtonElement>("[data-editor-save] button")!);
-	await waitFor(() => {
-		assert.equal(document.querySelector("[data-editor-status]")?.getAttribute("data-editor-status"), "clean");
-	});
+	await user.click(screen.getByRole("button", { name: "Add property" }));
+	await user.type(propertyInput("[data-editor-frontmatter-add-name]"), "aliases");
+	const type = within(propertyForm()).getByRole("combobox", { name: "Property type" });
+	await user.click(type);
+	await user.keyboard("{Escape}");
+	await waitFor(() => assert.equal(type.getAttribute("aria-expanded"), "false"));
+	assert.equal(Boolean(propertyForm()), true, "Escape closes the Dropdown, not its form");
+	await user.click(type);
+	await user.click(await screen.findByRole("option", { name: "List" }));
+	await user.type(propertyInput('[data-editor-frontmatter-input="add"]'), "one, two");
+	await user.click(within(propertyForm()).getByRole("button", { name: "Add" }));
+	await user.click(saveButton());
+	await waitFor(() => assert.equal(editorStatus(), "clean"));
 	assert.equal(
 		disk(),
-		[
-			"---",
-			"headline: Note",
-			"created: 2026-08-01",
-			"updated: 2026-08-02T10:30:00",
-			"tags:",
-			"  - alpha",
-			"  - gamma",
-			"aliases:",
-			"  - one",
-			"  - two",
-			"---",
-			"",
-			"# Heading",
-			"",
-		].join("\n"),
+		initial
+			.replace("title:", "headline:")
+			.replace("False", "true")
+			.replace("2026-07-07T21:48", "2026-08-02T10:30")
+			.replace('true, "true",', "true, ")
+			.replace("10, true, ]", '10, true, "true", new, ]')
+			.replace("# keep\r\n---", "# keep\r\naliases:\r\n  - one\r\n  - two\r\n---"),
 	);
-	assert.deepEqual(activePage.errors, []);
+	assert.deepEqual(page!.errors, []);
+});
+
+it("protects unfinished edits in a background pane; Save, keyboard Save and View refuse without losing input", async () => {
+	const initial = "---\ntitle: Note\n---\n\nBody\n";
+	const { disk, requestClose, saves, pauseSaveUntil } = await openMarkdownEditor(initial);
+	const { screen, user } = page!;
+	await user.click(propertyAction("title"));
+	const input = propertyInput('[data-editor-frontmatter-input="scalar"]');
+	await user.clear(input);
+	await user.type(input, "New note");
+	await requestClose(false);
+	assert.equal(editorStatus(), "clean");
+	assert.equal(saveButton().disabled, false);
+	for (const action of [
+		async () => user.keyboard("{Control>}s{/Control}"),
+		async () => user.click(saveButton()),
+		async () => user.click(screen.getByRole("button", { name: "Revert" })),
+		async () => user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!),
+	]) {
+		await action();
+		assert.match(propertyForm().textContent ?? "", /Apply or cancel the open property edit first/);
+		assert.equal(input.value, "New note");
+		assert.equal(document.activeElement === input, true);
+		assert.equal(saves(), 0);
+	}
+	assert.equal(disk(), initial);
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(editorStatus(), "dirty"));
+	await requestClose(false);
+	const finish = Promise.withResolvers<void>();
+	pauseSaveUntil(finish.promise);
+	try {
+		await user.click(saveButton());
+		await waitFor(() => assert.equal(saves(), 1));
+		assert.equal(saveButton().disabled, true);
+		await requestClose(false);
+	} finally {
+		finish.resolve();
+	}
+	await waitFor(() => assert.equal(editorStatus(), "clean"));
+	assert.equal(disk(), initial.replace("title: Note", "title: New note"));
+	await requestClose(true);
+	assert.deepEqual(page!.errors, []);
+});
+
+it("refuses invalid native input, protects it from conflict actions, and only clears on explicit Apply", async () => {
+	const initial = "---\ntitle: Note\nrating: +4.50 # score\n---\n";
+	const { disk, remote, saves, requestClose } = await openMarkdownEditor(initial);
+	const { user, screen } = page!;
+	await user.click(propertyAction("title"));
+	await user.type(propertyInput('[data-editor-frontmatter-input="scalar"]'), " two{Enter}");
+	const newer = initial.replace("title: Note", "title: Remote");
+	remote(newer);
+	await user.click(saveButton());
+	await waitFor(() => assert.equal(Boolean(document.querySelector("[data-editor-conflict]")), true));
+
+	await user.click(propertyAction("rating"));
+	const rating = propertyInput('[type="number"]');
+	fireEvent.input(rating, { target: { value: "" } });
+	const apply = () => user.click(within(propertyForm()).getByRole("button", { name: "Apply" }));
+	await apply();
+	assert.match(propertyForm().textContent ?? "", /complete, valid value/);
+	await user.click(screen.getByRole("button", { name: "Reload disk" }));
+	await user.click(screen.getByRole("button", { name: "Overwrite remote" }));
+	assert.match(propertyForm().textContent ?? "", /complete, valid value/);
+	assert.match(propertyForm().textContent ?? "", /Apply or cancel/);
+	assert.equal(document.activeElement === rating, true);
+	assert.equal(saves(), 1);
+	assert.equal(disk(), newer);
+	await requestClose(false);
+	await user.keyboard("{Escape}");
+	await user.click(screen.getByRole("button", { name: "Reload disk" }));
+	await waitFor(() => assert.equal(editorStatus(), "clean"));
+	assert.match(document.querySelector("[data-editor-frontmatter]")?.textContent ?? "", /Remote/);
+
+	await user.click(propertyAction("rating"));
+	await user.click(within(propertyForm()).getByRole("button", { name: "Clear value" }));
+	assert.equal(editorStatus(), "clean");
+	await apply();
+	assert.equal(editorStatus(), "dirty");
+	await user.click(saveButton());
+	await waitFor(() => assert.equal(editorStatus(), "clean"));
+	assert.equal(disk(), newer.replace("+4.50", ""));
+	assert.deepEqual(page!.errors, []);
+});
+
+it("keeps properties readable without write access", async () => {
+	const { saves } = await openMarkdownEditor("---\ndone: true\nlink: https://example.com/note\n---\n", false);
+	assert.equal(editorStatus(), "readonly");
+	assert.equal(Boolean(saveButton()), false);
+	assert.equal(Boolean(propertyAction("done")), false);
+	assert.equal(page!.screen.getByRole("checkbox", { name: "done" }).getAttribute("aria-checked"), "true");
+	assert.equal(Boolean(page!.screen.getByRole("link", { name: "https://example.com/note" })), true);
+	assert.equal(saves(), 0);
 });
 
 it("adds a property to a Markdown file without frontmatter and refuses complex frontmatter", async () => {
@@ -1377,7 +1495,7 @@ it("adds a property to a Markdown file without frontmatter and refuses complex f
 	});
 	await activePage.user.type(nameInput, "status");
 	const valueInput = document.querySelector<HTMLInputElement>(
-		"[data-editor-frontmatter-add-form] [data-editor-frontmatter-input]",
+		'[data-editor-frontmatter-add-form] [data-editor-frontmatter-input="add"]',
 	)!;
 	await activePage.user.type(valueInput, "draft");
 	await activePage.user.click(activePage.screen.getByRole("button", { name: "Add" }));

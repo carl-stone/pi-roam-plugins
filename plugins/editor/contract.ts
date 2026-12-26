@@ -56,19 +56,6 @@ export {
 	tokenizeFrontmatterSpans,
 } from "./frontmatter.ts";
 export {
-	applyFrontmatterEdit,
-	type EditableFrontmatter,
-	type EditableFrontmatterEntry,
-	type FrontmatterEdit,
-	type FrontmatterEditFailure,
-	type FrontmatterEditResult,
-	frontmatterDateInputValue,
-	frontmatterDatetimeInputValue,
-	isValidFrontmatterKey,
-	mergeFrontmatterDatetimeInput,
-	parseEditableFrontmatter,
-} from "./frontmatter-edit.ts";
-export {
 	classifyLivePreviewLinkHref,
 	decodeSentinelImagePath,
 	EDITOR_IMAGE_SENTINEL_PREFIX,

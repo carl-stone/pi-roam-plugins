@@ -1,6 +1,17 @@
 // Pure YAML (`---`) and TOML (`+++`) Markdown frontmatter parser, Obsidian property type
 // classifier, and Shiki-aligned YAML tokenizer for `rcarmo.editor`.
 
+import {
+	DECIMAL,
+	frontmatterFence,
+	hasImplicitYamlType,
+	ISO_DATE,
+	ISO_DATETIME,
+	parseYamlProperties,
+	splitFrontmatterLines,
+	type YamlProperty,
+} from "./frontmatter-yaml.ts";
+
 export type FrontmatterFieldKind = "tags" | "list" | "date" | "datetime" | "checkbox" | "number" | "link" | "text";
 
 export interface FrontmatterEntry {
@@ -276,52 +287,90 @@ function parseTomlLines(lines: readonly string[]): FrontmatterEntry[] {
 	return entries;
 }
 
-/**
- * Extracts leading YAML (`---`) or TOML (`+++`) frontmatter from `markdown` when present at line 1.
- * Returns `null` when the document has no valid frontmatter block.
- */
+export function calendarDate(value: string): boolean {
+	const parts = ISO_DATE.exec(value);
+	if (!parts) return false;
+	const [, y, m, d] = parts;
+	const [year, month, day] = [Number(y), Number(m), Number(d)];
+	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	return (
+		year > 0 &&
+		month > 0 &&
+		month <= 12 &&
+		day > 0 &&
+		day <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]!
+	);
+}
+
+export function datetimeParts(value: string) {
+	const m = ISO_DATETIME.exec(value);
+	if (
+		!m ||
+		!calendarDate(value.slice(0, 10)) ||
+		Number(m[5]) > 23 ||
+		Number(m[6]) > 59 ||
+		(m[7] !== undefined && Number(m[7].slice(1, 3)) > 59)
+	)
+		return null;
+	const zone = m[8]?.trimStart();
+	if (zone && !/^z$/i.test(zone) && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(-2)) > 59)) return null;
+	return m;
+}
+
+export function editableDecimal(value: string): boolean {
+	// Leading zero integers can mean octal in some YAML readers.
+	return DECIMAL.test(value) && Number.isFinite(Number(value)) && !/^[-+]?0\d/.test(value);
+}
+
+/** Classification for the same source ranges used by the structured writer. */
+export function describeYamlProperty(entry: YamlProperty): FrontmatterEntry & { readonly valueEditable: boolean } {
+	const { key } = entry;
+	if (entry.style !== "scalar") {
+		const value = entry.items.map((item) => item.value);
+		return { key, value, kind: inferFrontmatterFieldKind(key, value), valueEditable: true };
+	}
+	const { value, quote } = entry.token;
+	let kind: FrontmatterFieldKind = "text";
+	let valueEditable = !/[\r\n]/.test(value);
+	if (calendarDate(value)) kind = "date";
+	else if (datetimeParts(value)) kind = "datetime";
+	else if (!quote && /^(?:true|false)$/i.test(value)) kind = "checkbox";
+	else if (!quote && editableDecimal(value)) kind = "number";
+	else if (/^https?:\/\/\S+$/i.test(value)) kind = "link";
+	else if (!quote && hasImplicitYamlType(value)) valueEditable = false;
+	return { key, value, kind, valueEditable };
+}
+
+/** Extracts a leading YAML or TOML block. The writer uses the same fence and YAML source model. */
 export function parseMarkdownFrontmatter(markdown: string): ParsedFrontmatter | null {
-	if (!markdown.startsWith("---") && !markdown.startsWith("+++")) {
-		return null;
-	}
-
-	const rawLines = markdown.split(/\r?\n/);
-	const openFence = rawLines[0]?.trim();
-	if (openFence !== "---" && openFence !== "+++") {
-		return null;
-	}
-
-	const format: "yaml" | "toml" = openFence === "+++" ? "toml" : "yaml";
-	let closeIdx = -1;
-	for (let i = 1; i < Math.min(rawLines.length, 200); i += 1) {
-		const candidate = rawLines[i]!.trim();
-		if (candidate === openFence || (format === "yaml" && candidate === "...")) {
-			closeIdx = i;
-			break;
-		}
-	}
-	if (closeIdx <= 0) {
-		return null;
-	}
-
-	const innerLines = rawLines.slice(1, closeIdx);
-	const entries = format === "yaml" ? parseYamlLines(innerLines) : parseTomlLines(innerLines);
-	if (entries.length === 0 && innerLines.some((l) => l.trim().length > 0 && !l.trim().startsWith("#"))) {
-		return null;
-	}
-
-	const rawBlock = rawLines.slice(0, closeIdx + 1).join("\n");
-	const body = rawLines
-		.slice(closeIdx + 1)
-		.join("\n")
-		.replace(/^\n+/, "");
-
+	const lines = splitFrontmatterLines(markdown);
+	const fence = frontmatterFence(lines);
+	if (!fence || fence.closeLine < 0) return null;
+	const { format, closeLine } = fence;
+	const innerLines = lines.slice(1, closeLine).map(({ text }) => text);
+	const properties = format === "yaml" && fence.simple ? parseYamlProperties(lines, closeLine) : null;
+	const entries: readonly FrontmatterEntry[] = properties
+		? properties.map((property) => {
+				const { key, value, kind } = describeYamlProperty(property);
+				return { key, value, kind };
+			})
+		: format === "yaml"
+			? parseYamlLines(innerLines)
+			: parseTomlLines(innerLines);
+	if (!properties && !entries.length && innerLines.some((line) => /^(?!#).+/.test(line.trim()))) return null;
 	return {
 		format,
 		entries,
-		rawBlock,
-		body,
-		endLine: closeIdx + 1,
+		rawBlock: lines
+			.slice(0, closeLine + 1)
+			.map(({ text }) => text)
+			.join("\n"),
+		body: lines
+			.slice(closeLine + 1)
+			.map(({ text, ending }) => text + ending)
+			.join("")
+			.replace(/^(?:\r\n|\r|\n)+/, ""),
+		endLine: closeLine + 1,
 	};
 }
 
@@ -430,7 +479,9 @@ export function tokenizeFrontmatterSpans(
 	const parsed = parseMarkdownFrontmatter(markdown);
 	if (!parsed) return null;
 
-	const lines = markdown.split(/\r?\n/, parsed.endLine);
+	const lines = splitFrontmatterLines(markdown)
+		.slice(0, parsed.endLine)
+		.map(({ text }) => text);
 	const spans: FrontmatterTokenSpan[] = [];
 
 	for (let idx = 0; idx < lines.length; idx += 1) {

@@ -193,8 +193,14 @@
 }
 
 .frontmatterInput {
-	inline-size: 100%;
+	flex: 1 1 8rem;
 	min-inline-size: 0;
+}
+
+.frontmatterKey {
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .frontmatterNative {
@@ -213,7 +219,7 @@
 	border-radius: var(--semantic-dimension-radius-small);
 	background: var(--semantic-color-background-fill-secondary);
 	color: var(--semantic-color-text-primary);
-	color-scheme: light dark;
+	color-scheme: inherit;
 	font: var(--semantic-typography-ui-primary);
 	font-variant-numeric: tabular-nums;
 }
@@ -238,32 +244,12 @@
 	outline-color: var(--semantic-color-focus-halo-negative);
 }
 
-.frontmatterSelect {
-	inline-size: auto;
-	flex: none;
-}
-
-.frontmatterCheckbox {
-	flex: none;
-	inline-size: 16px;
-	block-size: 16px;
-	margin: 0;
-	accent-color: var(--semantic-color-text-link, AccentColor);
-	cursor: pointer;
-}
-
-.frontmatterCheckbox:focus-visible {
-	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
-	outline-offset: 2px;
-}
-
 @media (forced-colors: active) {
 	.frontmatterNative {
 		border-color: ButtonBorder;
 	}
 
-	.frontmatterNative:focus-visible,
-	.frontmatterCheckbox:focus-visible {
+	.frontmatterNative:focus-visible {
 		outline-color: Highlight;
 	}
 }

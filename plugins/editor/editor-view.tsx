@@ -67,7 +67,8 @@ import {
 } from "./contract.ts";
 import { EditorPane, editorPaneKey } from "./contract.web.ts";
 import styles from "./editor.module.css";
-import { EditableFrontmatterProperties } from "./frontmatter-properties.tsx";
+import { applyFrontmatterEdit, type FrontmatterEdit } from "./frontmatter-edit.ts";
+import { EditableFrontmatterProperties, type PropertyInput } from "./frontmatter-properties.tsx";
 import { messages } from "./messages.ts";
 
 import { mayShareExcerpt } from "./share-context.ts";
@@ -312,6 +313,14 @@ interface RemoteConflictState {
 	readonly remoteMtimeMs: number;
 }
 
+interface PendingProperty {
+	readonly input: PropertyInput;
+	readonly target: string;
+	readonly snapshot: EditorFileSnapshot;
+	readonly source: string;
+	readonly epoch: number;
+}
+
 /**
  * `FileViewer` implementation (`rcarmo.editor.edit`) mounted inside Pi Roam's `FilePane`
  * and reused inside `EditorSidePane`.
@@ -337,6 +346,7 @@ export function EditorFileViewer({
 	readonly onNavigateWorkspaceFile?: (targetPath: string, resolvedMachine?: MachineId, targetLine?: number) => void;
 }) {
 	const rootRef = useRef<HTMLDivElement>(null);
+	const { t } = useMessages(messages);
 	const prefs = useEditorPreferences();
 	const side = useSessionSide();
 	const svcHold = useHeld(EditorService, {}, EMPTY_READ);
@@ -344,6 +354,12 @@ export function EditorFileViewer({
 
 	const [loaded, setLoaded] = useState<EditorFileSnapshot | null>(null);
 	const [draft, setDraft] = useState("");
+	const [loadedTarget, setLoadedTarget] = useState<string>();
+	const target = JSON.stringify([file.path, explicitMachine, explicitFolder]);
+	const [pending, setPending] = useState<PendingProperty | null>(null);
+	const [propertyError, setPropertyError] = useState<string>();
+	const [propertyBoundary, setPropertyBoundary] = useState<string>();
+	const draftProtected = useRef(false);
 	const [docEpoch, setDocEpoch] = useState(1);
 	const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
 	const [conflict, setConflict] = useState<RemoteConflictState | null>(null);
@@ -487,10 +503,19 @@ export function EditorFileViewer({
 		],
 	);
 
+	const blockedTarget =
+		loadedTarget !== undefined && loadedTarget !== target && (pending !== null || busy || draft !== loaded?.content);
 	useEffect(() => {
-		if (svcHold.kind === "loading") return;
+		if (blockedTarget || svcHold.kind === "loading" || draftProtected.current) return;
 		let cancelled = false;
 		onStatus({ kind: "loading" });
+
+		const canLoad = () => {
+			if (cancelled) return false;
+			if (!draftProtected.current) return true;
+			onStatus({ kind: "shown" });
+			return false;
+		};
 
 		const load = async () => {
 			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
@@ -507,7 +532,8 @@ export function EditorFileViewer({
 						},
 						BACKGROUND_CONTEXT,
 					);
-					if (cancelled) return;
+					if (!canLoad()) return;
+					setLoadedTarget(target);
 					setLoaded(snap);
 					setDraft(snap.content);
 					setConflict(null);
@@ -516,10 +542,11 @@ export function EditorFileViewer({
 					onStatus({ kind: "shown" });
 					return;
 				} catch (err) {
-					if (cancelled) return;
+					if (!canLoad()) return;
 					const fallbackText = await file.text(BACKGROUND_CONTEXT).catch(() => undefined);
-					if (cancelled) return;
+					if (!canLoad()) return;
 					if (fallbackText !== undefined) {
+						setLoadedTarget(target);
 						setLoaded({
 							machine: targetMachine ?? ("fallback" as MachineId),
 							path: file.path,
@@ -544,11 +571,12 @@ export function EditorFileViewer({
 
 			try {
 				const text = await file.text(BACKGROUND_CONTEXT);
-				if (cancelled) return;
+				if (!canLoad()) return;
 				if (text === undefined) {
 					onStatus({ kind: "failed", text: "File cannot be displayed as UTF-8 text." });
 					return;
 				}
+				setLoadedTarget(target);
 				setLoaded({
 					machine: "readonly" as MachineId,
 					path: file.path,
@@ -562,7 +590,7 @@ export function EditorFileViewer({
 				setDocEpoch((n) => n + 1);
 				onStatus({ kind: "shown" });
 			} catch (err) {
-				if (!cancelled) {
+				if (canLoad()) {
 					onStatus({ kind: "failed", text: err instanceof Error ? err.message : String(err) });
 				}
 			}
@@ -572,15 +600,79 @@ export function EditorFileViewer({
 		return () => {
 			cancelled = true;
 		};
-	}, [client, explicitFolder, explicitMachine, file, onStatus, svcHold.kind]);
+	}, [client, explicitFolder, explicitMachine, file, onStatus, svcHold.kind, target, blockedTarget]);
 
 	const dirty = loaded !== null && draft !== loaded.content;
 	const shown = usePaneShown();
-	usePaneCloseProtection(EditorPane.part, closeKey, dirty || busy);
-	useLayoutEffect(() => onDraftChange?.(dirty || busy), [busy, dirty, onDraftChange]);
+	const blocked = dirty || busy || pending !== null;
+	usePaneCloseProtection(EditorPane.part, closeKey, blocked);
+	useLayoutEffect(() => {
+		draftProtected.current = blocked;
+		onDraftChange?.(blocked);
+		return () => onDraftChange?.(false);
+	}, [blocked, onDraftChange]);
+
+	const refusePending = useCallback(() => {
+		if (!pending) return false;
+		setPropertyBoundary(t("frontmatterFinishFirst"));
+		const form = rootRef.current?.querySelector("[data-editor-frontmatter-pending]");
+		if (!form?.contains(document.activeElement)) {
+			form
+				?.querySelector<HTMLElement>(
+					"input:not([type=hidden]), [data-editor-frontmatter-check], [data-editor-frontmatter-cancel]",
+				)
+				?.focus();
+		}
+		return true;
+	}, [pending, t]);
+
+	const cancelProperty = () => {
+		setPending(null);
+		setPropertyError(undefined);
+		setPropertyBoundary(undefined);
+	};
+
+	const applyProperty = (edit: FrontmatterEdit | null): boolean => {
+		if (
+			!pending ||
+			!client ||
+			!loaded?.writable ||
+			busy ||
+			pending.target !== target ||
+			loadedTarget !== target ||
+			pending.snapshot !== loaded ||
+			pending.source !== draft ||
+			pending.epoch !== docEpoch
+		) {
+			setPropertyError(t("frontmatterStale"));
+			return false;
+		}
+		if (edit) {
+			const result = applyFrontmatterEdit(draft, edit);
+			if (!result.ok) {
+				setPropertyError(
+					result.reason === "duplicate-key"
+						? t("frontmatterDuplicateKey", edit.type === "rename" ? edit.newKey : edit.key)
+						: result.reason === "invalid-key"
+							? t("frontmatterInvalidKey")
+							: result.reason === "number-type"
+								? t("frontmatterNumberType")
+								: t("frontmatterInvalidValue"),
+				);
+				return false;
+			}
+			if (result.markdown !== draft) {
+				setDraft(result.markdown);
+				setJustSaved(false);
+			}
+		}
+		cancelProperty();
+		return true;
+	};
 
 	const saveBuffer = useCallback(
 		async (force = false) => {
+			if (refusePending()) return;
 			if (!client || !loaded || !loaded.writable || busy) return;
 			if (!dirty && !force) return;
 			setBusy(true);
@@ -621,11 +713,11 @@ export function EditorFileViewer({
 				setBusy(false);
 			}
 		},
-		[busy, client, conflict, dirty, draft, loaded],
+		[busy, client, conflict, dirty, draft, loaded, refusePending],
 	);
 
 	const handleReloadRemote = () => {
-		if (!loaded || !conflict) return;
+		if (refusePending() || !loaded || !conflict || busy) return;
 		const nextSnap: EditorFileSnapshot = {
 			...loaded,
 			content: conflict.remoteContent,
@@ -640,19 +732,34 @@ export function EditorFileViewer({
 	};
 
 	const handleRevert = () => {
-		if (!loaded) return;
+		if (refusePending() || !loaded || busy) return;
 		setDraft(loaded.content);
 		setConflict(null);
 		cmHandleRef.current?.replaceDocument(loaded.content);
 	};
 
-	const { t } = useMessages(messages);
 	const language = normalizeEditorLanguage(file.name, codeLanguage(file.name));
 	const isMd = isMarkdownLanguage(language);
 	const parsedFrontmatter = useMemo(() => (isMd ? parseMarkdownFrontmatter(draft) : null), [draft, isMd]);
 
 	return (
-		<div className={styles.view} data-editor-viewer={file.path} ref={rootRef}>
+		<div
+			className={styles.view}
+			data-editor-viewer={file.path}
+			onKeyDownCapture={(event) => {
+				if (
+					markdownPreview &&
+					(event.metaKey || event.ctrlKey) &&
+					!event.altKey &&
+					event.key.toLowerCase() === "s"
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					void saveBuffer(false);
+				}
+			}}
+			ref={rootRef}
+		>
 			{loaded ? (
 				<>
 					<header className={styles.bar} data-editor-bar="">
@@ -705,7 +812,9 @@ export function EditorFileViewer({
 									aria-pressed={markdownPreview}
 									className={styles.modeToggle}
 									data-editor-toggle-preview=""
-									onClick={() => setMarkdownPreview((v) => !v)}
+									onClick={() => {
+										if (!refusePending()) setMarkdownPreview((v) => !v);
+									}}
 									title={t("previewToggleTitle")}
 									type="button"
 								>
@@ -779,7 +888,7 @@ export function EditorFileViewer({
 								/>
 							)}
 
-							{loaded.writable && dirty ? (
+							{loaded.writable && (dirty || pending) ? (
 								<span data-editor-revert="" style={{ display: "contents" }}>
 									<Button
 										className={styles.quiet}
@@ -797,7 +906,7 @@ export function EditorFileViewer({
 								<span data-editor-save="" style={{ display: "contents" }}>
 									<Button
 										density="compact"
-										disabled={busy || (!dirty && conflict === null)}
+										disabled={busy || (!dirty && !pending && conflict === null)}
 										hierarchy={dirty ? "primary" : "secondary"}
 										onClick={() => void saveBuffer(false)}
 									>
@@ -808,7 +917,7 @@ export function EditorFileViewer({
 						</div>
 					</header>
 
-					<ErrorLine text={error} />
+					<ErrorLine text={error ?? (blockedTarget ? t("discardBeforeOpen") : undefined)} />
 
 					{conflict ? (
 						<div className={styles.conflictBanner} data-editor-conflict="" role="alert">
@@ -844,12 +953,26 @@ export function EditorFileViewer({
 									}}
 								>
 									<EditableFrontmatterProperties
+										errors={[propertyError, propertyBoundary].filter(
+											(text): text is string => text !== undefined,
+										)}
 										markdown={draft}
-										onChange={(next) => {
-											setDraft(next);
-											if (justSaved) setJustSaved(false);
+										onApply={applyProperty}
+										onBegin={(input) => {
+											if (!pending && client && loaded.writable && !busy && loadedTarget === target) {
+												setPending({ input, target, snapshot: loaded, source: draft, epoch: docEpoch });
+											}
 										}}
-										writable={loaded.writable && !busy}
+										onCancel={cancelProperty}
+										onInput={(input) => {
+											setPending((current) => current && { ...current, input });
+											setPropertyError(undefined);
+											setPropertyBoundary(undefined);
+										}}
+										onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
+										parsed={parsedFrontmatter}
+										pending={pending?.input ?? null}
+										writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
 									/>
 									<Markdown
 										allowedTags={githubTags}
