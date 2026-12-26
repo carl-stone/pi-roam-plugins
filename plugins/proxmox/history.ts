@@ -47,7 +47,9 @@ export function buildHistory(raw: unknown, guest: boolean) {
 	}
 	const times = points.map((p) => p.time);
 	const cpu = points.map((p) => fraction(p.cpu, 1));
-	const ram = points.map((p) => (guest ? fraction(p.mem, p.maxmem) : fraction(p.memused, p.memtotal)));
+	// PVE reports used bytes as `memused` on nodes and `mem` on guests. Total is a scale, not a denominator.
+	const ram = points.map((p) => reading(guest ? p.mem : p.memused));
+	const ramTotal = points.map((p) => reading(guest ? p.maxmem : p.memtotal));
 	const root = points.map((p) => fraction(p.rootused, p.roottotal));
 	const io = points.map((p) => fraction(p.iowait, 1));
 	const rx = points.map((p) => reading(p.netin)),
@@ -61,12 +63,12 @@ export function buildHistory(raw: unknown, guest: boolean) {
 		label: "cpu" | "ram" | "rootDisk" | "ioWait" | "netIn" | "netOut" | "diskRead" | "diskWrite",
 		values: typeof rx,
 		max = 1,
-		rate = false,
+		unit: "ratio" | "bytes" | "bytesPerSecond" = "ratio",
 	) {
 		const valid = values.filter((v) => v !== null);
 		return {
 			label,
-			rate,
+			unit,
 			max,
 			values,
 			mean: valid.length ? valid.reduce((sum, n) => sum + n, 0) / valid.length : null,
@@ -75,11 +77,17 @@ export function buildHistory(raw: unknown, guest: boolean) {
 			path: sparklinePath(values, WIDTH, HEIGHT, { min: 0, max, times, step }),
 		};
 	}
-	const usage = [line("cpu", cpu), line("ram", ram), ...(guest ? [] : [line("rootDisk", root)])];
+	const usage = [
+		line("cpu", cpu),
+		line("ram", ram, ceiling(ram, ramTotal), "bytes"),
+		...(guest ? [] : [line("rootDisk", root)]),
+	];
 	const extra = [
-		...(guest ? [line("diskRead", reads, disk, true), line("diskWrite", writes, disk, true)] : [line("ioWait", io)]),
-		line("netIn", rx, network, true),
-		line("netOut", tx, network, true),
+		...(guest
+			? [line("diskRead", reads, disk, "bytesPerSecond"), line("diskWrite", writes, disk, "bytesPerSecond")]
+			: [line("ioWait", io)]),
+		line("netIn", rx, network, "bytesPerSecond"),
+		line("netOut", tx, network, "bytesPerSecond"),
 	];
 	const last = Math.max(...[...usage, ...extra].map((s) => s.last));
 	return { usage, extra, times, step, first, end, last };
