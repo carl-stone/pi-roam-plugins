@@ -81,15 +81,32 @@ export async function readReport(
 export function followReports(dir: string, machine: string, scale: RefreshScale, publish: (report: Report) => void) {
 	const life = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	async function tick() {
-		const next = await readReport(dir, machine, scale, life.signal).catch(() => emptyReport("unavailable"));
-		if (life.signal.aborted) return;
-		publish(next);
-		timer = setTimeout(() => void tick(), 15000);
-	}
-	void tick();
-	return () => {
-		life.abort();
+	let pending: Promise<null> | undefined;
+	// Manual refresh shares an in-flight poll for this exact hold, then resumes the normal cadence.
+	async function refresh(): Promise<null> {
+		if (life.signal.aborted) return null;
+		if (pending) return pending;
 		clearTimeout(timer);
+		pending = readReport(dir, machine, scale, life.signal)
+			.catch(() => emptyReport("unavailable"))
+			.then((next) => {
+				if (!life.signal.aborted) {
+					publish(next);
+					timer = setTimeout(() => void refresh(), 15000);
+				}
+				return null;
+			})
+			.finally(() => {
+				pending = undefined;
+			});
+		return pending;
+	}
+	void refresh();
+	return {
+		refresh,
+		stop() {
+			life.abort();
+			clearTimeout(timer);
+		},
 	};
 }

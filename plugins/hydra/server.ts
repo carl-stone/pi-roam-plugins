@@ -233,11 +233,11 @@ export default defineFacet((host, self) => {
 		({ machine, scale }, _principal, _admitted, self) => {
 			const parent = self.get(Parent, {});
 			const report = self.writable<Report>(emptyReport("loading"));
-			self.open(
+			const reports = self.open(
 				async () => followReports(parent.path.value, machine, scale, (next) => report.set(next)),
-				(stop) => stop(),
+				(follower) => follower.stop(),
 			);
-			return { report: self.derive([report], ([value]) => value) };
+			return { report: self.derive([report], ([value]) => value), refresh: () => reports.value.refresh() };
 		},
 		{
 			admit: ({ machine, workspace }, principal, self) => {
