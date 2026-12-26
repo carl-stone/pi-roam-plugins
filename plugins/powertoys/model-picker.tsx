@@ -922,10 +922,17 @@ function PickLevel({
 // ---------------------------------------------------------------------------
 
 export function PowertoysModelChoices({ models: rawModels, value, onPick }: ModelChoicesProps) {
+	const { t: pt } = useMessages(messages);
 	const allowlist = useAllowlistConfig();
 	const filtered = useMemo(() => filterProviderRowsForAllowlist(rawModels, allowlist) ?? [], [rawModels, allowlist]);
-	const effectiveModels =
-		modelOffer(filtered, null) === "none" && modelOffer(rawModels, null) !== "none" ? rawModels : filtered;
+	// Parity with the picker: when the allowlist filters out every offered
+	// model, never silently fall back to the workspace models. Show the same
+	// explicit empty state and only list non-allowlisted models after the
+	// person picks "Show all workspace models" (`onContinue` keeps the menu
+	// open on this page, so the choice takes effect in place).
+	const [showAllHere, setShowAllHere] = useState(false);
+	const filteredEmptyDueToAllowlist = modelOffer(rawModels, null) !== "none" && modelOffer(filtered, null) === "none";
+	const effectiveModels = showAllHere ? rawModels : filtered;
 
 	const recentSlot = slotOf(useHost(), PowertoysRecentProviders);
 	const query = useCommandMenuQuery();
@@ -934,6 +941,18 @@ export function PowertoysModelChoices({ models: rawModels, value, onPick }: Mode
 	const current = value?.provider;
 	const groups = useMemo(() => groupedModels(listed, order, current), [listed, order, current]);
 	const found = useMemo(() => rankedModels(groups, query), [groups, query]);
+
+	if (filteredEmptyDueToAllowlist && !showAllHere) {
+		return (
+			<CommandGroup title={messages.message("modelAllowlistNoneInWorkspace")}>
+				<CommandItem onContinue={() => setShowAllHere(true)} title={pt("modelAllowlistShowWorkspaceModels")} />
+				<CommandItem
+					onPick={() => openModalRoute(MeModalRoute, ["powertoys"])}
+					title={pt("modelAllowlistEditSettings")}
+				/>
+			</CommandGroup>
+		);
+	}
 
 	if (modelOffer(effectiveModels, null) === "none") {
 		return <CommandGroup title={providerMessages.message("noModelsHere")}>{null}</CommandGroup>;
