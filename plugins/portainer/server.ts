@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
+	BACKGROUND_CONTEXT,
 	bool,
 	type Context,
 	type Ctx,
@@ -28,14 +29,10 @@ import {
 	union,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
-import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
-import {
-	Sealed as SealedSchema,
-	Secrets,
-	valueUnavailable,
-	withSecret,
-} from "@earendil-works/pi-roam/v1/server/secrets";
+import { Secrets, valueUnavailable, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
+import { serveCredentialCleanup } from "../../shared/saved-connection/credential-cleanup.server.ts";
 import { createSavedConnectionGate, type SavedConnectionGuard } from "../../shared/saved-connection/guard.server.ts";
 import {
 	assertPublicPortainerHost,
@@ -71,10 +68,10 @@ import { PortainerSecretStaging } from "./staging.ts";
 
 const StoredEndpointRecordSchema = obj({
 	connectionRevision: union([str(), nul()]),
+	credentialWriteFence: union([str(), nul()]),
 	baseUrl: str(),
 	origin: str(),
 	secretToken: union([str(), nul()]),
-	pendingSealed: union([SealedSchema, nul()]),
 	keyHint: union([str(), nul()]),
 	allowInsecureTls: bool(),
 	readOnly: bool(),
@@ -85,10 +82,10 @@ type StoredEndpointRecord = Static<typeof StoredEndpointRecordSchema>;
 
 const EMPTY_STORED_ENDPOINT: StoredEndpointRecord = {
 	connectionRevision: null,
+	credentialWriteFence: null,
 	baseUrl: "",
 	origin: "",
 	secretToken: null,
-	pendingSealed: null,
 	keyHint: null,
 	allowInsecureTls: false,
 	readOnly: true,
@@ -97,10 +94,20 @@ const EMPTY_STORED_ENDPOINT: StoredEndpointRecord = {
 };
 
 const EndpointRecord = portainerPlugin.thingValue(EndpointKind, "record", {
-	version: 2,
+	version: 3,
 	schema: StoredEndpointRecordSchema,
 	empty: EMPTY_STORED_ENDPOINT,
-	migrate: (old) => ({ ...(old as Omit<StoredEndpointRecord, "connectionRevision">), connectionRevision: null }),
+	migrate: (old) => {
+		const { pendingSealed: _pending, ...stored } = old as Omit<
+			StoredEndpointRecord,
+			"connectionRevision" | "credentialWriteFence"
+		> & {
+			readonly connectionRevision?: string | null;
+			readonly pendingSealed?: unknown;
+		};
+		// No outbound operation can turn an old pre-make seal into a saved credential.
+		return { ...stored, connectionRevision: stored.connectionRevision ?? null, credentialWriteFence: null };
+	},
 });
 
 const OVERVIEW_CACHE_TTL_MS = 5_000;
@@ -112,11 +119,6 @@ function sameConnection(left: StoredEndpointRecord, right: StoredEndpointRecord)
 		left.connectionRevision === right.connectionRevision &&
 		left.baseUrl === right.baseUrl &&
 		left.secretToken === right.secretToken &&
-		left.pendingSealed?.vault === right.pendingSealed?.vault &&
-		left.pendingSealed?.fingerprint === right.pendingSealed?.fingerprint &&
-		left.pendingSealed?.nonce === right.pendingSealed?.nonce &&
-		left.pendingSealed?.ciphertext === right.pendingSealed?.ciphertext &&
-		left.pendingSealed?.tag === right.pendingSealed?.tag &&
 		left.allowInsecureTls === right.allowInsecureTls &&
 		left.readOnly === right.readOnly &&
 		left.allowDestructive === right.allowDestructive
@@ -124,7 +126,7 @@ function sameConnection(left: StoredEndpointRecord, right: StoredEndpointRecord)
 }
 
 function hasStoredCredential(stored: StoredEndpointRecord): boolean {
-	return stored.secretToken !== null || stored.pendingSealed !== null;
+	return stored.secretToken !== null;
 }
 
 function changedConnection() {
@@ -210,6 +212,13 @@ export default defineFacet((host, self) => {
 		{ expiresAt: number; stored: StoredEndpointRecord; overview: PortainerOverview }
 	>();
 	const gate = createSavedConnectionGate<ThingId, StoredEndpointRecord>(sameConnection, changedConnection);
+	const CredentialMaintenance = serveCredentialCleanup<StoredEndpointRecord>(
+		host,
+		portainerPlugin,
+		(self, thing) => EndpointRecord.at(self, thing as EndpointId),
+		gate.edit,
+		putSecretWithRetry,
+	);
 
 	const clearOverviewCacheForThing = (thing: EndpointId) => {
 		const prefix = `${thing}:`;
@@ -317,10 +326,10 @@ export default defineFacet((host, self) => {
 
 			const initial: StoredEndpointRecord = {
 				connectionRevision: randomUUID(),
+				credentialWriteFence: null,
 				baseUrl,
 				origin,
 				secretToken,
-				pendingSealed: null,
 				keyHint,
 				allowInsecureTls: input.allowInsecureTls ?? EMPTY_STORED_ENDPOINT.allowInsecureTls,
 				readOnly: input.readOnly ?? EMPTY_STORED_ENDPOINT.readOnly,
@@ -341,6 +350,7 @@ export default defineFacet((host, self) => {
 		},
 		implement: ({ thing, caller, self: objSelf }) => {
 			const record = EndpointRecord.at(objSelf, thing);
+			const runtime = objSelf.registry(ServerRuntime);
 			const secrets = objSelf.get(Secrets, {});
 			const person = caller.kind === "person" ? caller.person : undefined;
 
@@ -352,14 +362,25 @@ export default defineFacet((host, self) => {
 				gate.invalidate(thing);
 			};
 
-			const removeUncommitted = async (candidate: string, ctx: Context) => {
-				// A failed/cancelled update need not mean the transaction didn't commit.
-				// Do not remove anything unless we can read which token actually won.
-				const current = await readCurrent(ctx).catch(() => undefined);
-				if (current && current.secretToken !== candidate) {
-					await secrets.remove({ thing, token: candidate }, ctx).catch(() => undefined);
-				}
-			};
+			const credentialEdit = (current: StoredEndpointRecord, expected: StoredEndpointRecord) =>
+				sameConnection(current, expected) && current.credentialWriteFence === expected.credentialWriteFence;
+
+			const prepareCredential = (expected: StoredEndpointRecord, raw?: Uint8Array) =>
+				// Use a server-owned reference as well as a server-owned context: release
+				// of the caller's Thing reference must not interrupt vault journalling.
+				runtime.value.host.root(async (ownerCtx) => {
+					const maintenance = await ownerCtx.get(CredentialMaintenance, {});
+					return maintenance.prepare(
+						{
+							thing,
+							previous: expected.secretToken,
+							connectionRevision: expected.connectionRevision,
+							credentialWriteFence: expected.credentialWriteFence,
+							...(raw !== undefined ? { raw } : {}),
+						},
+						ownerCtx,
+					);
+				}, BACKGROUND_CONTEXT);
 
 			const commitEdit = async (
 				ctx: Ctx<PiRoamPrincipal>,
@@ -367,7 +388,7 @@ export default defineFacet((host, self) => {
 			) => {
 				const revision = randomUUID();
 				const outcome: {
-					transition?: { changed: boolean; oldToken: string | null; committed: StoredEndpointRecord };
+					transition?: { changed: boolean; committed: StoredEndpointRecord };
 				} = {};
 				await record.update((cur) => {
 					ctx.abortSignal?.throwIfAborted();
@@ -386,11 +407,9 @@ export default defineFacet((host, self) => {
 					// Chord settles this overlay at commit; nothing read from it may escape the updater.
 					outcome.transition = {
 						changed,
-						oldToken: cur.secretToken,
 						committed: {
 							...committed,
 							status: { ...committed.status },
-							pendingSealed: committed.pendingSealed ? { ...committed.pendingSealed } : null,
 						},
 					};
 					return committed;
@@ -398,31 +417,7 @@ export default defineFacet((host, self) => {
 				const transition = outcome.transition;
 				if (!transition) throw changedConnection();
 				if (transition.changed) invalidate();
-				return { committed: transition.committed, oldToken: transition.oldToken };
-			};
-
-			const bindLegacyCredential = async (
-				stored: StoredEndpointRecord,
-				ctx: Ctx<PiRoamPrincipal>,
-			): Promise<StoredEndpointRecord> => {
-				if (!stored.pendingSealed || stored.secretToken !== null) return stored;
-				const raw = await secrets.unseal({ sealed: stored.pendingSealed }, ctx);
-				let candidate: string;
-				try {
-					candidate = await putSecretWithRetry(secrets, thing, raw, ctx);
-				} finally {
-					raw.fill(0);
-				}
-				try {
-					const { committed } = await commitEdit(ctx, (cur) => {
-						if (!sameConnection(stored, cur)) throw changedConnection();
-						return { ...cur, secretToken: candidate, pendingSealed: null };
-					});
-					return committed;
-				} catch (error) {
-					await removeUncommitted(candidate, ctx);
-					throw error;
-				}
+				return transition.committed;
 			};
 
 			const withEndpointAuth = async <T>(
@@ -440,12 +435,10 @@ export default defineFacet((host, self) => {
 						ctx.abortSignal,
 						async () => {
 							const stored = await readCurrent(ctx);
-							if (!stored?.baseUrl || !hasStoredCredential(stored)) {
-								throw invalid("args", "Portainer endpoint has no API key. Open endpoint Settings to add one.");
+							if (!stored?.baseUrl || stored.secretToken === null) {
+								throw invalid("args", "Portainer endpoint has no bound API key. Add one in endpoint Settings.");
 							}
-							const bound = await bindLegacyCredential(stored, ctx);
-							if (bound.secretToken === null) throw changedConnection();
-							return bound;
+							return stored;
 						},
 						() => readCurrent(ctx),
 						(stored, guard) => {
@@ -461,7 +454,7 @@ export default defineFacet((host, self) => {
 											allowInsecureTls: stored.allowInsecureTls,
 											readOnly: stored.readOnly,
 											allowDestructive: stored.allowDestructive,
-											beforeRequest: guard.beforeRequest,
+											dispatch: guard.dispatch,
 										},
 										stored,
 										guard.signal,
@@ -506,7 +499,7 @@ export default defineFacet((host, self) => {
 						normalizeUserError(err);
 					}
 
-					let candidate: string | undefined;
+					let candidate: string | null = null;
 					let hint: string | undefined;
 					let expected: StoredEndpointRecord | undefined;
 					if (input.keyHandle !== undefined) {
@@ -516,15 +509,19 @@ export default defineFacet((host, self) => {
 						if (!expected?.baseUrl) throw changedConnection();
 						const taken = staging.take(person, input.keyHandle);
 						try {
-							candidate = await putSecretWithRetry(secrets, thing, taken.secretBytes, ctx);
+							// Only the vault put and durable cleanup admission outlive the caller.
+							// The connection edit must still commit under the admitted, cancellable context.
+							ctx.abortSignal?.throwIfAborted();
+							candidate = await prepareCredential(expected, taken.secretBytes);
+							if (candidate === null) throw changedConnection();
 							hint = taken.keyHint;
 						} finally {
 							taken.secretBytes.fill(0);
 						}
 					}
 
-					const { committed, oldToken } = await commitEdit(ctx, (cur) => {
-						if (expected && !sameConnection(expected, cur)) {
+					const committed = await commitEdit(ctx, (cur) => {
+						if (expected && !credentialEdit(cur, expected)) {
 							if (expected.baseUrl !== cur.baseUrl) {
 								throw invalid("args", "portainer: destination changed during API key replacement", {
 									message: messages.message("keyEndpointChanged"),
@@ -536,7 +533,7 @@ export default defineFacet((host, self) => {
 							baseUrl !== undefined &&
 							baseUrl !== cur.baseUrl &&
 							hasStoredCredential(cur) &&
-							candidate === undefined
+							candidate === null
 						) {
 							throw invalid("args", "portainer: new destination requires API key re-entry", {
 								message: messages.message("keyRequiredForNewOrigin"),
@@ -547,16 +544,10 @@ export default defineFacet((host, self) => {
 							baseUrl: baseUrl ?? cur.baseUrl,
 							origin: origin ?? cur.origin,
 							secretToken: candidate ?? cur.secretToken,
-							pendingSealed: candidate === undefined ? cur.pendingSealed : null,
 							keyHint: hint ?? cur.keyHint,
 							allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
 						};
-					}).catch(async (err: unknown) => {
-						if (candidate !== undefined) await removeUncommitted(candidate, ctx);
-						throw err;
 					});
-					if (oldToken && oldToken !== committed.secretToken)
-						await secrets.remove({ thing, token: oldToken }, ctx);
 					return toEndpointConfig(committed);
 				});
 
@@ -647,19 +638,20 @@ export default defineFacet((host, self) => {
 
 				clearApiKey: async (_args, ctx) =>
 					gate.edit(thing, ctx.abortSignal, async () => {
-						const { committed, oldToken } = await commitEdit(ctx, (cur) => ({
-							...cur,
-							secretToken: null,
-							pendingSealed: null,
-							keyHint: null,
-						}));
-						if (oldToken) await secrets.remove({ thing, token: oldToken }, ctx);
+						const expected = await readCurrent(ctx);
+						if (!expected) throw changedConnection();
+						ctx.abortSignal?.throwIfAborted();
+						if (expected.secretToken !== null) await prepareCredential(expected);
+						const committed = await commitEdit(ctx, (cur) => {
+							if (!credentialEdit(cur, expected)) throw changedConnection();
+							return { ...cur, secretToken: null, keyHint: null };
+						});
 						return toEndpointConfig(committed);
 					}),
 
 				setSafety: async ({ readOnly, allowDestructive }, ctx) =>
 					gate.edit(thing, ctx.abortSignal, async () => {
-						const { committed } = await commitEdit(ctx, (cur) => ({
+						const committed = await commitEdit(ctx, (cur) => ({
 							...cur,
 							readOnly: readOnly ?? cur.readOnly,
 							allowDestructive: allowDestructive ?? cur.allowDestructive,
