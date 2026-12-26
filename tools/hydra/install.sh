@@ -580,5 +580,5 @@ case $action in
             sleep 1
             seconds=$((seconds+1))
         done
-        fail 'Installed, but pairing was not confirmed. The service will retry; check the invitation, UDP route and journal.';;
+        fail 'Installed, but pairing was not confirmed. The service will retry; check the invitation, selected route and journal.';;
 esac

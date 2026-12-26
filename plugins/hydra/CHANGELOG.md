@@ -2,6 +2,7 @@
 
 - Connect without publishing a UDP port. Choose a private Iroh relay, opt into public discovery or keep a direct IPv4 route.
 - Close active channels when a machine loses its pairing. Reconnecting never repeats input from an earlier connection.
+- Upgrade, roll back or remove managed services without deleting the machine identity or remote files.
 - Use the Pi data directory when the server has no explicit parent path.
 
 ## [0.1.0] - 2026-12-26

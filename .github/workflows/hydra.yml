@@ -45,6 +45,18 @@ jobs:
           test "$target" = "$GITHUB_SHA" || { echo 'Release tag must resolve to the main commit that started this run.' >&2; exit 1; }
           printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Exercise upgrades, rollback and identity recovery without root
+        run: python3 tools/hydra/test-install.py
+
   build:
     permissions:
       contents: read
@@ -98,7 +110,7 @@ jobs:
           retention-days: 7
 
   attest:
-    needs: [gate, build]
+    needs: [gate, build, installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -16,7 +16,7 @@ Hydra runs commands as `pi-hydra`, not root. The `pi-hydra-link` account holds t
 
 ## Remove a machine
 
-Deleting the machine in Pi removes its pairing. That does not delete remote files or uninstall the service. Stop retries on the remote host with `systemctl disable --now pi-hydra.service pi-hydra-env.socket`.
+Deleting the machine in Pi removes its pairing. That does not delete remote files or uninstall the service. Stop retries on the remote host with `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. For a managed installation, follow the [upgrade, rollback and removal instructions](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md). The installer refuses to take over unmanaged preview accounts.
 
 Iroh tries to move the encrypted connection to a direct path when UDP works. Otherwise it carries the traffic through the relay. You can still choose a direct IPv4 address on a private network. Hydra does not provide general port forwarding.
 

@@ -33,7 +33,7 @@ printf '%s %s %s %s\n' "$route" "$base" "$(awk '/linux-x64/ {print $1}' SHA256SU
 "$PI_HYDRA_DIR/pi-roam-hydra" parent "$PI_HYDRA_DIR" 0.0.0.0:0
 ```
 
-Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. If you cannot change the server environment, put the parent state under `hydra` in that Pi’s data directory instead. The directory must be private (mode 0700), local and support Linux file locks. Both processes must see the same directory inode. Follow [Pair a machine](../../plugins/hydra/README.md). If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
+Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. If you cannot change the server environment, put the parent state under `hydra` in that Pi’s data directory instead. The directory must be private (mode 0700), local and support Linux file locks. Both processes must see the same directory inode. Follow [Pair a machine](../../plugins/hydra/README.md). See [remote installation and maintenance](installation.md) for prerequisites, retry, rollback and removal. If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
 
 ## Access and failure behaviour
 
