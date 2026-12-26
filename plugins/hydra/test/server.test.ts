@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -15,7 +17,7 @@ import server from "../server.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const distribution = `127.0.0.1:41234 https://example.invalid/release ${"a".repeat(64)} ${"b".repeat(64)}`;
-it("only owners pair machines; deleting one retires the grant", async (t) => {
+it("only owners pair or revoke; live path is redacted and deletion retires the slot", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "hydra-test-"));
 	const prev = process.env.PI_HYDRA_DIR;
 	process.env.PI_HYDRA_DIR = dir;
@@ -95,18 +97,71 @@ it("only owners pair machines; deleting one retires the grant", async (t) => {
 		});
 		const folder = join(dir, slotOf(thing));
 		const grant = join(folder, "invite");
+		const pin = join(folder, "peer");
+		const history = join(folder, "history.v1");
+		let path = "relay\n";
+		const probes: string[] = [];
+		const peer = createServer((socket) =>
+			socket.once("data", (frame) => {
+				probes.push(frame.toString());
+				socket.end(path);
+			}),
+		);
+		peer.listen(join(dir, "connect"));
+		await once(peer, "listening");
+		t.after(() => new Promise<void>((resolve, reject) => peer.close((error) => (error ? reject(error) : resolve()))));
 		const first = await readFile(grant, "utf8");
 		assert.equal(first.length, 64);
 		assert.equal((await stat(grant)).mode & 0o077, 0);
 		const command = await invite(dir, thing);
 		assert.ok(!command.includes(first));
 		await k.holding(admin, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.paired);
+			assert.ok(ref.paired && ref.linkPath && ref.pairingRevision && ref.revoke && ref.invite);
 			assert.equal(ref.paired.value, false);
-			await writeFile(join(folder, "peer"), "paired");
-			await until(ref.paired, Boolean, within("the pin", c));
+			await until(ref.linkPath, (value) => value === "unpaired", within("unpaired before claiming", c));
+			assert.deepEqual(probes, []);
+			await assert.rejects(ref.revoke(0, c));
+			await writeFile(pin, "paired", { mode: 0o600 });
+			await until(ref.linkPath, (value) => value === "relay", within("the live relay path", c));
+			assert.ok(probes.length > 0);
+			assert.ok(probes.every((frame) => frame === `?${slotOf(thing)}`));
+			const staleRevision = await until(ref.pairingRevision, Boolean, within("owner revision", c));
+			assert.ok(staleRevision);
+			await assert.rejects(invite(dir, thing), /Already paired/);
+			await k.holding(editor, k.pi, thing, async (other, editorCtx) => {
+				assert.ok(other.revoke && other.pairingRevision && other.linkPath);
+				assert.equal(other.pairingRevision.value, 0);
+				assert.equal(other.linkPath.value, "relay");
+				await assert.rejects(other.revoke(staleRevision, editorCtx));
+			});
+			// Simulate a new pin generation with the same peer while an old
+			// confirmation remains open in another tab.
+			await writeFile(join(folder, ".new"), "paired", { mode: 0o600 });
+			await rename(join(folder, ".new"), pin);
+			await writeFile(history, "history");
+			await assert.rejects(ref.revoke(staleRevision, c));
+			assert.equal(await readFile(pin, "utf8"), "paired");
+			assert.equal(await readFile(history, "utf8"), "history");
+			// A malformed or incompatible parent is distinct from an offline peer.
+			path = "https://private-origin.invalid/key";
+			await until(ref.linkPath, (value) => value === "unavailable", within("a redacted failure", c));
+			path = "offline\n";
+			await until(ref.linkPath, (value) => value === "offline", within("the offline path", c));
+			const revision = await until(
+				ref.pairingRevision,
+				(value) => value > 0 && value !== staleRevision,
+				within("fresh revision", c),
+			);
+			assert.ok(revision);
+			await ref.revoke(revision, c);
+			for (const removed of [pin, grant, history]) await assert.rejects(stat(removed), { code: "ENOENT" });
+			assert.ok((await stat(folder)).isDirectory());
+			await until(ref.linkPath, (value) => value === "unpaired", within("unpaired after revoke", c));
+			await assert.rejects(ref.revoke(revision, c));
+			const fresh = await ref.invite(c);
+			assert.ok(fresh.includes(await readFile(grant, "utf8")));
+			assert.ok(!fresh.includes(first));
 		});
-		await assert.rejects(invite(dir, thing), /Already paired/);
 		await k.things.remove({ thing, workspace: k.pi }, ctx);
 		for (
 			let i = 0;

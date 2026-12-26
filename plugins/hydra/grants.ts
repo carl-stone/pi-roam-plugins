@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -38,4 +38,43 @@ export function makeSlot(dir: string, machine: string) {
 
 export function forgetSlot(dir: string, machine: string) {
 	return locked(dir, () => rm(join(dir, slotOf(machine)), { recursive: true, force: true }));
+}
+
+// Never read or transmit the key. Fingerprint the pin's filesystem generation
+// so replacing a pin with the same peer cannot satisfy an old confirmation.
+export function pinVersion(dir: string, machine: string): string | undefined {
+	try {
+		const pin = lstatSync(join(dir, slotOf(machine), "peer"), { bigint: true });
+		if (!pin.isFile() || pin.uid !== BigInt(process.getuid?.() ?? -1)) throw new Error("Invalid Hydra pin");
+		return `${pin.dev}:${pin.ino}:${pin.ctimeNs}:${pin.birthtimeNs}`;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+
+export function revokePairing(dir: string, machine: string, expected: string, disconnected: () => Promise<void>) {
+	return locked(dir, async () => {
+		const folder = join(dir, slotOf(machine));
+		const handle = await open(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+		try {
+			const info = await handle.stat();
+			if ((info.mode & 0o077) !== 0 || info.uid !== process.getuid?.())
+				throw new Error("Invalid Hydra machine directory");
+			if (pinVersion(dir, machine) !== expected) return false;
+			// Burn any leftover invitation first. Never leave a window for the
+			// retired peer to claim the machine via an older ticket.
+			await rm(join(folder, "invite"), { force: true });
+			await rm(join(folder, "history.v1"), { force: true });
+			await rm(join(folder, "peer"));
+			try {
+				await handle.sync();
+			} finally {
+				await disconnected();
+			}
+			return true;
+		} finally {
+			await handle.close();
+		}
+	});
 }

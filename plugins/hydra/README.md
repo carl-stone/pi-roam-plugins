@@ -16,11 +16,13 @@ Hydra runs commands as `pi-hydra`, not root. The `pi-hydra-link` account holds t
 
 ## Inspect a connection
 
+**Link status** in machine settings shows whether the machine is waiting for pairing, connecting, connected directly or through a relay, or offline. **Status unavailable** means Pi could not get a path report from the parent. Checking the path does not start a remote process or show relay addresses, keys or pairing details.
+
 Choose **Hydra** in the session’s add menu or **Open Hydra dashboard** in the command palette. The pane lists machines you can read here. It distinguishes a direct connection from a relayed one, an offline machine and a parent that cannot report status. Opening it does not start a shell. Under **Your preferences → Hydra**, choose whether to show the menu entry and which timeframe to open first.
 
 Choose **Hour**, **Day** (the default) or **Week**. Each point averages one minute, 15 minutes or one hour respectively. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval. The path in the tooltip is the last one observed in that interval.
 
-The parent measures round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. These describe the encrypted link, not CPU or memory on the remote host. The parent samples every 15 seconds, even with the pane closed. History survives reconnects and parent restarts. Removing the machine deletes its history.
+The parent measures round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. These describe the encrypted link, not CPU or memory on the remote host. The parent samples every 15 seconds, even with the pane closed. History survives reconnects and parent restarts. Revoking the pairing or removing the machine deletes its history.
 
 An agent can open the pane with `rcarmo__hydra__pane__open({})` or request that it close with `rcarmo__hydra__pane__close({})`. Neither returns chart data or grants machine access.
 
@@ -36,7 +38,9 @@ install -Dm644 /path/to/SKILL.md .pi/skills/hydra-provision/SKILL.md
 
 For all projects on that machine, use `~/.config/pi/skills/hydra-provision/SKILL.md` instead. Check for an existing skill before replacing it. The plugin also includes the file at `skills/hydra-provision/SKILL.md`. Enabling Hydra does not change your skill directories.
 
-## Remove a machine
+## Revoke pairing or remove a machine
+
+In a paired machine’s settings, a Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the machine, invalidates the pairing and any outstanding installation command, and clears link history. The machine stays in Pi with its existing workspace permissions. To pair it again, create a fresh installation command.
 
 Deleting the machine in Pi removes its pairing. That does not delete remote files or uninstall the service. Stop retries on the remote host with `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. For a managed installation, follow the [upgrade, rollback and removal instructions](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md). The installer refuses to take over unmanaged preview accounts.
 

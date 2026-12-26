@@ -4,25 +4,31 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
-import { waitFor } from "@testing-library/dom";
-import { Hydra } from "../contract.ts";
+import { waitFor, within } from "@testing-library/dom";
+import { Hydra, type LinkPath } from "../contract.ts";
 import web from "../web.tsx";
 
 function Page() {
 	return <PageView current page={usePageView()} />;
 }
-for (const width of [375, 1280])
-	it(`pairs in machine settings at ${width}px`, async () => {
+for (const [width, owner] of [
+	[375, true],
+	[1280, true],
+	[375, false],
+] as const)
+	it(`machine settings for ${owner ? "an owner" : "a non-owner"} at ${width}px`, async () => {
 		const pi = ids.workspace("pi");
 		const thing = ids.thing("hydra", Hydra);
 		const paired = standInValue<boolean>(false);
 		const issued: unknown[] = [];
+		const revoked: number[] = [];
+		const path = standInValue<LinkPath>(owner ? "unpaired" : "direct");
 		const mode = standInValue<string>("auto");
 		const viewport = { phone: width < 600, width, height: 800 };
 		const page = await pageStandIns(
 			{
 				viewport,
-				as: { person: ids.person("owner"), name: "Alex", owner: true },
+				as: { person: ids.person("owner"), name: "Alex", owner },
 				tree: {
 					workspace: pi,
 					kind: ids.kind("pi.things.pi"),
@@ -36,6 +42,14 @@ for (const width of [375, 1280])
 						),
 						paired: paired.watch(self),
 						setupMode: mode.watch(self),
+						linkPath: path.watch(self),
+						pairingRevision: self.derive([paired.watch(self)], ([isPaired]) => (isPaired ? 123 : 0)),
+						revoke: async (revision) => {
+							revoked.push(revision);
+							paired.set(false);
+							path.set("unpaired");
+							return null;
+						},
 						invite: async () => {
 							throw new Error("expected explicit options");
 						},
@@ -53,6 +67,14 @@ for (const width of [375, 1280])
 		);
 		try {
 			page.render(<Page />);
+			if (!owner) {
+				paired.set(true);
+				const status = await page.screen.findByRole("status", { name: "Link status" });
+				assert.equal(status.textContent, "Connected · Direct");
+				assert.equal(page.screen.queryByRole("button", { name: "Revoke pairing" }), null);
+				assert.equal(page.screen.queryByRole("button", { name: "Create installation command" }), null);
+				return;
+			}
 			const issue = await page.screen.findByRole("button", { name: "Create installation command" });
 			const discovery = await page.screen.findByRole("checkbox", { name: "Rendezvous discovery" });
 			discovery.focus();
@@ -70,7 +92,36 @@ for (const width of [375, 1280])
 			await waitFor(() => assert.ok(document.activeElement === copy));
 			assert.ok(!document.body.textContent?.includes("stand-in only"));
 			paired.set(true);
+			path.set("connecting");
 			await waitFor(() => assert.ok(!copy.isConnected));
+			const status = await page.screen.findByRole("status", { name: "Link status" });
+			assert.equal(status.textContent, "Connecting");
+			for (const [category, label] of [
+				["relay", "Connected · Relay"],
+				["direct", "Connected · Direct"],
+				["offline", "Offline"],
+				["unavailable", "Status unavailable"],
+			] as const) {
+				path.set(category);
+				await waitFor(() => assert.equal(status.textContent, label));
+			}
+			const revoke = await page.screen.findByRole("button", { name: "Revoke pairing" });
+			revoke.focus();
+			await page.user.keyboard("{Enter}");
+			let dialog = await page.screen.findByRole("dialog", { name: "Revoke this machine’s pairing?" });
+			const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+			await waitFor(() => assert.equal(document.activeElement === cancel, true));
+			page.behavior.setViewport(viewport, "dark");
+			await waitFor(() => assert.equal(document.activeElement === cancel, true));
+			await page.user.keyboard("{Enter}");
+			await waitFor(() => assert.equal(document.activeElement === revoke, true));
+			assert.deepEqual(revoked, []);
+			await page.user.keyboard("{Enter}");
+			dialog = await page.screen.findByRole("dialog", { name: "Revoke this machine’s pairing?" });
+			await page.user.click(within(dialog).getByRole("button", { name: "Revoke pairing" }));
+			await page.screen.findByRole("button", { name: "Create installation command" });
+			assert.deepEqual(revoked, [123]);
+			assert.equal(status.textContent, "Waiting for pairing");
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(ctx);
