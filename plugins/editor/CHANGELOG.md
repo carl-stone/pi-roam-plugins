@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-26
+
+- Switch between **Source** and **Live preview** without losing the draft or undo history. These replace the separate **Live** and **View** buttons. **Files** now has one **Edit** entry for Markdown.
+- Click names, values and tags to edit them in place in **Live preview**. Use **+** to add a row. Clear a field and press `Enter` to remove it from the draft.
+- Edit Markdown tables in place, move between cells with `Tab` and adjust rows, columns and alignment. Follow heading links and see local images without leaving the editor.
+
 ## [0.6.0] - 2026-12-26
 
 - Edit supported YAML properties in **View** and apply changes to the draft before saving. Add and remove individual list items without rewriting untouched values or comments. Date and time edits keep the original timestamp precision and offset.
