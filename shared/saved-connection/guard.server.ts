@@ -1,8 +1,10 @@
-// The server facet owns one queue per Thing. Don't hold it for vault reads or
-// transport once an operation has been registered: edits must be able to revoke it.
+// The server facet owns one queue per Thing. Once an operation is registered,
+// hold the queue for approval and transport start, not for the remote reply.
+export type SavedConnectionDispatch = <T>(start: () => Promise<T>) => Promise<T>;
+
 export type SavedConnectionGuard<State> = {
 	readonly signal: AbortSignal;
-	readonly beforeRequest: () => Promise<void>;
+	readonly dispatch: SavedConnectionDispatch;
 	readonly assertCurrent: () => Promise<void>;
 	readonly assertRecordCurrent: (current: State | undefined) => void;
 };
@@ -68,11 +70,18 @@ export function createSavedConnectionGate<Id, State>(
 				controller.signal.throwIfAborted();
 				assertRecordCurrent(await readCurrent());
 			};
-			const guard = {
+			const guard: SavedConnectionGuard<State> = {
 				signal: controller.signal,
 				assertRecordCurrent,
 				assertCurrent,
-				beforeRequest: () => edit(id, controller.signal, assertCurrent),
+				dispatch: async (start) => {
+					const { reply } = await edit(id, controller.signal, async () => {
+						assertRecordCurrent(await readCurrent());
+						// Box the promise so the queue releases as soon as transport has started.
+						return { reply: start() };
+					});
+					return reply;
+				},
 			};
 			let result: T;
 			try {
@@ -80,7 +89,7 @@ export function createSavedConnectionGate<Id, State>(
 				result = await perform(stored, guard);
 			} catch (error) {
 				// Do not return old-connection errors either.
-				await guard.beforeRequest();
+				await edit(id, controller.signal, assertCurrent);
 				throw error;
 			}
 			return await edit(id, controller.signal, async () => {
@@ -90,6 +99,7 @@ export function createSavedConnectionGate<Id, State>(
 				return result;
 			});
 		} finally {
+			controller.abort();
 			registered?.delete(controller);
 			if (registered?.size === 0) active.delete(id);
 			parent?.removeEventListener("abort", onParentAbort);

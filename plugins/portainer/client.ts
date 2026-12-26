@@ -12,7 +12,12 @@ import {
 	prepareDraftPin,
 } from "../../shared/outbound-http/draft.server.ts";
 import { outboundLifetime, untilAborted } from "../../shared/outbound-http/lifetime.server.ts";
-import { type OutboundHttpRequest, sendNodeHttp } from "../../shared/outbound-http/transport.server.ts";
+import {
+	isTransientNetworkError,
+	type OutboundHttpRequest,
+	sendNodeHttp,
+} from "../../shared/outbound-http/transport.server.ts";
+import type { SavedConnectionDispatch } from "../../shared/saved-connection/guard.server.ts";
 import {
 	formatCanonicalPortainerApiPath,
 	messages,
@@ -77,8 +82,8 @@ export interface PortainerAuthConfig {
 	readonly allowInsecureTls: boolean;
 	readonly readOnly?: boolean;
 	readonly allowDestructive?: boolean;
-	/** Server authority check, invoked immediately before each outbound request. */
-	readonly beforeRequest?: () => Promise<void>;
+	/** Approve and start transport in the same saved connection queue turn. */
+	readonly dispatch?: SavedConnectionDispatch;
 }
 
 export interface PortainerLowLevelRequest extends OutboundHttpRequest {
@@ -398,13 +403,15 @@ async function dispatchRequest(
 			(scope
 				? await prepareDraftPin(new URL(request.url), DRAFT_POLICY_MESSAGE, signal, options?.resolveDraftDns)
 				: undefined);
-		scope?.check();
-		if (config.beforeRequest) await untilAborted(signal, config.beforeRequest);
-		options?.check?.();
-		scope?.check();
-		signal?.throwIfAborted();
-		options?.onDispatch?.();
-		const response = await sendPreparedRequest(config, prepared, transport, signal, draftPin, purpose);
+		const start = () => {
+			// Check again inside the gate: the approval may have waited for an edit or a record read.
+			options?.check?.();
+			scope?.check();
+			signal?.throwIfAborted();
+			options?.onDispatch?.();
+			return sendPreparedRequest(config, prepared, transport, signal, draftPin, purpose);
+		};
+		const response = await untilAborted(signal, () => (config.dispatch ? config.dispatch(start) : start()));
 		scope?.check();
 		options?.check?.();
 		signal?.throwIfAborted();
@@ -438,7 +445,10 @@ async function sendPreparedRequest(
 			throw new PortainerRequestError("Portainer TLS certificate verification failed.", false);
 		}
 		// Never expose raw transport messages, which may embed request URLs or proxy headers.
-		throw new PortainerRequestError("Portainer HTTP request failed before a response was received.", true);
+		throw new PortainerRequestError(
+			"Portainer HTTP request failed before a response was received.",
+			isTransientNetworkError(err),
+		);
 	}
 
 	signal?.throwIfAborted();
