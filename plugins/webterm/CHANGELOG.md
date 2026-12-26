@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.9] - 2026-12-26
+
+- Hide the browser’s editing caret without changing Ghostty’s cursor or keyboard input. Apply Pi Roam’s selection colours immediately when the theme changes.
+- Remove the footer. The window controls now carry Send to Agent, watch and exit states, and program progress.
+
 ## [0.1.8] - 2026-12-26
 
 - Add an agent guide for `rcarmo.webterm:agent-guide` in Pi Roam’s built-in Docs.

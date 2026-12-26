@@ -41,6 +41,7 @@ import {
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
+	HorizontalTerminalTabsPreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	ModelAllowlistPreference,
@@ -109,6 +110,7 @@ export default defineFacet((host, self) => {
 		FocusTitlePreference,
 		PaneControlsPreference,
 		TerminalDropPastePreference,
+		HorizontalTerminalTabsPreference,
 		ModelAllowlistPreference,
 	]);
 

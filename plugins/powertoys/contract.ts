@@ -396,6 +396,13 @@ export const TerminalDropPastePreference = powertoysPlugin.preference<boolean>("
 	default: true,
 });
 
+/** Show terminal window lists across the top on desktop rather than beside the terminal. */
+export const HorizontalTerminalTabsPreference = powertoysPlugin.preference<boolean>("horizontal-terminal-tabs", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 export const ModelAllowlistItemSchema = obj({
 	provider: ProviderId,
 	model: ModelId,

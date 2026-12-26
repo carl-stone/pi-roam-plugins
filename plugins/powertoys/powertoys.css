@@ -226,3 +226,38 @@
 	color: var(--semantic-color-text-negative);
 	font: var(--semantic-typography-body-secondary);
 }
+
+/* The built-in Terminals pane exposes these hooks. Leave its phone switcher and its
+   window/close controls in place, rather than moving DOM nodes or rebuilding the list. */
+[data-powertoys-horizontal-terminal-tabs] [data-terminals-pane]:not([data-narrow]) > :has(> [data-terminals-list]) {
+	flex-direction: column-reverse;
+}
+
+[data-powertoys-horizontal-terminal-tabs] [data-terminals-pane] [data-terminals-splitter] {
+	display: none;
+}
+
+[data-powertoys-horizontal-terminal-tabs] [data-terminals-pane] [data-terminals-list] {
+	flex-direction: row-reverse;
+	align-items: center;
+	inline-size: auto;
+	min-inline-size: 0;
+	max-inline-size: none;
+	min-block-size: var(--semantic-dimension-size-medium);
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	border-block-end: 1px solid var(--semantic-color-border-secondary);
+}
+
+[data-powertoys-horizontal-terminal-tabs] [data-terminals-pane] [data-terminals-list] > [role="tree"] {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: row;
+	min-inline-size: 0;
+	padding-inline-end: 0;
+	overflow: auto hidden;
+}
+
+[data-powertoys-horizontal-terminal-tabs] [data-terminals-pane] [data-terminals-item] {
+	flex: none;
+	max-inline-size: min(14rem, 55cqi);
+}
