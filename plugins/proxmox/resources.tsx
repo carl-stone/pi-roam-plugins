@@ -25,6 +25,21 @@ const intFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 
 const rateFmt = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
 const ratioFmt = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+const ramFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function ramUnit(scaleBytes: number): "MB" | "GB" {
+	return scaleBytes >= 1_000_000_000 ? "GB" : "MB";
+}
+
+function formatRam(bytes: number | null, unit: "MB" | "GB"): string {
+	if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "–";
+	return `${ramFmt.format(bytes / (unit === "GB" ? 1_000_000_000 : 1_000_000))} ${unit}`;
+}
+
+function ramCapacity(used: number | null, total: number | null): string {
+	const unit = ramUnit(Math.max(used ?? 0, total ?? 0));
+	return `${formatRam(used, unit)} / ${formatRam(total, unit)}`;
+}
 
 function formatBytesCompact(bytes: number | null): string {
 	if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "–";
@@ -221,23 +236,34 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 			.replace("T", " ");
 	const step = data.step % 60 === 0 ? `${data.step / 60} min` : `${data.step} s`;
 	const row = (line: (typeof data.usage)[number]) => {
-		// Keep the paired rates on one scale, with units in the heading instead of each cell.
+		// Keep paired rates on one scale. RAM has an absolute, capacity-based scale of its own.
+		const ram = line.unit === "bytes";
+		const rate = line.unit === "bytesPerSecond";
+		const memoryUnit = ramUnit(line.max);
 		const power = Math.min(3, Math.floor(Math.log2(line.max) / 10));
-		const unit = ["B", "KiB", "MiB", "GiB"][power];
+		const rateUnit = ["B", "KiB", "MiB", "GiB"][power];
 		const divisor = 1024 ** power;
-		const scaleLabel = line.label === "diskRead" ? t("diskRate") : line.label === "netIn" ? t("networkRate") : null;
-		const format = (value: number | null) =>
-			value === null ? "–" : line.rate ? rateFmt.format(value / divisor) : ratioFmt.format(value);
-		const spoken = (value: number | null) => (line.rate ? `${format(value)} ${unit}/s` : format(value));
+		const scaleLabel = ram
+			? t("ram")
+			: line.label === "diskRead"
+				? t("diskRate")
+				: line.label === "netIn"
+					? t("networkRate")
+					: null;
+		const format = (value: number | null) => {
+			if (value === null) return "–";
+			if (ram) return formatRam(value, memoryUnit);
+			return rate ? rateFmt.format(value / divisor) : ratioFmt.format(value);
+		};
+		const spoken = (value: number | null) =>
+			rate && value !== null ? `${format(value)} ${rateUnit}/s` : format(value);
 		const accessible = line.path
 			? t("chartReading", t(line.label), spoken(line.mean), spoken(line.peak))
 			: t("chartMissing", t(line.label));
 		return (
 			<div key={line.label} className={styles.series} data-proxmox-series={line.label}>
-				{scaleLabel ? (
-					<span className={styles.rateLabel}>
-						{t("historyScaleRate", scaleLabel, `${rateFmt.format(line.max / divisor)} ${unit}/s`)}
-					</span>
+				{scaleLabel && (!ram || line.max > 1) ? (
+					<span className={styles.rateLabel}>{t("historyScaleValue", scaleLabel, spoken(line.max))}</span>
 				) : null}
 				<span>{t(line.label)}</span>
 				{line.path ? (
@@ -384,7 +410,7 @@ export function Resources({
 						<div className={styles.itemMeta}>
 							<span>{cpu(n)}</span>
 							<span>
-								{t("ram")} {capacity(n.memBytes, n.maxMemBytes)}
+								{t("ram")} {ramCapacity(n.memBytes, n.maxMemBytes)}
 							</span>
 							<span>
 								{t("rootDisk")} {capacity(n.diskBytes, n.maxDiskBytes)}
@@ -446,7 +472,7 @@ export function Resources({
 							<div className={styles.itemMeta}>
 								<span>{cpu(g)}</span>
 								<span>
-									{t("ram")} {capacity(g.memBytes, g.maxMemBytes)}
+									{t("ram")} {ramCapacity(g.memBytes, g.maxMemBytes)}
 								</span>
 							</div>
 							<div className={styles.itemHead}>
