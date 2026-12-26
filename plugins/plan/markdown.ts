@@ -3,6 +3,17 @@
 
 export const MAX_PLAN_BYTES = 65_536;
 
+/**
+ * Bounds shared by the pure Markdown engine and the wire schemas in `contract.ts`.
+ * Every write path enforces them so stored state always satisfies
+ * `StructuredSessionPlanSchema`; the structured *view* of a legacy over-limit
+ * plan is truncated in `parsePlanMarkdown` instead of bricking the pane.
+ */
+export const MAX_PLAN_STEP_CHARS = 4_000;
+export const MAX_PLAN_ITEMS = 512;
+export const MAX_PLAN_EDITS = 256;
+export const MAX_PLAN_PATCHES = 256;
+
 export type PlanItemStatus = "pending" | "in_progress" | "completed";
 
 export type PlanItem = {
@@ -113,6 +124,14 @@ function normalizePlanStep(value: unknown): string {
 	return normalizeText(value).replace(/\s+/g, " ");
 }
 
+function assertPlanStepLength(step: string, label = "Plan step"): void {
+	if (step.length > MAX_PLAN_STEP_CHARS) {
+		throw new Error(
+			`${label} exceeds maximum step length (${step.length} characters > ${MAX_PLAN_STEP_CHARS} characters). Shorten the step and retry.`,
+		);
+	}
+}
+
 export function normalizePlanStatus(value: unknown): PlanItemStatus {
 	if (value === "pending" || value === "in_progress" || value === "completed") return value;
 	throw new Error(`Invalid plan status ${JSON.stringify(value)}; expected pending, in_progress, or completed.`);
@@ -121,11 +140,15 @@ export function normalizePlanStatus(value: unknown): PlanItemStatus {
 export function normalizeUpdatePlanArgs(input: unknown): UpdatePlanArgs {
 	const raw = input && typeof input === "object" ? (input as { explanation?: unknown; plan?: unknown }) : {};
 	if (!Array.isArray(raw.plan)) throw new Error("plan action=update requires a plan array.");
+	if (raw.plan.length > MAX_PLAN_ITEMS) {
+		throw new Error(`plan update accepts at most ${MAX_PLAN_ITEMS} items (got ${raw.plan.length}).`);
+	}
 	let inProgressCount = 0;
 	const plan = raw.plan.map((item, index): PlanItem => {
 		const entry = item && typeof item === "object" ? (item as { step?: unknown; status?: unknown }) : {};
 		const step = normalizePlanStep(entry.step);
 		if (!step) throw new Error(`plan update item ${index + 1} requires a non-empty step.`);
+		assertPlanStepLength(step, `plan update item ${index + 1} step`);
 		const status = normalizePlanStatus(entry.status);
 		if (status === "in_progress") inProgressCount += 1;
 		return { step, status };
@@ -153,14 +176,19 @@ export function parsePlanMarkdown(markdownInput: unknown): {
 			const step = normalizePlanStep(match[4]);
 			if (!step) continue;
 			if (status === "in_progress") inProgressCount += 1;
-			plan.push({ step, status });
+			// Legacy stored plans may exceed the write-side caps; truncate only this
+			// structured view (Markdown is untouched) so it always fits the schema
+			// and the pane can load far enough for the user to trim the plan down.
+			if (plan.length < MAX_PLAN_ITEMS) {
+				plan.push({ step: step.slice(0, MAX_PLAN_STEP_CHARS), status });
+			}
 			continue;
 		}
 		if (!sawTask && line.trim().startsWith(">")) {
 			explanationLines.push(line.trim().replace(/^>\s?/, ""));
 		}
 	}
-	const explanation = explanationLines.join("\n").trim() || null;
+	const explanation = explanationLines.join("\n").trim().slice(0, MAX_PLAN_BYTES) || null;
 	return { explanation, plan, inProgressCount };
 }
 
@@ -184,6 +212,8 @@ export function summarisePlan(items: readonly PlanItem[]): PlanProgressSummary {
 export function normalizeStoredPlanMarkdown(markdownInput: unknown): string {
 	const lines = normalizeLineEndings(markdownInput).split("\n");
 	let inProgressCount = 0;
+	let itemCount = 0;
+	let violation: Error | undefined;
 	const next = lines
 		.map((line) => {
 			const match = CHECKLIST_LINE_RE.exec(line);
@@ -191,13 +221,30 @@ export function normalizeStoredPlanMarkdown(markdownInput: unknown): string {
 			const [, prefix, marker, spacing, text] = match;
 			const status = statusFromMarkdownMarker(marker!);
 			if (status === "in_progress") inProgressCount += 1;
+			const step = normalizePlanStep(text);
+			if (step) {
+				itemCount += 1;
+				// Reject rather than truncate: silently shortening a step would lose
+				// user text, while accepting it would store state the pane schema
+				// (`PlanItemSchema.step` max) then refuses to load.
+				if (!violation && step.length > MAX_PLAN_STEP_CHARS) {
+					violation = new Error(
+						`Plan checklist item ${itemCount} exceeds maximum step length (${step.length} characters > ${MAX_PLAN_STEP_CHARS} characters). Shorten the step and retry.`,
+					);
+				}
+			}
 			return `${prefix}[${markerForStatus(status)}]${spacing || " "}${text}`;
 		})
 		.join("\n");
+	// Byte limit first so grossly oversized plans keep the size error.
+	assertPlanByteLimit(next);
+	if (violation) throw violation;
+	if (itemCount > MAX_PLAN_ITEMS) {
+		throw new Error(`Plan Markdown can contain at most ${MAX_PLAN_ITEMS} checklist items (got ${itemCount}).`);
+	}
 	if (inProgressCount > 1) {
 		throw new Error("Plan Markdown can contain at most one in-progress checklist item (`[-]`).");
 	}
-	assertPlanByteLimit(next);
 	return next;
 }
 
@@ -313,6 +360,9 @@ export function applyPlanEdits(markdownInput: unknown, editsInput: unknown): str
 	const markdown = normalizeLineEndings(markdownInput);
 	const edits = Array.isArray(editsInput) ? editsInput : [];
 	if (edits.length === 0) throw new Error("plan action=edit requires at least one edit block.");
+	if (edits.length > MAX_PLAN_EDITS) {
+		throw new Error(`plan action=edit accepts at most ${MAX_PLAN_EDITS} edits (got ${edits.length}).`);
+	}
 
 	const ranges: { from: number; to: number; newText: string; order: number }[] = [];
 	edits.forEach((raw, order) => {
@@ -387,7 +437,41 @@ function normalizePatchPosition(value: unknown): PlanPatchPosition | undefined {
 	throw new Error("Plan patch position must be start or end.");
 }
 
-function planPatchTargetIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>, label = "patch"): number {
+/** A non-empty checklist line located within the Markdown, for in-place patching. */
+type ChecklistLineRef = {
+	readonly lineIndex: number;
+	readonly prefix: string;
+	readonly spacing: string;
+	readonly text: string;
+	readonly step: string;
+	readonly status: PlanItemStatus;
+};
+
+function checklistLineRefs(lines: readonly string[]): ChecklistLineRef[] {
+	const refs: ChecklistLineRef[] = [];
+	lines.forEach((line, lineIndex) => {
+		const match = CHECKLIST_LINE_RE.exec(line);
+		if (!match) return;
+		const [, prefix, marker, spacing, text] = match;
+		const step = normalizePlanStep(text);
+		if (!step) return;
+		refs.push({
+			lineIndex,
+			prefix: prefix!,
+			spacing: spacing!,
+			text: text!,
+			step,
+			status: statusFromMarkdownMarker(marker!),
+		});
+	});
+	return refs;
+}
+
+function planPatchTargetIndex(
+	items: readonly { readonly step: string }[],
+	patch: Partial<PlanPatchBlock>,
+	label = "patch",
+): number {
 	if (typeof patch.index === "number" && Number.isInteger(patch.index)) {
 		const index = patch.index - 1;
 		if (index < 0 || index >= items.length) {
@@ -408,45 +492,87 @@ function planPatchTargetIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>,
 	return matches[0]!.index;
 }
 
-function planPatchInsertIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>): number {
+/**
+ * Line index at which an `add` patch inserts, or `undefined` when the plan has
+ * no checklist items yet. Anchors are line-local: `after` inserts immediately
+ * below the matched item and `before` immediately above it, so prose or code
+ * between items is never leapfrogged; `start` / `end` bound the checklist.
+ */
+function planPatchInsertLineIndex(
+	refs: readonly ChecklistLineRef[],
+	patch: Partial<PlanPatchBlock>,
+): number | undefined {
 	const position = normalizePatchPosition(patch.position);
-	if (position === "start") return 0;
-	if (position === "end") return items.length;
+	if (position === "start") return refs[0]?.lineIndex;
+	if (position === "end") return refs.at(-1) ? refs.at(-1)!.lineIndex + 1 : undefined;
 	const before = normalizePlanStep(patch.before);
-	if (before) return planPatchTargetIndex(items, { match: before }, "patch before");
+	if (before) return refs[planPatchTargetIndex(refs, { match: before }, "patch before")]!.lineIndex;
 	const after = normalizePlanStep(patch.after);
-	if (after) return planPatchTargetIndex(items, { match: after }, "patch after") + 1;
-	return items.length;
+	if (after) return refs[planPatchTargetIndex(refs, { match: after }, "patch after")]!.lineIndex + 1;
+	return refs.at(-1) ? refs.at(-1)!.lineIndex + 1 : undefined;
 }
 
+/**
+ * Applies checklist patches by editing checklist lines in place, so headings,
+ * prose, blockquotes, code fences, and any other non-checklist Markdown survive
+ * untouched. `position: "start" | "end"` and `before` / `after` are relative to
+ * the checklist itself: `start` inserts before the first item (below any heading
+ * or explanation), `end` after the last item (above any trailing notes). A
+ * status-only `update` preserves the item's original text and list prefix.
+ * The batch is atomic: any failure (including the final byte / step-length /
+ * item-count / single-`in_progress` validation) leaves the input unchanged.
+ */
 export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown): string {
 	const patches = Array.isArray(patchesInput) ? patchesInput : [];
 	if (patches.length === 0) throw new Error("plan action=patch requires at least one patch block.");
-	const parsed = parsePlanMarkdown(markdownInput);
-	const items: { step: string; status: PlanItemStatus }[] = parsed.plan.map((item) => ({ ...item }));
+	if (patches.length > MAX_PLAN_PATCHES) {
+		throw new Error(`plan action=patch accepts at most ${MAX_PLAN_PATCHES} patches (got ${patches.length}).`);
+	}
+	const lines = normalizeLineEndings(markdownInput).split("\n");
 
 	patches.forEach((raw, order) => {
 		const patch = raw && typeof raw === "object" ? (raw as Partial<PlanPatchBlock>) : {};
 		const operation = normalizePatchOperation(patch.operation);
+		// Re-locate items per patch: earlier patches shift line indices, and each
+		// patch must observe the result of the previous ones.
+		const refs = checklistLineRefs(lines);
 		if (operation === "add") {
 			const step = normalizePlanStep(patch.step);
 			if (!step) throw new Error(`Plan patch ${order + 1} add requires step.`);
+			assertPlanStepLength(step, `Plan patch ${order + 1} add step`);
 			const status = patch.status === undefined ? "pending" : normalizePlanStatus(patch.status);
-			items.splice(planPatchInsertIndex(items, patch), 0, { step, status });
+			const insertLine = planPatchInsertLineIndex(refs, patch);
+			const neighbour =
+				insertLine === undefined ? undefined : (refs.find((ref) => ref.lineIndex >= insertLine) ?? refs.at(-1));
+			const indent = neighbour ? /^\s*/.exec(neighbour.prefix)![0] : "";
+			const newLine = `${indent}- [${markerForStatus(status)}] ${step}`;
+			if (insertLine === undefined) {
+				if (lines.length === 1 && lines[0] === "") lines[0] = newLine;
+				// Insert before the empty sentinel of a trailing newline, else append.
+				else lines.splice(lines.at(-1) === "" ? lines.length - 1 : lines.length, 0, newLine);
+			} else {
+				lines.splice(insertLine, 0, newLine);
+			}
 			return;
 		}
-		const index = planPatchTargetIndex(items, patch, `patch ${order + 1}`);
+		const index = planPatchTargetIndex(refs, patch, `patch ${order + 1}`);
+		const ref = refs[index]!;
 		if (operation === "remove") {
-			items.splice(index, 1);
+			lines.splice(ref.lineIndex, 1);
 			return;
 		}
-		const nextStep = patch.step === undefined ? items[index]!.step : normalizePlanStep(patch.step);
-		if (!nextStep) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
-		const nextStatus = patch.status === undefined ? items[index]!.status : normalizePlanStatus(patch.status);
-		items[index] = { step: nextStep, status: nextStatus };
+		let nextText = ref.text;
+		if (patch.step !== undefined) {
+			const nextStep = normalizePlanStep(patch.step);
+			if (!nextStep) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
+			assertPlanStepLength(nextStep, `Plan patch ${order + 1} update step`);
+			nextText = nextStep;
+		}
+		const nextStatus = patch.status === undefined ? ref.status : normalizePlanStatus(patch.status);
+		lines[ref.lineIndex] = `${ref.prefix}[${markerForStatus(nextStatus)}]${ref.spacing || " "}${nextText}`;
 	});
 
-	return updatePlanArgsToMarkdown({ explanation: parsed.explanation || undefined, plan: items });
+	return normalizeStoredPlanMarkdown(lines.join("\n"));
 }
 
 /** Normalises aliases (`get -> read`, `set -> write`), inferred actions, and single-block edit shorthands. */

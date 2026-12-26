@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.14] - 2026-12-26
+
+- Patch checklist lines in place so headings, prose and code survive; reject over-long steps and bound plan arrays.
+
 ## [0.1.13] - 2026-12-26
 
 - Show the agent the restored checklist on the next request when you undo a change. After a conversation reset or a context edit removes the checklist, Plan adds it once to the new history.

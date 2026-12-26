@@ -18,7 +18,15 @@ import {
 	whileFollowed,
 } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { DEFAULT_PLAN, MAX_PLAN_BYTES, type SessionPlanSnapshot } from "./markdown.ts";
+import {
+	DEFAULT_PLAN,
+	MAX_PLAN_BYTES,
+	MAX_PLAN_EDITS,
+	MAX_PLAN_ITEMS,
+	MAX_PLAN_PATCHES,
+	MAX_PLAN_STEP_CHARS,
+	type SessionPlanSnapshot,
+} from "./markdown.ts";
 import { planPlugin } from "./plugin.ts";
 
 export {
@@ -29,6 +37,10 @@ export {
 	buildPlanSystemInstructions,
 	DEFAULT_PLAN,
 	MAX_PLAN_BYTES,
+	MAX_PLAN_EDITS,
+	MAX_PLAN_ITEMS,
+	MAX_PLAN_PATCHES,
+	MAX_PLAN_STEP_CHARS,
 	normalizePlanStatus,
 	normalizeStoredPlanMarkdown,
 	normalizeUpdatePlanArgs,
@@ -74,7 +86,7 @@ export const PlanContextEntry = planPlugin.entry<PlanContextEntryData>("context"
 export const PlanItemStatusSchema = oneOf("pending", "in_progress", "completed");
 
 export const PlanItemSchema = obj({
-	step: str({ min: 1, max: 4_000 }),
+	step: str({ min: 1, max: MAX_PLAN_STEP_CHARS }),
 	status: PlanItemStatusSchema,
 });
 
@@ -94,12 +106,12 @@ export const PlanPatchPositionSchema = oneOf("start", "end");
 export const PlanPatchBlockSchema = obj({
 	operation: PlanPatchOperationSchema,
 	index: opt(int({ min: 1 })),
-	match: opt(str({ min: 1, max: 4_000 })),
-	step: opt(str({ min: 1, max: 4_000 })),
+	match: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
+	step: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
 	status: opt(PlanItemStatusSchema),
 	position: opt(PlanPatchPositionSchema),
-	before: opt(str({ min: 1, max: 4_000 })),
-	after: opt(str({ min: 1, max: 4_000 })),
+	before: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
+	after: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
 });
 
 export const StructuredSessionPlanSchema = obj({
@@ -109,7 +121,7 @@ export const StructuredSessionPlanSchema = obj({
 	updatedAt: union([str({ max: 120 }), nul()]),
 	revision: int({ min: 0 }),
 	explanation: union([str({ max: MAX_PLAN_BYTES }), nul()]),
-	plan: arr(PlanItemSchema),
+	plan: arr(PlanItemSchema, { max: MAX_PLAN_ITEMS }),
 });
 
 export const PlanMutationResultSchema = union([
@@ -151,14 +163,14 @@ export const SessionPlan = planPlugin.remote("session-plan", {
 		),
 		edit: method(
 			obj({
-				edits: arr(PlanEditBlockSchema, { min: 1 }),
+				edits: arr(PlanEditBlockSchema, { min: 1, max: MAX_PLAN_EDITS }),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			PlanMutationResultSchema,
 		),
 		patch: method(
 			obj({
-				patches: arr(PlanPatchBlockSchema, { min: 1 }),
+				patches: arr(PlanPatchBlockSchema, { min: 1, max: MAX_PLAN_PATCHES }),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			PlanMutationResultSchema,
@@ -166,7 +178,7 @@ export const SessionPlan = planPlugin.remote("session-plan", {
 		update: method(
 			obj({
 				explanation: opt(str({ max: MAX_PLAN_BYTES })),
-				plan: arr(PlanItemSchema),
+				plan: arr(PlanItemSchema, { max: MAX_PLAN_ITEMS }),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			PlanMutationResultSchema,

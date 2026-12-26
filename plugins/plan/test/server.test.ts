@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import {
+	checkValue,
 	collectedByKey,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
@@ -31,6 +32,10 @@ import {
 	buildPlanSubmissionPrompt,
 	DEFAULT_PLAN,
 	MAX_PLAN_BYTES,
+	MAX_PLAN_EDITS,
+	MAX_PLAN_ITEMS,
+	MAX_PLAN_PATCHES,
+	MAX_PLAN_STEP_CHARS,
 	normalizeStoredPlanMarkdown,
 	PlanContextEntry,
 	PlanPaneClose,
@@ -38,6 +43,8 @@ import {
 	parsePlanMarkdown,
 	preparePlanArguments,
 	SessionPlan,
+	StructuredSessionPlanSchema,
+	structuredPlanDetails,
 	summarisePlan,
 	toggleChecklistItemStatus,
 	updatePlanArgsToMarkdown,
@@ -129,6 +136,193 @@ it("normalizes 3-state checklists, enforces at most one in_progress step, and ap
 	// Enforces 64 KiB ceiling and builds continuation prompt.
 	assert.throws(() => normalizeStoredPlanMarkdown(`- [ ] ${"x".repeat(MAX_PLAN_BYTES)}`), /exceeds maximum size/);
 	assert.match(buildPlanSubmissionPrompt("- [ ] Next task"), /```markdown\n- \[ \] Next task\n```/);
+});
+
+it("patches checklist lines in place, preserving headings, prose, and code", () => {
+	const markdown = [
+		"# Release plan",
+		"",
+		"Intro prose that must survive.",
+		"",
+		"> Keep this note",
+		"",
+		"- [x] Define contracts",
+		"- [-] Implement worker",
+		"",
+		"## Notes",
+		"",
+		"```ts",
+		"const answer = 42;",
+		"```",
+		"",
+		"- [ ] Verify tests",
+		"",
+		"Trailing prose.",
+	].join("\n");
+
+	// Batch update + add-after + remove edits only checklist lines: every
+	// non-checklist line (heading, prose, blockquote, code fence) is preserved
+	// verbatim and in place, and the added item lands below its anchor.
+	const patched = applyPlanPatches(markdown, [
+		{ operation: "update", index: 2, status: "completed" },
+		{ operation: "add", after: "Implement worker", step: "Wire context", status: "in_progress" },
+		{ operation: "remove", match: "Verify tests" },
+	]);
+	assert.equal(
+		patched,
+		[
+			"# Release plan",
+			"",
+			"Intro prose that must survive.",
+			"",
+			"> Keep this note",
+			"",
+			"- [x] Define contracts",
+			"- [x] Implement worker",
+			"- [-] Wire context",
+			"",
+			"## Notes",
+			"",
+			"```ts",
+			"const answer = 42;",
+			"```",
+			"",
+			"",
+			"Trailing prose.",
+		].join("\n"),
+	);
+
+	// `start` / `end` bound the checklist, not the document: the heading stays
+	// above the first item and trailing prose stays below the last.
+	const bounded = applyPlanPatches(markdown, [
+		{ operation: "add", position: "start", step: "First step" },
+		{ operation: "add", position: "end", step: "Last step" },
+	]);
+	assert.ok(bounded.indexOf("# Release plan") < bounded.indexOf("- [ ] First step"));
+	assert.ok(bounded.indexOf("- [ ] First step") < bounded.indexOf("- [x] Define contracts"));
+	assert.ok(bounded.indexOf("- [ ] Verify tests") < bounded.indexOf("- [ ] Last step"));
+	assert.ok(bounded.indexOf("- [ ] Last step") < bounded.indexOf("Trailing prose."));
+
+	// A status-only update preserves the item's original text and list prefix.
+	assert.equal(
+		applyPlanPatches("Intro\n\n  1. [ ] **Bold** step  with   spaces", [
+			{ operation: "update", index: 1, status: "completed" },
+		]),
+		"Intro\n\n  1. [x] **Bold** step  with   spaces",
+	);
+
+	// Adding to a plan with no checklist yet appends below existing prose.
+	assert.equal(
+		applyPlanPatches("# Title\n\nSome prose.\n", [{ operation: "add", step: "Only step" }]),
+		"# Title\n\nSome prose.\n- [ ] Only step\n",
+	);
+	assert.equal(applyPlanPatches("", [{ operation: "add", step: "Only step" }]), "- [ ] Only step");
+});
+
+it("rejects over-long steps at write and truncates only the legacy structured view", () => {
+	const atLimit = "x".repeat(MAX_PLAN_STEP_CHARS);
+	const overLimit = "x".repeat(MAX_PLAN_STEP_CHARS + 1);
+
+	// Exactly at the cap is valid; one character over is refused on every write
+	// path so stored state always satisfies `PlanItemSchema.step`.
+	assert.equal(normalizeStoredPlanMarkdown(`- [ ] ${atLimit}`), `- [ ] ${atLimit}`);
+	assert.throws(() => normalizeStoredPlanMarkdown(`- [ ] ${overLimit}`), /exceeds maximum step length/);
+	assert.throws(
+		() => updatePlanArgsToMarkdown({ plan: [{ step: overLimit, status: "pending" }] }),
+		/exceeds maximum step length/,
+	);
+	assert.throws(
+		() => applyPlanPatches("- [ ] Short", [{ operation: "add", step: overLimit }]),
+		/exceeds maximum step length/,
+	);
+	assert.throws(
+		() => applyPlanPatches("- [ ] Short", [{ operation: "update", index: 1, step: overLimit }]),
+		/exceeds maximum step length/,
+	);
+	assert.throws(
+		() => applyPlanEdits("- [ ] Short", [{ operation: "append", text: `\n- [ ] ${overLimit}` }]),
+		/exceeds maximum step length/,
+	);
+
+	// A legacy stored plan with an over-long step still loads: the structured
+	// view is truncated to the schema cap while the Markdown is untouched, and
+	// a patch that shortens the step (preserving surrounding prose) repairs it.
+	const legacy = `# Legacy\n\n- [ ] ${overLimit}\n\nNotes.`;
+	const structured = structuredPlanDetails({
+		session: "s",
+		adopted: true,
+		markdown: legacy,
+		updatedAt: null,
+		revision: 1,
+	});
+	assert.equal(structured.markdown, legacy);
+	assert.equal(structured.plan[0]?.step.length, MAX_PLAN_STEP_CHARS);
+	assert.equal(parsePlanMarkdown(legacy).plan[0]?.step.length, MAX_PLAN_STEP_CHARS);
+	assert.equal(
+		applyPlanPatches(legacy, [{ operation: "update", index: 1, step: "Shortened" }]),
+		"# Legacy\n\n- [ ] Shortened\n\nNotes.",
+	);
+});
+
+it("bounds plan, edit, and patch arrays in the engine and the schema", () => {
+	const item = { step: "Step", status: "pending" as const };
+
+	// Structured `update` accepts exactly the cap and refuses one more.
+	assert.equal(
+		parsePlanMarkdown(updatePlanArgsToMarkdown({ plan: Array.from({ length: MAX_PLAN_ITEMS }, () => item) })).plan
+			.length,
+		MAX_PLAN_ITEMS,
+	);
+	assert.throws(
+		() => updatePlanArgsToMarkdown({ plan: Array.from({ length: MAX_PLAN_ITEMS + 1 }, () => item) }),
+		/at most 512 items/,
+	);
+
+	// Markdown writes refuse more checklist items than the structured cap.
+	const manyItems = Array.from({ length: MAX_PLAN_ITEMS + 1 }, (_, i) => `- [ ] Step ${i + 1}`).join("\n");
+	assert.throws(() => normalizeStoredPlanMarkdown(manyItems), /at most 512 checklist items/);
+	assert.equal(parsePlanMarkdown(manyItems).plan.length, MAX_PLAN_ITEMS);
+
+	// Edit and patch batches are capped before any work is done.
+	assert.throws(
+		() =>
+			applyPlanEdits(
+				"- [ ] Step",
+				Array.from({ length: MAX_PLAN_EDITS + 1 }, () => ({ operation: "append" as const, text: "" })),
+			),
+		/at most 256 edits/,
+	);
+	assert.throws(
+		() =>
+			applyPlanPatches(
+				"- [ ] Step",
+				Array.from({ length: MAX_PLAN_PATCHES + 1 }, () => ({ operation: "add" as const, step: "More" })),
+			),
+		/at most 256 patches/,
+	);
+
+	// The wire schema enforces the same item cap on structured state.
+	const snapshot = {
+		session: "s",
+		adopted: true,
+		markdown: "- [ ] Step",
+		updatedAt: null,
+		revision: 1,
+		explanation: null,
+	};
+	assert.equal(
+		checkValue(StructuredSessionPlanSchema, {
+			...snapshot,
+			plan: Array.from({ length: MAX_PLAN_ITEMS }, () => item),
+		}),
+		undefined,
+	);
+	assert.ok(
+		checkValue(StructuredSessionPlanSchema, {
+			...snapshot,
+			plan: Array.from({ length: MAX_PLAN_ITEMS + 1 }, () => item),
+		}) !== undefined,
+	);
 });
 
 it("persists session plan across turns, guards revision conflicts, and deduplicates unchanged context snapshots", async (test) => {
