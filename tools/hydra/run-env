@@ -3,4 +3,6 @@ set -eu
 IFS= read -r token
 [ "${#token}" = 32 ] || exit 1
 case "$token" in *[!0-9a-f]*) exit 1;; esac
-exec /usr/local/lib/pi-hydra/pi-env serve --token "$token"
+# This wrapper and pi-env are published as one immutable release.
+self=$(readlink -f -- "$0")
+exec "${self%/*}/pi-env" serve --token "$token"
