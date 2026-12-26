@@ -205,7 +205,7 @@ const cronTask = {
 	enabled: false,
 } as const;
 
-it("keeps an enabled task's due timestamp on schedule-neutral edits, including reordered quiet fields", () => {
+it("keeps an enabled task's due timestamp on schedule-neutral edits, including normalized quiet times", () => {
 	const store = new SchedulerStore(":memory:");
 	const minute = Date.parse("2026-12-24T09:00:00Z");
 	try {
@@ -216,21 +216,33 @@ it("keeps an enabled task's due timestamp on schedule-neutral edits, including r
 				conversation: mainConv,
 				prompt: "Check",
 				enabled: true,
-				quietHours: { start: "23:00", end: "07:00" },
+				quietHours: { start: " 23:00 ", end: "7:00" },
 			},
 			minute - 1,
 		);
 		assert.equal(task.nextRunMs, minute);
 		assert.deepEqual(store.claimDueTasks(minute - 1).claimed, []);
 		const renamed = store.updateTask(
-			{ id: task.id, name: "Renamed", quietHours: { end: "07:00", start: "23:00" } },
+			{
+				id: task.id,
+				expectedUpdatedAtMs: task.updatedAtMs,
+				name: "Renamed",
+				quietHours: { end: "07:00", start: "23:00" },
+			},
 			minute,
 		);
 		assert.equal(renamed.nextRunMs, minute);
 		const [due] = store.claimDueTasks(minute).claimed;
 		assert.equal(due?.task.id, task.id);
 		assert.equal(due.task.nextRunMs, minute + 3_600_000);
-		assert.equal(store.updateTask({ id: task.id, cron: "30 * * * *" }, minute).nextRunMs, minute + 1_800_000);
+		assert.equal(
+			store.updateTask({ id: task.id, quietHours: { start: "23:00", end: "10:15" } }, minute).nextRunMs,
+			minute + 7_200_000,
+		);
+		assert.equal(
+			store.updateTask({ id: task.id, cron: "30 * * * *", quietHours: null }, minute).nextRunMs,
+			minute + 1_800_000,
+		);
 		assert.equal(store.setEnabled(task.id, false, minute).nextRunMs, null);
 		assert.equal(store.setEnabled(task.id, true, minute + 1_800_000).nextRunMs, minute + 5_400_000);
 	} finally {

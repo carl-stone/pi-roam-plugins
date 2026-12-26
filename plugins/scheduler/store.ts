@@ -196,6 +196,18 @@ function quietWindow(start: string | null, end: string | null): QuietHours | nul
 	return start === null && end === null ? null : { start: start ?? "", end: end ?? "" };
 }
 
+function sameQuietEndpoint(next: string | null, previous: string | null): boolean {
+	// Keep unchanged legacy text editable. For valid inputs compare the wall
+	// minute, so trimming or padding a field does not reschedule a due task.
+	if (next === previous) return true;
+	if (next === null || previous === null) return false;
+	try {
+		return parseClockHhMm(next) === parseClockHhMm(previous);
+	} catch {
+		return false;
+	}
+}
+
 function prepareSavedCron(row: TaskRow): ReturnType<typeof prepareCronSchedule> {
 	if (!row.cron) throw new Error("Saved cron task is missing its expression.");
 	return prepareCronSchedule(row.cron, row.timezone, quietWindow(row.quiet_start, row.quiet_end));
@@ -571,8 +583,8 @@ export class SchedulerStore {
 			const scheduleChanged =
 				cron !== existing.cron ||
 				timezone !== existing.timezone ||
-				quietStart !== row.quiet_start ||
-				quietEnd !== row.quiet_end;
+				!sameQuietEndpoint(quietStart, row.quiet_start) ||
+				!sameQuietEndpoint(quietEnd, row.quiet_end);
 			if (scheduleChanged || (enabled && !existing.enabled)) {
 				const next = validatedNextCronMs(cron, timezone, nowMs, quietHours);
 				nextRunMs = enabled ? next : null;
