@@ -197,10 +197,13 @@ function xlsxFormulaBudget() {
 				if (ref?.includes(":")) bad();
 				if (ref !== undefined) checkedRange(ref);
 			}
-			if (!/^(?:\w+:)?f\b/.test(tag.name) && tag.local !== "f") return;
 			// The cell parser receives only sheetData. Extension formulas in
 			// other parts of the worksheet do not feed shared or array expansion.
 			if (!worksheetTag(parents[1], "sheetData")) return;
+			// The pinned reader's self-closing fallback matches unprefixed
+			// f-prefix tags loosely. Give it only validated formula elements.
+			const looseFollower = tag.isSelfClosing && tag.name.startsWith("f");
+			if (!looseFollower && !/^(?:\w+:)?f\b/.test(tag.name) && tag.local !== "f") return;
 			if (!worksheetTag(tag, "f") || !worksheetTag(parent, "c") || parents.length !== 4 || formulaSeen) bad();
 			formulaSeen = true;
 			const type = parserAttr(tag, "t");
