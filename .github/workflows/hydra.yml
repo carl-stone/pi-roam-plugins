@@ -79,11 +79,13 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo test --locked --release --manifest-path tools/hydra/Cargo.toml
+          cargo build --locked --release --manifest-path tools/hydra/Cargo.toml --example fixture-relay
           cargo build --locked --release --manifest-path tools/hydra/Cargo.toml
           archive="pi-roam-hydra-linux-$ARCH.tar.gz"
           tools/hydra/pack.sh packages "$ARCH" tools/hydra/target/release/pi-roam-hydra
           (cd packages && sha256sum "$archive" > smoke.sha256)
           node tools/hydra/smoke.mjs "packages/$archive"
+          node tools/hydra/smoke.mjs "packages/$archive" tools/hydra/target/release/examples/fixture-relay
           (cd packages && sha256sum --strict -c smoke.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

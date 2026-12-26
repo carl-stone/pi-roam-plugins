@@ -131,8 +131,8 @@ async fn loopback_reconnect_does_not_replay_and_revoke_closes_active_channels() 
 async fn loopback() -> Result<()> {
     let tmp = TestDir::new();
     let folder = tmp.slot(TICKET);
-    let local = |parent| Route::Direct(None).builder("127.0.0.1:0", parent);
-    let server = bind(SecretKey::generate(), local(true)?, true).await?;
+    let builder = |parent| Route::Direct(None).builder("127.0.0.1:0", parent);
+    let server = bind(SecretKey::generate(), builder(true)?, true).await?;
     let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
     let loc = tmp.0.join("connect");
     let socket = UnixListener::bind(&loc)?;
@@ -142,7 +142,7 @@ async fn loopback() -> Result<()> {
     let service_path = tmp.0.join("service");
     let service = UnixListener::bind(&service_path)?;
     let service_path: Arc<str> = Arc::from(service_path.to_str().unwrap());
-    let agent = bind(SecretKey::generate(), local(false)?, false).await?;
+    let agent = bind(SecretKey::generate(), builder(false)?, false).await?;
     let conn = login(&agent, &addr, TICKET).await?;
     assert!(!folder.join("invite").exists());
     let first = tokio::spawn(run_agent(conn, service_path.clone()));
@@ -159,7 +159,7 @@ async fn loopback() -> Result<()> {
     old.read_exact(&mut bytes).await?;
     assert_eq!(&bytes, b"eof");
 
-    let other = bind(SecretKey::generate(), local(false)?, false).await?;
+    let other = bind(SecretKey::generate(), builder(false)?, false).await?;
     assert!(
         login(&other, &addr, TICKET).await.is_err(),
         "different identity replayed a spent ticket"

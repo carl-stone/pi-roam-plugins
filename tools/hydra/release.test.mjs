@@ -1,6 +1,13 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { daemonPin, nativeDependencies, validateDaemonPackage, validateElf, validateVersion } from "./release.mjs";
+import {
+	daemonPin,
+	nativeDependencies,
+	productionPackages,
+	validateDaemonPackage,
+	validateElf,
+	validateVersion,
+} from "./release.mjs";
 
 const version = "2.10.3";
 const versionInputs = () => [
@@ -113,4 +120,15 @@ test("notices follow native normal and build dependencies without dev-only packa
 		() => nativeDependencies({ packages: packages.filter(({ id }) => id !== "normal"), resolve: graph }),
 		/incomplete Cargo dependency graph/,
 	);
+});
+
+test("exclude features enabled only by the fixture server, never omit a production package", () => {
+	const items = [
+		{ name: "iroh-relay", version: "1.7.0" },
+		{ name: "fixture-only", version: "1" },
+	];
+	const tree = "pi-roam-hydra v0.1.0 (here)\niroh-relay v1.7.0\niroh-relay v1.7.0 (proc-macro) (*)\n";
+	assert.deepEqual(productionPackages(items, tree), items.slice(0, 1));
+	assert.throws(() => productionPackages(items, `${tree}missing v1\n`));
+	assert.throws(() => productionPackages([], ""));
 });

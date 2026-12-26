@@ -77,7 +77,7 @@ export async function invite(dir: string, machine: string) {
 			`cd "$d"`,
 			`case $(uname -m) in x86_64) a=x64 h=${x64};; aarch64|arm64) a=arm64 h=${arm64};; *) echo 'Unsupported architecture' >&2; exit 1;; esac`,
 			`url=${base}/pi-roam-hydra-linux-$a.tar.gz`,
-			`if command -v curl >/dev/null; then curl -fsS "$url" -o bundle; else wget -qO bundle "$url"; fi`,
+			`if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle; else wget -qO bundle "$url"; fi`,
 			`echo "$h  bundle" | sha256sum -c -`,
 			`tar --no-same-owner --no-same-permissions -xzf bundle`,
 			`printf '%s\\n' '${peer} ${address} ${slot} ${ticket}' | sh install.sh)`,

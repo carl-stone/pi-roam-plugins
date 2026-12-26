@@ -131,6 +131,16 @@ export function nativeDependencies({ packages, resolve: graph }) {
 	return result.sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
 }
 
+export function productionPackages(packages, tree) {
+	const [root, ...lines] = tree.trimEnd().split("\n");
+	assert.ok(root.startsWith("pi-roam-hydra v") && lines.length, "missing production dependency tree");
+	const expected = new Set(lines.map((line) => line.replace(/ \(\*\)$/, "").replace(/ \(proc-macro\)$/, "")));
+	const result = packages.filter((pkg) => expected.has(`${pkg.name} v${pkg.version}`));
+	assert.equal(result.length, expected.size, "incomplete production dependency list");
+	for (const pkg of result) assert.ok(expected.delete(`${pkg.name} v${pkg.version}`), "ambiguous package source");
+	return result;
+}
+
 function cargoNotice(pkg) {
 	const dir = dirname(pkg.manifest_path);
 	const files = readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -215,7 +225,29 @@ function stage(arch, binary, dest) {
 			{ maxBuffer: 32 * 1024 * 1024 },
 		),
 	);
-	const notices = nativeDependencies(metadata).map(cargoNotice);
+	// `metadata` unions features enabled by dev-dependencies (our local relay
+	// server) into shared packages. Use Cargo's production-only resolution for
+	// the archive, and require an unambiguous notice for every listed package.
+	const tree = execFileSync(
+		"cargo",
+		[
+			"tree",
+			"--locked",
+			"--offline",
+			"--manifest-path",
+			cargoManifest,
+			"--target",
+			architectures[arch].target,
+			"--edges",
+			"normal,build",
+			"--prefix",
+			"none",
+			"--format",
+			"{p}",
+		],
+		{ encoding: "utf8" },
+	);
+	const notices = productionPackages(nativeDependencies(metadata), tree).map(cargoNotice);
 	const rustLicenses = copyRustNotices(dest);
 	writeFileSync(
 		join(dest, "THIRD_PARTY_NOTICES"),
