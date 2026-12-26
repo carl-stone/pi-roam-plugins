@@ -35,6 +35,7 @@ import {
 	withSecret,
 } from "@earendil-works/pi-roam/v1/server/secrets";
 import {
+	assertPublicProxmoxHost,
 	executeProxmoxRequestCall,
 	fetchProxmoxClusterOverview,
 	type ProxmoxAuthConfig,
@@ -95,6 +96,34 @@ const ClusterRecord = proxmoxPlugin.thingValue(ClusterKind, "record", {
 });
 
 const OVERVIEW_CACHE_TTL_MS = 5_000;
+
+function sameConnection(left: StoredClusterRecord, right: StoredClusterRecord): boolean {
+	return (
+		left.baseUrl === right.baseUrl &&
+		left.tokenId === right.tokenId &&
+		left.secretToken === right.secretToken &&
+		(left.pendingSealed === null) === (right.pendingSealed === null) &&
+		left.tokenHint === right.tokenHint &&
+		left.allowInsecureTls === right.allowInsecureTls &&
+		left.readOnly === right.readOnly &&
+		left.allowDestructive === right.allowDestructive
+	);
+}
+
+/**
+ * Same connection, allowing the one benign transition: made() promoting a
+ * pending sealed credential into a Thing-bound secret mid-operation. That is
+ * not a revocation and must not abort or discard the operation.
+ */
+function connectionUnchanged(stored: StoredClusterRecord, current: StoredClusterRecord): boolean {
+	if (sameConnection(stored, current)) return true;
+	return (
+		stored.pendingSealed !== null &&
+		current.pendingSealed === null &&
+		current.secretToken !== null &&
+		sameConnection({ ...stored, secretToken: current.secretToken, pendingSealed: null }, current)
+	);
+}
 
 function hasStoredCredential(stored: StoredClusterRecord): boolean {
 	return stored.secretToken !== null || stored.pendingSealed !== null;
@@ -205,6 +234,39 @@ export default defineFacet((host, self) => {
 		{ readonly expiresAt: number; readonly overview: ProxmoxClusterOverview }
 	>();
 
+	// Keep the vault write, record swap and vault pruning in the same per-Thing
+	// queue (as Portainer does): concurrent setToken/clearToken keepOnly calls
+	// must not delete the winner or dangle a handle.
+	const edits = new Map<ThingId, Promise<void>>();
+	const edit = async <T>(thing: ThingId, ctx: Context, execute: () => Promise<T>): Promise<T> => {
+		const previous = edits.get(thing) ?? Promise.resolve();
+		const current = previous.then(() => {
+			ctx.abortSignal?.throwIfAborted();
+			return execute();
+		});
+		const settled = current.then(
+			() => undefined,
+			() => undefined,
+		);
+		edits.set(thing, settled);
+		try {
+			return await current;
+		} finally {
+			if (edits.get(thing) === settled) edits.delete(thing);
+		}
+	};
+
+	// In-flight operations snapshot record+secret; revoking the token or
+	// tightening safety must stop them, not just future calls. Credential and
+	// safety edits abort everything registered for the Thing once committed,
+	// and withClusterAuth rechecks the record before and after running.
+	const activeOps = new Map<ThingId, Set<AbortController>>();
+	const abortActiveOps = (thing: ThingId) => {
+		for (const controller of activeOps.get(thing) ?? []) {
+			controller.abort(new Error("Proxmox cluster credentials or safety settings changed; operation aborted."));
+		}
+	};
+
 	contribute(host, proxmoxPlugin.id("lifecycle"), (lifeSelf) => {
 		lifeSelf.open(
 			async () => null,
@@ -240,6 +302,11 @@ export default defineFacet((host, self) => {
 					let secret: string;
 					try {
 						normalizedUrl = normalizeProxmoxBaseUrl(baseUrl);
+						// Any signed-in person can call testDraft with an arbitrary
+						// host, so it must not be an SSRF oracle for private,
+						// loopback, metadata, or single-label addresses. Saved
+						// clusters (Edit tick) may still use private hosts.
+						assertPublicProxmoxHost(normalizedUrl);
 						const staged = staging.peek(person, tokenHandle);
 						effectiveTokenId = validateProxmoxTokenId(tokenId?.trim() || staged.tokenId);
 						secret = staged.secret;
@@ -254,7 +321,7 @@ export default defineFacet((host, self) => {
 							allowInsecureTls,
 							readOnly: true,
 						},
-						{ signal: ctx.abortSignal },
+						{ signal: ctx.abortSignal, requirePublicAddress: true },
 					);
 					return result;
 				},
@@ -313,31 +380,42 @@ export default defineFacet((host, self) => {
 			};
 			await ClusterRecord.start(thing, initial, ctx);
 		},
-		made: async ({ thing }, ctx) => {
-			// Once the Thing row is committed in `ThingRecords`, promote `pendingSealed` into a Thing-bound `Secrets.put` item.
-			const secrets = await ctx.get(Secrets, {});
-			const storeRef = await ctx.get(ClusterRecord["~owner"].Store, {});
-			try {
-				const doc = await storeRef.values.get(thing, ctx);
-				if (!doc) return;
-				const current = doc.value as StoredClusterRecord;
-				if (!current.pendingSealed || current.secretToken !== null) return;
-				const rawBytes = await secrets.unseal({ sealed: current.pendingSealed }, ctx);
+		made: async ({ thing }, ctx) =>
+			edit(thing, ctx, async () => {
+				// Once the Thing row is committed in `ThingRecords`, promote `pendingSealed` into a Thing-bound `Secrets.put` item.
+				const secrets = await ctx.get(Secrets, {});
+				const storeRef = await ctx.get(ClusterRecord["~owner"].Store, {});
 				try {
-					const boundToken = await putSecretWithRetry(secrets, thing, rawBytes, ctx);
-					await ClusterRecord.start(thing, { ...current, secretToken: boundToken, pendingSealed: null }, ctx);
+					const doc = await storeRef.values.get(thing, ctx);
+					if (!doc) return;
+					const current = doc.value as StoredClusterRecord;
+					if (!current.pendingSealed || current.secretToken !== null) return;
+					const rawBytes = await secrets.unseal({ sealed: current.pendingSealed }, ctx);
+					try {
+						const boundToken = await putSecretWithRetry(secrets, thing, rawBytes, ctx);
+						// Recheck against the latest record: a clear/replace that
+						// landed meanwhile must not be resurrected by this snapshot.
+						const latestDoc = await storeRef.values.get(thing, ctx);
+						const latest = latestDoc?.value as StoredClusterRecord | undefined;
+						if (!latest || !latest.pendingSealed || latest.secretToken !== null) {
+							await secrets.keepOnly({ thing, tokens: latest?.secretToken ? [latest.secretToken] : [] }, ctx);
+							return;
+						}
+						await ClusterRecord.start(thing, { ...latest, secretToken: boundToken, pendingSealed: null }, ctx);
+					} finally {
+						rawBytes.fill(0);
+					}
 				} finally {
-					rawBytes.fill(0);
+					storeRef.release();
 				}
-			} finally {
-				storeRef.release();
-			}
-		},
-		deleted: async (thing, ctx) => {
-			overviewCache.delete(thing);
-			const secrets = await ctx.get(Secrets, {});
-			await secrets.keepOnly({ thing }, ctx);
-		},
+			}),
+		deleted: async (thing, ctx) =>
+			edit(thing, ctx, async () => {
+				abortActiveOps(thing);
+				overviewCache.delete(thing);
+				const secrets = await ctx.get(Secrets, {});
+				await secrets.keepOnly({ thing }, ctx);
+			}),
 		implement: ({ thing, caller, self: objSelf }) => {
 			const record = ClusterRecord.at(objSelf, thing);
 			const secrets = objSelf.get(Secrets, {});
@@ -345,7 +423,7 @@ export default defineFacet((host, self) => {
 
 			const withClusterAuth = async <T>(
 				ctx: Context,
-				run: (auth: ProxmoxAuthConfig, stored: StoredClusterRecord) => Promise<T>,
+				run: (auth: ProxmoxAuthConfig, stored: StoredClusterRecord, signal: AbortSignal) => Promise<T>,
 			): Promise<T> => {
 				const stored = await readOnce(record.value, ctx);
 				if (!stored.baseUrl || !stored.tokenId || !hasStoredCredential(stored)) {
@@ -354,42 +432,58 @@ export default defineFacet((host, self) => {
 						"Proxmox cluster has no API token sealed in pi.secrets. Open cluster Settings to seal a token.",
 					);
 				}
+				// Registered so credential/safety edits abort this operation
+				// mid-flight instead of letting the snapshot run to completion.
+				const controller = new AbortController();
+				const onParentAbort = () => controller.abort(ctx.abortSignal?.reason);
+				if (ctx.abortSignal?.aborted) onParentAbort();
+				else ctx.abortSignal?.addEventListener("abort", onParentAbort, { once: true });
+				const registered = activeOps.get(thing) ?? new Set<AbortController>();
+				registered.add(controller);
+				activeOps.set(thing, registered);
+				const execute = async (secret: string): Promise<T> => {
+					// Recheck before dispatch and before returning: the record
+					// may have been revoked/replaced since the snapshot (or in
+					// another process, where the abort registry cannot reach).
+					const before = await readOnce(record.value, ctx);
+					if (!connectionUnchanged(stored, before)) {
+						throw invalid("args", "Proxmox cluster credentials or safety settings changed; retry the operation.");
+					}
+					const result = await run(
+						{
+							baseUrl: stored.baseUrl,
+							tokenId: stored.tokenId,
+							secret,
+							allowInsecureTls: stored.allowInsecureTls,
+							readOnly: stored.readOnly,
+							allowDestructive: stored.allowDestructive,
+						},
+						stored,
+						controller.signal,
+					);
+					if (controller.signal.aborted && !ctx.abortSignal?.aborted) {
+						throw controller.signal.reason instanceof Error
+							? controller.signal.reason
+							: new Error("Proxmox operation aborted after a credential or safety change.");
+					}
+					const after = await readOnce(record.value, ctx);
+					if (!connectionUnchanged(stored, after)) {
+						throw invalid("args", "Proxmox cluster credentials or safety settings changed; result discarded.");
+					}
+					return result;
+				};
 				try {
 					if (stored.secretToken !== null) {
 						return await withSecret(
 							secrets,
 							{ thing, token: stored.secretToken },
-							async (secretBytes) => {
-								const secret = new TextDecoder().decode(secretBytes);
-								return run(
-									{
-										baseUrl: stored.baseUrl,
-										tokenId: stored.tokenId,
-										secret,
-										allowInsecureTls: stored.allowInsecureTls,
-										readOnly: stored.readOnly,
-										allowDestructive: stored.allowDestructive,
-									},
-									stored,
-								);
-							},
+							async (secretBytes) => execute(new TextDecoder().decode(secretBytes)),
 							ctx,
 						);
 					}
 					const rawBytes = await secrets.unseal({ sealed: stored.pendingSealed! }, ctx);
 					try {
-						const secret = new TextDecoder().decode(rawBytes);
-						return await run(
-							{
-								baseUrl: stored.baseUrl,
-								tokenId: stored.tokenId,
-								secret,
-								allowInsecureTls: stored.allowInsecureTls,
-								readOnly: stored.readOnly,
-								allowDestructive: stored.allowDestructive,
-							},
-							stored,
-						);
+						return await execute(new TextDecoder().decode(rawBytes));
 					} finally {
 						rawBytes.fill(0);
 					}
@@ -401,6 +495,10 @@ export default defineFacet((host, self) => {
 						);
 					}
 					throw err;
+				} finally {
+					registered.delete(controller);
+					if (registered.size === 0) activeOps.delete(thing);
+					ctx.abortSignal?.removeEventListener("abort", onParentAbort);
 				}
 			};
 
@@ -417,7 +515,7 @@ export default defineFacet((host, self) => {
 						}
 					}
 
-					return withClusterAuth(ctx, async (auth, stored) => {
+					return withClusterAuth(ctx, async (auth, stored, signal) => {
 						const summaryBase = toClusterSummary(stored);
 						const { overview, health } = await fetchProxmoxClusterOverview(
 							auth,
@@ -430,17 +528,24 @@ export default defineFacet((host, self) => {
 								readOnly: summaryBase.readOnly,
 								allowDestructive: summaryBase.allowDestructive,
 							},
-							{ signal: ctx.abortSignal },
+							{ signal },
 						);
-						await record.update((cur) => ({ ...cur, status: health }), ctx);
+						await record.update(
+							(cur) => (connectionUnchanged(stored, cur) ? { ...cur, status: health } : cur),
+							ctx,
+						);
+						const current = await readOnce(record.value, ctx);
+						if (!connectionUnchanged(stored, current)) {
+							throw invalid("args", "Proxmox connection changed; refresh the inventory.");
+						}
 						overviewCache.set(thing, { expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS, overview });
 						return overview;
 					});
 				},
 
 				workflow: async (call, ctx) => {
-					const out = await withClusterAuth(ctx, (auth) =>
-						runProxmoxWorkflow(auth, call, { signal: ctx.abortSignal }),
+					const out = await withClusterAuth(ctx, (auth, _stored, signal) =>
+						runProxmoxWorkflow(auth, call, { signal }),
 					);
 					const spec = out.workflow;
 					if (
@@ -455,153 +560,185 @@ export default defineFacet((host, self) => {
 				},
 
 				request: async (call, ctx) =>
-					withClusterAuth(ctx, (auth) => executeProxmoxRequestCall(auth, call, { signal: ctx.abortSignal })),
+					withClusterAuth(ctx, (auth, _stored, signal) => executeProxmoxRequestCall(auth, call, { signal })),
 
-				setConnection: async (input, ctx) => {
-					let baseUrl: string | undefined;
-					let origin: string | undefined;
-					let tokenId: string | undefined;
-					try {
-						if (input.baseUrl !== undefined) {
-							baseUrl = normalizeProxmoxBaseUrl(input.baseUrl);
-							origin = extractProxmoxOrigin(baseUrl);
-						}
-						if (input.tokenId !== undefined) {
-							tokenId = validateProxmoxTokenId(input.tokenId);
-						}
-					} catch (err) {
-						normalizeUserError(err);
-					}
-
-					let replacementToken: string | undefined;
-					let replacementHint: string | undefined;
-					let expectedBaseUrl: string | undefined;
-					if (input.tokenHandle !== undefined) {
-						if (person === undefined) throw invalid("args", "Only a person may submit a staged Proxmox token.");
-						if (baseUrl === undefined) expectedBaseUrl = (await readOnce(record.value, ctx)).baseUrl;
-						const taken = staging.take(person, input.tokenHandle);
+				setConnection: async (input, ctx) =>
+					edit(thing, ctx, async () => {
+						let baseUrl: string | undefined;
+						let origin: string | undefined;
+						let tokenId: string | undefined;
 						try {
-							replacementToken = await putSecretWithRetry(secrets, thing, taken.secretBytes, ctx);
-							replacementHint = taken.tokenHint;
-							tokenId ??= taken.tokenId;
+							if (input.baseUrl !== undefined) {
+								baseUrl = normalizeProxmoxBaseUrl(input.baseUrl);
+								origin = extractProxmoxOrigin(baseUrl);
+							}
+							if (input.tokenId !== undefined) {
+								tokenId = validateProxmoxTokenId(input.tokenId);
+							}
+						} catch (err) {
+							normalizeUserError(err);
+						}
+
+						let replacementToken: string | undefined;
+						let replacementHint: string | undefined;
+						let expectedBaseUrl: string | undefined;
+						if (input.tokenHandle !== undefined) {
+							if (person === undefined)
+								throw invalid("args", "Only a person may submit a staged Proxmox token.");
+							if (baseUrl === undefined) expectedBaseUrl = (await readOnce(record.value, ctx)).baseUrl;
+							const taken = staging.take(person, input.tokenHandle);
+							try {
+								replacementToken = await putSecretWithRetry(secrets, thing, taken.secretBytes, ctx);
+								replacementHint = taken.tokenHint;
+								tokenId ??= taken.tokenId;
+							} finally {
+								taken.secretBytes.fill(0);
+							}
+						}
+
+						let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
+						await record
+							.update((cur) => {
+								assertTokenEndpointUnchanged(cur, expectedBaseUrl);
+								const nextBaseUrl = baseUrl ?? cur.baseUrl;
+								const nextTokenId = tokenId ?? cur.tokenId;
+								// Check the state being updated, not an earlier snapshot that may have another token.
+								// A different reverse-proxy path is also a different destination for the credential.
+								if (nextBaseUrl !== cur.baseUrl && hasStoredCredential(cur) && replacementToken === undefined) {
+									throw invalid("args", "proxmox: new destination requires token re-entry", {
+										message: messages.message("tokenRequiredForNewOrigin"),
+									});
+								}
+								const nextSecret = replacementToken ?? cur.secretToken;
+								const nextPending = replacementToken !== undefined ? null : cur.pendingSealed;
+								const nextHint = replacementHint ?? cur.tokenHint;
+								const changedEndpoint = nextBaseUrl !== cur.baseUrl || nextTokenId !== cur.tokenId;
+								committed = {
+									...cur,
+									baseUrl: nextBaseUrl,
+									origin: origin ?? cur.origin,
+									tokenId: nextTokenId,
+									secretToken: nextSecret,
+									pendingSealed: nextPending,
+									tokenHint: nextHint,
+									allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
+									status:
+										nextSecret === null && nextPending === null
+											? EMPTY_PROXMOX_HEALTH_STATUS
+											: changedEndpoint || replacementToken !== undefined
+												? { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" }
+												: cur.status,
+								};
+								return committed;
+							}, ctx)
+							.catch(async (err: unknown) => {
+								// The replacement was already put in the vault; prune it
+								// (keeping the still-current token) instead of dangling it.
+								if (replacementToken !== undefined) {
+									const cur = await readOnce(record.value, ctx).catch(() => null);
+									await secrets
+										.keepOnly({ thing, tokens: cur?.secretToken ? [cur.secretToken] : [] }, ctx)
+										.catch(() => undefined);
+								}
+								throw err;
+							});
+
+						overviewCache.delete(thing);
+						abortActiveOps(thing);
+						if (replacementToken !== undefined) {
+							await secrets.keepOnly({ thing, tokens: [replacementToken] }, ctx);
+						}
+						return toClusterConfig(committed);
+					}),
+
+				setToken: async ({ tokenId, tokenHandle }, ctx) =>
+					edit(thing, ctx, async () => {
+						if (person === undefined) throw invalid("args", "Only a person may submit a staged Proxmox token.");
+						const expectedBaseUrl = (await readOnce(record.value, ctx)).baseUrl;
+						const taken = staging.take(person, tokenHandle);
+						let newSecretToken: string;
+						let resolvedTokenId: string;
+						try {
+							resolvedTokenId = tokenId !== undefined ? validateProxmoxTokenId(tokenId) : taken.tokenId;
+							newSecretToken = await putSecretWithRetry(secrets, thing, taken.secretBytes, ctx);
+						} catch (err) {
+							taken.secretBytes.fill(0);
+							normalizeUserError(err);
 						} finally {
 							taken.secretBytes.fill(0);
 						}
-					}
 
-					let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
-					await record.update((cur) => {
-						assertTokenEndpointUnchanged(cur, expectedBaseUrl);
-						const nextBaseUrl = baseUrl ?? cur.baseUrl;
-						const nextTokenId = tokenId ?? cur.tokenId;
-						// Check the state being updated, not an earlier snapshot that may have another token.
-						// A different reverse-proxy path is also a different destination for the credential.
-						if (nextBaseUrl !== cur.baseUrl && hasStoredCredential(cur) && replacementToken === undefined) {
-							throw invalid("args", "proxmox: new destination requires token re-entry", {
-								message: messages.message("tokenRequiredForNewOrigin"),
+						let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
+						await record
+							.update((cur) => {
+								assertTokenEndpointUnchanged(cur, expectedBaseUrl);
+								committed = {
+									...cur,
+									tokenId: resolvedTokenId,
+									secretToken: newSecretToken,
+									pendingSealed: null,
+									tokenHint: taken.tokenHint,
+									status: { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" },
+								};
+								return committed;
+							}, ctx)
+							.catch(async (err: unknown) => {
+								const cur = await readOnce(record.value, ctx).catch(() => null);
+								await secrets
+									.keepOnly({ thing, tokens: cur?.secretToken ? [cur.secretToken] : [] }, ctx)
+									.catch(() => undefined);
+								throw err;
 							});
-						}
-						const nextSecret = replacementToken ?? cur.secretToken;
-						const nextPending = replacementToken !== undefined ? null : cur.pendingSealed;
-						const nextHint = replacementHint ?? cur.tokenHint;
-						const changedEndpoint = nextBaseUrl !== cur.baseUrl || nextTokenId !== cur.tokenId;
-						committed = {
-							...cur,
-							baseUrl: nextBaseUrl,
-							origin: origin ?? cur.origin,
-							tokenId: nextTokenId,
-							secretToken: nextSecret,
-							pendingSealed: nextPending,
-							tokenHint: nextHint,
-							allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
-							status:
-								nextSecret === null && nextPending === null
-									? EMPTY_PROXMOX_HEALTH_STATUS
-									: changedEndpoint || replacementToken !== undefined
-										? { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" }
-										: cur.status,
-						};
-						return committed;
-					}, ctx);
 
-					overviewCache.delete(thing);
-					if (replacementToken !== undefined) {
-						await secrets.keepOnly({ thing, tokens: [replacementToken] }, ctx);
-					}
-					return toClusterConfig(committed);
-				},
+						overviewCache.delete(thing);
+						abortActiveOps(thing);
+						await secrets.keepOnly({ thing, tokens: [newSecretToken] }, ctx);
+						return toClusterConfig(committed);
+					}),
 
-				setToken: async ({ tokenId, tokenHandle }, ctx) => {
-					if (person === undefined) throw invalid("args", "Only a person may submit a staged Proxmox token.");
-					const expectedBaseUrl = (await readOnce(record.value, ctx)).baseUrl;
-					const taken = staging.take(person, tokenHandle);
-					let newSecretToken: string;
-					let resolvedTokenId: string;
-					try {
-						resolvedTokenId = tokenId !== undefined ? validateProxmoxTokenId(tokenId) : taken.tokenId;
-						newSecretToken = await putSecretWithRetry(secrets, thing, taken.secretBytes, ctx);
-					} catch (err) {
-						taken.secretBytes.fill(0);
-						normalizeUserError(err);
-					} finally {
-						taken.secretBytes.fill(0);
-					}
+				clearToken: async (_args, ctx) =>
+					edit(thing, ctx, async () => {
+						let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
+						await record.update((cur) => {
+							committed = {
+								...cur,
+								secretToken: null,
+								pendingSealed: null,
+								tokenHint: null,
+								status: EMPTY_PROXMOX_HEALTH_STATUS,
+							};
+							return committed;
+						}, ctx);
 
-					let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
-					await record.update((cur) => {
-						assertTokenEndpointUnchanged(cur, expectedBaseUrl);
-						committed = {
-							...cur,
-							tokenId: resolvedTokenId,
-							secretToken: newSecretToken,
-							pendingSealed: null,
-							tokenHint: taken.tokenHint,
-							status: { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" },
-						};
-						return committed;
-					}, ctx);
+						overviewCache.delete(thing);
+						abortActiveOps(thing);
+						await secrets.keepOnly({ thing }, ctx);
+						return toClusterConfig(committed);
+					}),
 
-					overviewCache.delete(thing);
-					await secrets.keepOnly({ thing, tokens: [newSecretToken] }, ctx);
-					return toClusterConfig(committed);
-				},
-
-				clearToken: async (_args, ctx) => {
-					let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
-					await record.update((cur) => {
-						committed = {
-							...cur,
-							secretToken: null,
-							pendingSealed: null,
-							tokenHint: null,
-							status: EMPTY_PROXMOX_HEALTH_STATUS,
-						};
-						return committed;
-					}, ctx);
-
-					overviewCache.delete(thing);
-					await secrets.keepOnly({ thing }, ctx);
-					return toClusterConfig(committed);
-				},
-
-				setSafety: async ({ readOnly, allowDestructive }, ctx) => {
-					let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
-					await record.update((cur) => {
-						committed = {
-							...cur,
-							...(readOnly !== undefined ? { readOnly } : {}),
-							...(allowDestructive !== undefined ? { allowDestructive } : {}),
-						};
-						return committed;
-					}, ctx);
-					overviewCache.delete(thing);
-					return toClusterConfig(committed);
-				},
+				setSafety: async ({ readOnly, allowDestructive }, ctx) =>
+					edit(thing, ctx, async () => {
+						let committed: StoredClusterRecord = EMPTY_STORED_CLUSTER;
+						await record.update((cur) => {
+							committed = {
+								...cur,
+								...(readOnly !== undefined ? { readOnly } : {}),
+								...(allowDestructive !== undefined ? { allowDestructive } : {}),
+							};
+							return committed;
+						}, ctx);
+						overviewCache.delete(thing);
+						abortActiveOps(thing);
+						return toClusterConfig(committed);
+					}),
 
 				testConnection: async (_args, ctx) =>
-					withClusterAuth(ctx, async (auth) => {
-						const { result, health } = await probeProxmoxConnection(auth, { signal: ctx.abortSignal });
-						await record.update((cur) => ({ ...cur, status: health }), ctx);
+					withClusterAuth(ctx, async (auth, stored, signal) => {
+						const { result, health } = await probeProxmoxConnection(auth, { signal });
+						await record.update(
+							(cur) => (connectionUnchanged(stored, cur) ? { ...cur, status: health } : cur),
+							ctx,
+						);
 						overviewCache.delete(thing);
 						return result;
 					}),

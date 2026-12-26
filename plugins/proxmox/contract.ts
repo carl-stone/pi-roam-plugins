@@ -274,7 +274,15 @@ export const ProxmoxWorkflowFieldsSchema = {
 	),
 	timeout_ms: opt(described(int({ min: 100, max: 600_000 }), "Maximum wait time in milliseconds for async tasks.")),
 	poll_ms: opt(described(int({ min: 50, max: 60_000 }), "Polling interval in milliseconds while waiting on tasks.")),
-	force: opt(described(bool(), "Force stop or disk unlink when supported by the workflow.")),
+	force: opt(
+		described(
+			bool(),
+			"Force stop or disk unlink when supported by the workflow; for `backup.restore`, overwrite an existing guest with the same VMID.",
+		),
+	),
+	guest_type: opt(
+		described(oneOf("qemu", "lxc"), "Guest type for `backup.restore` (inferred from the archive name when omitted)."),
+	),
 	target: opt(ProxmoxWorkflowTargetSchema),
 	timeframe: opt(
 		described(str({ min: 1, max: 32 }), "RRD metrics timeframe (`hour`, `day`, `week`, `month`, `year`)."),
@@ -299,7 +307,7 @@ export const ProxmoxWorkflowFieldsSchema = {
 	config: opt(
 		described(
 			map(JsonAnySchema),
-			"Additional Proxmox form parameters merged into `vm.create`, `lxc.create`, or `storage.create`.",
+			"Allowlisted additional Proxmox form parameters for `vm.create`, `lxc.create`, or `storage.create`. Identity fields win over config; host-passthrough/backend-location keys also require Allow destructive workflows; restore keys are refused.",
 		),
 	),
 	newid: opt(described(int({ min: 1 }), "Destination VMID for `vm.clone`.")),

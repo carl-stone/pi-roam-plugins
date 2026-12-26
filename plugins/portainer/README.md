@@ -8,7 +8,7 @@ The **Portainer** session pane shows running containers, Compose stacks and Dock
 
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Portainer endpoint**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full URL. A bare hostname uses HTTPS on port 9443. Paste a Portainer access token (`ptr_…`) into **API key**. Use an account with access only to the environments and actions you want to share.
-3. Select **Test connection** to count the Docker environments the key can see. Pi Roam also checks the Portainer version and stack count where available. If the test succeeds but shows no Docker environments, check the account’s access. After a failed test, **Save anyway** lets you add an offline server.
+3. Select **Test connection** to count the Docker environments the key can see. Before an endpoint is saved, this probe only dials public hosts, so it cannot be used to scan private, loopback, or single-label addresses. For a LAN or tailnet server, use **Save anyway** to add it, then **Test connection** in its settings, where the saved (Edit-only) connection may use a private host. If the test succeeds but shows no Docker environments, check the account’s access.
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends `X-API-Key` to the proxy in clear text. If you change the API URL, enter the key again.
 
@@ -39,8 +39,10 @@ In **Your preferences → Portainer**, choose the initial container filter (defa
 People with **Edit** manage the connection, key and **Workflow guardrails**. Changes apply to everyone with **Use**, including agents and people who inherit access. Portainer also checks the account’s permissions.
 
 - New endpoints have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the host and make raw `GET` requests.
-- Turning off **Read-only mode** allows actions such as redeploying a stack or running commands inside a container (`container.exec`).
-- Deleting a container, pruning images and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Turning off **Read-only mode** allows actions such as redeploying a stack.
+- Deleting a container, pruning images, running commands inside a container (`container.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**. Arbitrary in-container command execution is destructive-tier in both Portainer and Proxmox.
+- Environment-variable values with secret-like names are scrubbed from stack and container results, Compose exports and raw-request responses; names and innocuous values are kept, and internal redeploys still preserve the real values.
+- Clearing or replacing the API key, or changing the safety settings, aborts operations already in flight instead of letting them finish with the old credential or flags.
 
 ## Run a workflow in Code Mode
 
@@ -51,7 +53,7 @@ Use `capabilities` to browse 42 workflows by family (`container`, `endpoint`, `i
 - For a Compose stack, `stack.pull_and_update` pulls images and redeploys the stack.
 - For a standalone container, `container.upgrade` pulls the image before stopping the original. If the original was stopped, the replacement stays stopped. If the replacement fails to start, the workflow attempts to restore the original. After a lost connection or an incomplete rollback, inspect the containers before retrying.
 
-For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests.
+For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of aggregate response bodies, a five-minute deadline, retry waits capped at 30 seconds, bounded query/body sizes).
 
 ## Where the API key goes
 

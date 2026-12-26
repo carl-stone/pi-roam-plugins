@@ -9,7 +9,7 @@ Compare resource use across Proxmox VE nodes, guests and storage pools in the **
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Proxmox cluster**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full API URL. A bare hostname uses HTTPS on port 8006. Use a Proxmox API token with access only to the resources and actions you want to share.
 3. Enter the **Token ID** (for example, `monitor@pve!piroam`) and **Token secret**. Pasting `PVEAPIToken=user@realm!id=secret` or `user@realm!id=secret` into **Token secret** fills in the ID too.
-4. Select **Test connection**. Pi Roam checks the Proxmox VE version and requests cluster status and resource details. The test can succeed even if the token cannot read the full inventory. After a failed test, **Save anyway** lets you add an offline host.
+4. Select **Test connection**. Before a cluster is saved, this probe only dials public hosts, so it cannot be used to scan private, loopback, or single-label addresses. For a LAN or tailnet cluster, use **Save anyway** to add it, then **Test connection** in its settings, where the saved (Edit-only) connection may use a private host. The test can succeed even if the token cannot read the full inventory.
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends the token to the proxy in clear text. If you change the API URL, enter the secret again.
 
@@ -44,8 +44,10 @@ Check the preview, add an optional note and choose **Send**. Everyone who can re
 People with **Edit** manage the connection, token and **Workflow guardrails**. Changes apply to everyone with **Use**, including agents and people who inherit access. Proxmox also checks the token’s permissions.
 
 - New clusters have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the cluster and make raw `GET` requests.
-- Turning off **Read-only mode** allows actions such as starting a VM (`vm.start`) or running commands through the QEMU guest agent (`vm.agent.exec`).
-- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Turning off **Read-only mode** allows actions such as starting a VM (`vm.start`).
+- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`), running commands through the QEMU guest agent (`vm.agent.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**. Arbitrary in-guest command execution is destructive-tier in both Proxmox and Portainer.
+- Create workflows (`vm.create`, `lxc.create`, `storage.create`) accept only allowlisted `config` keys, with identity fields winning over `config`. Host-passthrough and backend-location keys (bind mounts, device passthrough, hookscripts, raw QEMU args, storage paths, privileged containers) also require **Allow destructive workflows**, and restore keys are refused there — use `backup.restore`, which restores QEMU guests via `archive` and LXC guests via `ostemplate` with `restore=1`, overwriting an existing guest only with `force: true`.
+- Clearing or replacing the token, or changing the safety settings, aborts operations already in flight instead of letting them finish with the old credential or flags.
 
 ## Run a workflow in Code Mode
 
@@ -53,7 +55,7 @@ Under `rcarmo__proxmox__cluster`, use `discover` to find available clusters and 
 
 Use `capabilities` to browse 59 workflows by family (`cluster`, `node`, `storage`, `backup`, `vm`, `guest-agent`, `lxc`, `task`, `metrics`) or `recommend` to search by task. Check the arguments and restrictions with `workflow_help` before calling `workflow`.
 
-For other operations, see `request_help`. Use `request` for raw `/api2/json` calls, individually or in sequential batches. Batch retries apply only to `GET` requests.
+For other operations, see `request_help`. Use `request` for raw `/api2/json` calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of aggregate response bodies, a five-minute deadline, retry waits capped at 30 seconds, bounded query/body sizes).
 
 ## Where the token goes
 

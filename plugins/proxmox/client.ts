@@ -2,8 +2,10 @@
 // Executes exclusively on the Pi Roam server via `node:http` / `node:https` so API tokens never enter
 // worker memory, browser bundles, transcripts, or process command-line arguments.
 
+import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { invalid, type JsonValue } from "@earendil-works/pi-roam/v1";
 import {
@@ -37,6 +39,14 @@ export const DEFAULT_PROXMOX_POLL_MS = 1_500;
 export const DEFAULT_PROXMOX_TIMEOUT_MS = 120_000;
 export const DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS = 15_000;
 export const MAX_PROXMOX_RESPONSE_BYTES = 16 * 1024 * 1024;
+/** Aggregate cap on serialized response bodies retained by one raw-request batch. */
+export const MAX_PROXMOX_BATCH_AGGREGATE_BYTES = 32 * 1024 * 1024;
+/** Overall wall-clock deadline for one raw-request batch, including pauses and retries. */
+export const MAX_PROXMOX_BATCH_DEADLINE_MS = 300_000;
+/** Cap on any single retry wait, however large retry_delay_ms/backoff would make it. */
+export const MAX_PROXMOX_RETRY_WAIT_MS = 30_000;
+export const MAX_PROXMOX_QUERY_BYTES = 16 * 1024;
+export const MAX_PROXMOX_BODY_BYTES = 1024 * 1024;
 
 const RETRIABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
@@ -68,6 +78,8 @@ export interface ProxmoxLowLevelRequest {
 	readonly allowInsecureTls: boolean;
 	readonly timeoutMs: number;
 	readonly signal?: AbortSignal;
+	/** Draft-probe only: dial exclusively public addresses (checked, pinned DNS). */
+	readonly requirePublicAddress?: boolean;
 }
 
 export interface ProxmoxLowLevelResponse {
@@ -76,6 +88,122 @@ export interface ProxmoxLowLevelResponse {
 }
 
 export type ProxmoxHttpTransport = (req: ProxmoxLowLevelRequest) => Promise<ProxmoxLowLevelResponse>;
+
+/**
+ * Public-address policy for draft connection probes, restating the System Map
+ * feed policy (PR #207; plugins may not import a sibling plugin's private
+ * modules). Only globally routable addresses are eligible: private, loopback,
+ * link-local (including cloud metadata), CGNAT, documentation, benchmarking,
+ * multicast and reserved ranges are refused, as are IPv4-mapped/NAT64/6to4
+ * IPv6 forms. Saved clusters are not subject to this — only `testDraft`,
+ * which any signed-in person can point at an arbitrary host, is.
+ */
+export function isPublicProxmoxAddress(address: string): boolean {
+	if (address.includes(":")) {
+		if (!/^[\da-f:.]+$/i.test(address)) return false;
+		let host: string;
+		try {
+			host = new URL(`https://[${address}]/`).hostname.replace(/^\[|\]$/g, "");
+		} catch {
+			return false;
+		}
+		const [first, second] = host.split(":").map((part) => Number.parseInt(part, 16));
+		return (
+			first! >= 0x2000 &&
+			first! <= 0x3fff &&
+			!(first === 0x2001 && (second! < 0x200 || second === 0xdb8 || Number.isNaN(second))) &&
+			first !== 0x2002 && // 6to4
+			first !== 0x3ffe && // retired 6bone
+			first !== 0x3fff // documentation (conservatively exclude the entire /16)
+		);
+	}
+	if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return false;
+	const parts = address.split(".").map(Number);
+	if (parts.some((part) => part > 255) || parts.join(".") !== address) return false;
+	const [a, b, c] = parts as [number, number, number, number];
+	return !(
+		a === 0 ||
+		a === 10 ||
+		a === 127 ||
+		a >= 224 ||
+		(a === 100 && b >= 64 && b < 128) ||
+		(a === 169 && b === 254) ||
+		(a === 172 && b >= 16 && b < 32) ||
+		(a === 192 && ((b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99) || b === 168)) ||
+		(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+		(a === 203 && b === 0 && c === 113)
+	);
+}
+
+const PRIVATE_HOST_SUFFIXES = ["localhost", "local", "internal", "lan", "home.arpa", "ts.net", "onion"] as const;
+
+/** Refuse a draft-probe target that is not a public host name or public IP literal. */
+export function assertPublicProxmoxHost(baseUrl: string): void {
+	// The URL parser canonicalizes exotic IPv4 forms (0x7f000001, 2130706433) to
+	// dotted quads, so a literal check here sees the address that would be dialed.
+	const host = new URL(normalizeProxmoxBaseUrl(baseUrl)).hostname
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.$/, "")
+		.toLowerCase();
+	const literal = host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host);
+	const publicHost = literal
+		? isPublicProxmoxAddress(host)
+		: host.length <= 253 &&
+			host.includes(".") &&
+			host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+			!PRIVATE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+	if (!publicHost) {
+		throw invalid(
+			"args",
+			"proxmox: testDraft only probes public hosts; save the cluster first and use Test connection for private, local, or single-label hosts",
+		);
+	}
+}
+
+type DnsLookupAll = (
+	hostname: string,
+	options: { all: true },
+	callback: (error: NodeJS.ErrnoException | null, records: dns.LookupAddress[]) => void,
+) => void;
+
+/**
+ * Checked DNS lookup handed to http(s).request for draft probes: the addresses
+ * validated here are the ones the socket dials (no resolve-then-fetch
+ * rebinding window), while the URL still supplies the Host header and TLS peer
+ * name. Every answer must be public, so mixed public+private answers fail closed.
+ */
+export function publicAddressLookup(resolve: DnsLookupAll = dns.lookup as DnsLookupAll): LookupFunction {
+	return (hostname, options, callback) => {
+		// Absolute name: system search domains must not expand it to an internal host.
+		resolve(`${hostname.replace(/\.$/, "")}.`, { all: true }, (error, records) => {
+			if (error) return callback(error, "");
+			if (
+				records.length === 0 ||
+				records.some(({ address, family }) => isIP(address) !== family || !isPublicProxmoxAddress(address))
+			) {
+				return callback(new Error("Draft probe DNS did not return exclusively public addresses."), "");
+			}
+			if (options.all) return callback(null, records);
+			const chosen = records.find(({ family }) => !options.family || family === options.family);
+			if (!chosen) return callback(new Error("Draft probe DNS did not return the required address family."), "");
+			callback(null, chosen.address, chosen.family);
+		});
+	};
+}
+
+/** Bound a caller-supplied query/body object by serialized size (and reject unserializable nesting). */
+export function assertProxmoxJsonBounds(value: unknown, label: string, maxBytes: number): void {
+	if (value === undefined) return;
+	let serialized: string | undefined;
+	try {
+		serialized = typeof value === "string" ? value : JSON.stringify(value);
+	} catch {
+		throw invalid("args", `proxmox: ${label} is not serializable JSON within bounded nesting`);
+	}
+	if (serialized !== undefined && Buffer.byteLength(serialized, "utf8") > maxBytes) {
+		throw invalid("args", `proxmox: ${label} exceeds ${maxBytes} bytes serialized`);
+	}
+}
 
 async function nodeHttpTransport(req: ProxmoxLowLevelRequest): Promise<ProxmoxLowLevelResponse> {
 	req.signal?.throwIfAborted();
@@ -107,6 +235,7 @@ async function nodeHttpTransport(req: ProxmoxLowLevelRequest): Promise<ProxmoxLo
 					...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body, "utf8")) } : {}),
 				},
 				...(isHttps ? { rejectUnauthorized: !req.allowInsecureTls } : {}),
+				...(req.requirePublicAddress ? { agent: false, lookup: publicAddressLookup() } : {}),
 			},
 			(res) => {
 				const chunks: Buffer[] = [];
@@ -264,8 +393,16 @@ export interface ProxmoxApiRequestInput {
 export async function requestProxmoxApi(
 	config: ProxmoxAuthConfig,
 	request: ProxmoxApiRequestInput,
-	options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<ProxmoxSingleResponse> {
+	options?.signal?.throwIfAborted();
+	assertProxmoxJsonBounds(request.query, "query", MAX_PROXMOX_QUERY_BYTES);
+	assertProxmoxJsonBounds(request.body, "body", MAX_PROXMOX_BODY_BYTES);
+	if (options?.requirePublicAddress) assertPublicProxmoxHost(config.baseUrl);
 	if (config.readOnly !== false && request.method !== "GET") {
 		throw invalid("args", "proxmox: cluster is in read-only mode", {
 			message: messages.message("readOnlyBlocked"),
@@ -279,7 +416,10 @@ export async function requestProxmoxApi(
 		throw invalid("args", "Proxmox API path must stay under the configured /api2/json endpoint.");
 	}
 	url.search = toSearchParams(request.query).toString();
-	const timeoutMs = Math.max(250, Math.trunc(request.timeoutMs ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS));
+	const timeoutMs = Math.min(
+		120_000,
+		Math.max(250, Math.trunc(request.timeoutMs ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS)),
+	);
 
 	const headers: Record<string, string> = {
 		Authorization: `PVEAPIToken=${config.tokenId.trim()}=${config.secret.trim()}`,
@@ -308,6 +448,7 @@ export async function requestProxmoxApi(
 			allowInsecureTls: config.allowInsecureTls,
 			timeoutMs,
 			...(options?.signal ? { signal: options.signal } : {}),
+			...(options?.requirePublicAddress ? { requirePublicAddress: true } : {}),
 		});
 	} catch (err) {
 		options?.signal?.throwIfAborted();
@@ -346,113 +487,198 @@ export async function requestProxmoxApi(
 export async function executeProxmoxRequestCall(
 	config: ProxmoxAuthConfig,
 	call: ProxmoxRequestCall,
-	options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<ProxmoxRequestOutcome> {
 	const batchItems = call.requests ?? [];
 	if (batchItems.length > 0) {
 		// Check the whole batch before making any request, including when fail_fast is false.
 		const paths = batchItems.map((item) => {
 			assertRawRequestAllowed(config, item.method ?? "GET");
+			assertProxmoxJsonBounds(item.query, "query", MAX_PROXMOX_QUERY_BYTES);
+			assertProxmoxJsonBounds(item.body, "body", MAX_PROXMOX_BODY_BYTES);
 			return normalizeProxmoxApiPath(item.path);
 		});
 		const redact = makeSecretRedactor(config);
 
-		const timeoutMs = call.timeout_ms ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS;
-		const pauseMs = Math.max(0, Math.trunc(call.pause_ms ?? 0));
-		const throttleMs = Math.max(0, Math.trunc(call.throttle_ms ?? 250));
+		const timeoutMs = Math.min(
+			120_000,
+			Math.max(250, Math.trunc(call.timeout_ms ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS)),
+		);
+		const pauseMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.pause_ms ?? 0)));
+		const throttleMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.throttle_ms ?? 250)));
 		const retries = Math.max(0, Math.min(5, Math.trunc(call.retries ?? 2)));
-		const retryDelayMs = Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000));
-		const backoffFactor = Math.max(1, call.retry_backoff_factor ?? 2);
+		const retryDelayMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000)));
+		const backoffFactor = Math.min(10, Math.max(1, call.retry_backoff_factor ?? 2));
 		const failFast = call.fail_fast !== false;
+
+		// Overall deadline + aggregate retained-body cap bound the batch as a
+		// whole, not just per item: 50 x 16 MiB responses or exponential retry
+		// waits must not accumulate without limit.
+		const deadlineAt = Date.now() + MAX_PROXMOX_BATCH_DEADLINE_MS;
+		const controller = new AbortController();
+		const onParentAbort = () => controller.abort(options?.signal?.reason);
+		if (options?.signal?.aborted) onParentAbort();
+		else options?.signal?.addEventListener("abort", onParentAbort, { once: true });
+		const deadlineTimer = setTimeout(
+			() => controller.abort(new Error("Proxmox batch deadline exceeded.")),
+			MAX_PROXMOX_BATCH_DEADLINE_MS,
+		);
+		deadlineTimer.unref();
+		const batchOptions = { ...options, signal: controller.signal };
+		const remainingMs = () => deadlineAt - Date.now();
 
 		const results: ProxmoxBatchItemOutcome[] = [];
 		let stoppedEarly = false;
+		let aggregateBytes = 0;
 		let lastAttemptAt = 0;
 
-		for (let i = 0; i < batchItems.length; i++) {
-			options?.signal?.throwIfAborted();
-			const item = batchItems[i]!;
-			const method: ProxmoxApiMethod = item.method ?? "GET";
-			const label = item.label?.trim() ? redact(item.label.trim()) : null;
-
-			if (i > 0 && pauseMs > 0) {
-				await delay(pauseMs, undefined, { signal: options?.signal });
-			}
-
-			let attempt = 0;
-			while (true) {
-				if (throttleMs > 0 && lastAttemptAt > 0) {
-					const elapsed = Date.now() - lastAttemptAt;
-					if (elapsed < throttleMs) {
-						await delay(throttleMs - elapsed, undefined, { signal: options?.signal });
-					}
-				}
-				const startedAt = Date.now();
-				lastAttemptAt = startedAt;
-				try {
-					const response = await requestProxmoxApi(
-						config,
-						{
-							method,
-							path: item.path,
-							query: item.query,
-							body: item.body,
-							bodyMode: item.body_mode,
-							timeoutMs,
-						},
-						options,
-					);
-					results.push({
-						index: i,
-						label,
-						ok: true,
-						method,
-						path: response.path,
-						attemptCount: attempt + 1,
-						durationMs: Math.max(0, Date.now() - startedAt),
-						response,
-					});
+		try {
+			for (let i = 0; i < batchItems.length && !stoppedEarly; i++) {
+				options?.signal?.throwIfAborted();
+				if (remainingMs() <= 0) {
+					stoppedEarly = true;
 					break;
-				} catch (err) {
-					options?.signal?.throwIfAborted();
-					const info = err instanceof ProxmoxRequestError ? err : undefined;
-					const retriable = method === "GET" && info?.retriable === true;
-					if (retriable && attempt < retries) {
-						const waitMs = Math.trunc(retryDelayMs * backoffFactor ** attempt);
-						if (waitMs > 0) {
-							await delay(waitMs, undefined, { signal: options?.signal });
-						}
-						attempt += 1;
-						continue;
-					}
-					results.push({
-						index: i,
-						label,
-						ok: false,
-						method,
-						path: redact(paths[i]!),
-						attemptCount: attempt + 1,
-						durationMs: Math.max(0, Date.now() - startedAt),
-						error: {
-							message: info?.message ?? "Proxmox API request failed.",
-							...(info?.status !== undefined && info.status > 0 ? { status: info.status } : {}),
-							retriable,
-						},
-					});
-					if (failFast) {
+				}
+				const item = batchItems[i]!;
+				const method: ProxmoxApiMethod = item.method ?? "GET";
+				const label = item.label?.trim() ? redact(item.label.trim()) : null;
+
+				if (i > 0 && pauseMs > 0) {
+					try {
+						await delay(Math.min(pauseMs, remainingMs()), undefined, { signal: controller.signal });
+					} catch {
+						options?.signal?.throwIfAborted();
 						stoppedEarly = true;
+						break;
 					}
-					break;
+				}
+
+				let attempt = 0;
+				while (true) {
+					if (remainingMs() <= 0) {
+						stoppedEarly = true;
+						break;
+					}
+					if (throttleMs > 0 && lastAttemptAt > 0) {
+						const elapsed = Date.now() - lastAttemptAt;
+						if (elapsed < throttleMs) {
+							try {
+								await delay(Math.min(throttleMs - elapsed, remainingMs()), undefined, {
+									signal: controller.signal,
+								});
+							} catch {
+								options?.signal?.throwIfAborted();
+								stoppedEarly = true;
+								break;
+							}
+						}
+					}
+					const startedAt = Date.now();
+					lastAttemptAt = startedAt;
+					try {
+						const response = await requestProxmoxApi(
+							config,
+							{
+								method,
+								path: item.path,
+								query: item.query,
+								body: item.body,
+								bodyMode: item.body_mode,
+								timeoutMs: Math.min(timeoutMs, Math.max(1, remainingMs())),
+							},
+							batchOptions,
+						);
+						const responseBytes = Buffer.byteLength(JSON.stringify(response.body ?? null), "utf8");
+						if (aggregateBytes + responseBytes > MAX_PROXMOX_BATCH_AGGREGATE_BYTES) {
+							results.push({
+								index: i,
+								label,
+								ok: false,
+								method,
+								path: response.path,
+								attemptCount: attempt + 1,
+								durationMs: Math.max(0, Date.now() - startedAt),
+								error: {
+									message: `Proxmox batch aggregate response cap (${MAX_PROXMOX_BATCH_AGGREGATE_BYTES} bytes) exceeded; response discarded.`,
+									retriable: false,
+								},
+							});
+							stoppedEarly = true;
+							break;
+						}
+						aggregateBytes += responseBytes;
+						results.push({
+							index: i,
+							label,
+							ok: true,
+							method,
+							path: response.path,
+							attemptCount: attempt + 1,
+							durationMs: Math.max(0, Date.now() - startedAt),
+							response,
+						});
+						break;
+					} catch (err) {
+						options?.signal?.throwIfAborted();
+						const info = err instanceof ProxmoxRequestError ? err : undefined;
+						const deadlineHit = remainingMs() <= 0 || controller.signal.aborted;
+						const retriable = !deadlineHit && method === "GET" && info?.retriable === true;
+						if (retriable && attempt < retries) {
+							const waitMs = Math.min(
+								MAX_PROXMOX_RETRY_WAIT_MS,
+								Math.trunc(retryDelayMs * backoffFactor ** attempt),
+							);
+							if (waitMs < remainingMs()) {
+								if (waitMs > 0) {
+									try {
+										await delay(waitMs, undefined, { signal: controller.signal });
+									} catch {
+										options?.signal?.throwIfAborted();
+										stoppedEarly = true;
+										break;
+									}
+								}
+								attempt += 1;
+								continue;
+							}
+						}
+						results.push({
+							index: i,
+							label,
+							ok: false,
+							method,
+							path: redact(paths[i]!),
+							attemptCount: attempt + 1,
+							durationMs: Math.max(0, Date.now() - startedAt),
+							error: {
+								message: deadlineHit
+									? "Proxmox batch overall deadline exceeded."
+									: (info?.message ?? "Proxmox API request failed."),
+								...(!deadlineHit && info?.status !== undefined && info.status > 0
+									? { status: info.status }
+									: {}),
+								retriable,
+							},
+						});
+						if (failFast || deadlineHit) stoppedEarly = true;
+						break;
+					}
 				}
 			}
-			if (stoppedEarly) break;
+		} finally {
+			clearTimeout(deadlineTimer);
+			options?.signal?.removeEventListener("abort", onParentAbort);
 		}
 
 		const successCount = results.filter((r) => r.ok).length;
 		const failureCount = results.length - successCount;
 		return {
 			mode: "batch",
-			ok: failureCount === 0,
+			ok: failureCount === 0 && !stoppedEarly,
 			requestCount: batchItems.length,
 			attemptedCount: results.length,
 			skippedCount: Math.max(0, batchItems.length - results.length),
@@ -468,6 +694,8 @@ export async function executeProxmoxRequestCall(
 	}
 	const method: ProxmoxApiMethod = call.method ?? "GET";
 	assertRawRequestAllowed(config, method);
+	assertProxmoxJsonBounds(call.query, "query", MAX_PROXMOX_QUERY_BYTES);
+	assertProxmoxJsonBounds(call.body, "body", MAX_PROXMOX_BODY_BYTES);
 	const response = await requestProxmoxApi(
 		config,
 		{
@@ -689,7 +917,11 @@ function summarizeClusterPayload(args: {
 
 export async function probeProxmoxConnection(
 	config: ProxmoxAuthConfig,
-	options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<{ readonly result: ProxmoxConnectionTestResult; readonly health: ProxmoxHealthStatus }> {
 	const startedAt = Date.now();
 	try {
@@ -767,7 +999,11 @@ export async function probeProxmoxConnection(
 export async function fetchProxmoxClusterOverview(
 	config: ProxmoxAuthConfig,
 	baseSummary: Omit<ProxmoxClusterSummary, "status">,
-	options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<{ readonly overview: ProxmoxClusterOverview; readonly health: ProxmoxHealthStatus }> {
 	const readAuth: ProxmoxAuthConfig = { ...config, readOnly: true };
 	const [versionRes, statusRes, resourcesRes] = await Promise.all([
@@ -806,11 +1042,19 @@ export async function fetchProxmoxClusterOverview(
 
 export class ProxmoxClient {
 	readonly #config: ProxmoxAuthConfig;
-	readonly #options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport };
+	readonly #options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	};
 
 	constructor(
 		config: ProxmoxAuthConfig,
-		options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+		options?: {
+			readonly signal?: AbortSignal;
+			readonly transport?: ProxmoxHttpTransport;
+			readonly requirePublicAddress?: boolean;
+		},
 	) {
 		this.#config = config;
 		this.#options = options;
@@ -853,6 +1097,7 @@ export class ProxmoxClient {
 		upid: string,
 		timeoutMs: number,
 		pollMs: number,
+		options?: { readonly expectSuccess?: boolean },
 	): Promise<{ status: string | null; exitstatus: string | null }> {
 		const started = Date.now();
 		while (Date.now() - started < timeoutMs) {
@@ -863,6 +1108,13 @@ export class ProxmoxClient {
 			const status = typeof data.status === "string" ? data.status : null;
 			const exitstatus = typeof data.exitstatus === "string" ? data.exitstatus : null;
 			if (status === "stopped") {
+				// A stopped task is not a successful one: every mutating caller
+				// must fail on a non-OK exit status instead of reporting
+				// "completed". WARNINGS (e.g. vzdump) is success with warnings.
+				// Only task.wait, a read-only inspection, opts out.
+				if (options?.expectSuccess !== false && exitstatus !== "OK" && !/^WARNINGS\b/.test(exitstatus ?? "")) {
+					throw new Error(`Proxmox task failed (${exitstatus ?? "no exit status reported"}).`);
+				}
 				return { status, exitstatus };
 			}
 			await delay(pollMs, undefined, { signal: this.#options?.signal });
@@ -928,12 +1180,7 @@ export class ProxmoxClient {
 			return current;
 		}
 		const upid = await this.submitTask("POST", `/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/status/start`);
-		if (upid) {
-			const task = await this.waitForTask(node, upid, timeoutMs, pollMs);
-			if (task.exitstatus && task.exitstatus !== "OK") {
-				throw new Error(`Start task failed for ${kind.toUpperCase()} ${vmid}: ${task.exitstatus}`);
-			}
-		}
+		if (upid) await this.waitForTask(node, upid, timeoutMs, pollMs);
 		return this.waitForGuestState(
 			kind,
 			node,
@@ -960,12 +1207,7 @@ export class ProxmoxClient {
 				kind === "qemu" ? { query: { timeout: 60 } } : undefined,
 			);
 			try {
-				const task = shutdownUpid
-					? await this.waitForTask(node, shutdownUpid, options.timeoutMs, options.pollMs)
-					: null;
-				if (task?.exitstatus && task.exitstatus !== "OK") {
-					throw new Error(`Graceful shutdown task failed for ${kind.toUpperCase()} ${vmid}.`);
-				}
+				if (shutdownUpid) await this.waitForTask(node, shutdownUpid, options.timeoutMs, options.pollMs);
 				return await this.waitForGuestState(
 					kind,
 					node,
@@ -977,17 +1219,16 @@ export class ProxmoxClient {
 			} catch (err) {
 				this.#options?.signal?.throwIfAborted();
 				// A curated restart can run without destructive opt-in, but its hard-stop fallback cannot.
-				if (kind === "lxc" || this.#config.allowDestructive !== true) throw err;
+				if (kind === "lxc" || this.#config.allowDestructive !== true) {
+					throw new Error(
+						`Graceful shutdown task failed for ${kind.toUpperCase()} ${vmid}: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
 			}
 		}
 
 		const stopUpid = await this.submitTask("POST", `/nodes/${encodeURIComponent(node)}/${kind}/${vmid}/status/stop`);
-		if (stopUpid) {
-			const task = await this.waitForTask(node, stopUpid, options.timeoutMs, options.pollMs);
-			if (task.exitstatus && task.exitstatus !== "OK") {
-				throw new Error(`Stop task failed for ${kind.toUpperCase()} ${vmid}: ${task.exitstatus}`);
-			}
-		}
+		if (stopUpid) await this.waitForTask(node, stopUpid, options.timeoutMs, options.pollMs);
 		return this.waitForGuestState(kind, node, vmid, { status: "stopped" }, options.timeoutMs, options.pollMs);
 	}
 
@@ -1039,6 +1280,271 @@ function requireVmid(vmid: number | undefined, workflow: ProxmoxWorkflowName): n
 	return Math.trunc(vmid);
 }
 
+// ── Create-workflow config allowlists ────────────────────────────────────────
+// `config` is caller-supplied form parameters. Without an allowlist it could
+// override identity fields (vmid/name), smuggle restore-overwrite keys
+// (archive+force) past the destructive backup.restore gate, or attach host
+// resources (bind mounts, device passthrough, hookscripts, raw qemu args)
+// under a merely-mutating workflow. Keys are therefore allowlisted per
+// workflow, identity fields are applied after config so they win, and
+// host-passthrough / backend-location keys require allowDestructive.
+
+const STORAGE_CONFIG_ALLOWED = new Set([
+	"bwlimit",
+	"content",
+	"disable",
+	"format",
+	"maxfiles",
+	"nodes",
+	"prune-backups",
+	"shared",
+]);
+const STORAGE_CONFIG_DESTRUCTIVE = new Set([
+	"authsupported",
+	"base",
+	"blocksize",
+	"comstar_hg",
+	"comstar_tg",
+	"create-base-path",
+	"create-subdirs",
+	"datastore",
+	"domain",
+	"encryption-key",
+	"export",
+	"fingerprint",
+	"is_mountpoint",
+	"istgt",
+	"keyring",
+	"krbd",
+	"lio_tgt",
+	"master-pw",
+	"mkdir",
+	"monhost",
+	"namespace",
+	"options",
+	"password",
+	"path",
+	"pool",
+	"port",
+	"preallocation",
+	"saferemove",
+	"server",
+	"smbversion",
+	"sparse",
+	"subdir",
+	"thinpool",
+	"token",
+	"username",
+	"vgname",
+	"zfs-base-path",
+]);
+const VM_CONFIG_ALLOWED = new Set([
+	"acpi",
+	"agent",
+	"arch",
+	"balloon",
+	"bios",
+	"boot",
+	"bootdisk",
+	"ciupgrade",
+	"ciuser",
+	"cores",
+	"cpu",
+	"cpulimit",
+	"cpuunits",
+	"description",
+	"efidisk0",
+	"freeze",
+	"hotplug",
+	"keyboard",
+	"kvm",
+	"localtime",
+	"machine",
+	"memory",
+	"migrate_downtime",
+	"migrate_speed",
+	"name",
+	"nameserver",
+	"numa",
+	"onboot",
+	"ostype",
+	"pool",
+	"protection",
+	"reboot",
+	"rng0",
+	"scsihw",
+	"searchdomain",
+	"shares",
+	"smbios1",
+	"sockets",
+	"spice_enhancements",
+	"sshkeys",
+	"startdate",
+	"startup",
+	"tablet",
+	"tags",
+	"tdf",
+	"tpmstate0",
+	"vcpus",
+	"vga",
+	"vmgenid",
+	"watchdog",
+]);
+const VM_CONFIG_DESTRUCTIVE = new Set([
+	"args",
+	"audio0",
+	"cicustom",
+	"cipassword",
+	"hookscript",
+	"hugepages",
+	"ivshmem",
+	"template",
+]);
+const LXC_CONFIG_ALLOWED = new Set([
+	"arch",
+	"cmode",
+	"console",
+	"cores",
+	"cpulimit",
+	"cpuunits",
+	"description",
+	"env",
+	"hostname",
+	"memory",
+	"nameserver",
+	"onboot",
+	"ostype",
+	"pool",
+	"protection",
+	"rootfs",
+	"searchdomain",
+	"startup",
+	"swap",
+	"tags",
+	"timezone",
+	"tty",
+	"unprivileged",
+]);
+const LXC_CONFIG_DESTRUCTIVE = new Set(["entrypoint", "features", "hookscript"]);
+const CONFIG_FORBIDDEN: Readonly<Record<string, ReadonlySet<string>>> = {
+	"storage.create": new Set(["storage", "type"]),
+	"vm.create": new Set([
+		"archive",
+		"delete",
+		"force",
+		"live-restore",
+		"lock",
+		"node",
+		"revert",
+		"skiplock",
+		"storage",
+		"unique",
+		"vmid",
+	]),
+	"lxc.create": new Set([
+		"archive",
+		"delete",
+		"force",
+		"node",
+		"password",
+		"restore",
+		"skiplock",
+		"ssh-public-keys",
+		"storage",
+		"unique",
+		"vmid",
+	]),
+};
+
+function configKeyTier(
+	workflow: "storage.create" | "vm.create" | "lxc.create",
+	key: string,
+	value: string | number,
+): "allowed" | "destructive" | "forbidden" | "unknown" {
+	if (CONFIG_FORBIDDEN[workflow]!.has(key)) return "forbidden";
+	const text = typeof value === "string" ? value : "";
+	if (workflow === "storage.create") {
+		if (STORAGE_CONFIG_ALLOWED.has(key)) return "allowed";
+		if (STORAGE_CONFIG_DESTRUCTIVE.has(key)) return "destructive";
+		return "unknown";
+	}
+	if (workflow === "vm.create") {
+		if (/^(?:hostpci|usb|serial|parallel)\d+$/.test(key)) return "destructive";
+		if (/^(?:ide|sata|scsi|virtio)\d+$/.test(key) || key === "efidisk0" || key === "tpmstate0") {
+			// Absolute host paths are device/file passthrough, not storage volumes.
+			return /(^|=)\//.test(text) ? "destructive" : "allowed";
+		}
+		if (/^net\d+$/.test(key) || /^ipconfig\d+$/.test(key) || /^numa\d+$/.test(key)) return "allowed";
+		if (key === "cpu" && /(^|,)cputype=host\b/.test(text)) return "destructive";
+		if (VM_CONFIG_ALLOWED.has(key)) return "allowed";
+		if (VM_CONFIG_DESTRUCTIVE.has(key)) return "destructive";
+		return "unknown";
+	}
+	if (/^mp\d+$/.test(key) || /^dev\d+$/.test(key) || key.startsWith("lxc.")) return "destructive";
+	if (/^net\d+$/.test(key)) return "allowed";
+	if (key === "unprivileged" && (value === 0 || text === "0")) return "destructive";
+	if (key === "rootfs" && (text.startsWith("/") || text.includes(",mp=") || text.includes("bind"))) {
+		return "destructive";
+	}
+	if (LXC_CONFIG_ALLOWED.has(key)) return "allowed";
+	if (LXC_CONFIG_DESTRUCTIVE.has(key)) return "destructive";
+	return "unknown";
+}
+
+export function sanitizeProxmoxCreateConfig(
+	workflow: "storage.create" | "vm.create" | "lxc.create",
+	config: Readonly<Record<string, unknown>> | undefined,
+	allowDestructive: boolean,
+): Record<string, string | number> {
+	if (!config) return {};
+	const entries = Object.entries(config);
+	if (entries.length > 64) {
+		throw invalid("args", `Workflow ${workflow} config is limited to 64 keys.`);
+	}
+	const out: Record<string, string | number> = {};
+	for (const [rawKey, rawValue] of entries) {
+		const key = rawKey.trim().toLowerCase();
+		if (!/^[a-z][a-z0-9_.-]*$/.test(key) || key !== rawKey) {
+			throw invalid("args", `Workflow ${workflow} config key '${rawKey}' is not a plain Proxmox parameter name.`);
+		}
+		let value: string | number;
+		if (typeof rawValue === "boolean") value = rawValue ? 1 : 0;
+		else if (typeof rawValue === "number" && Number.isFinite(rawValue)) value = rawValue;
+		else if (typeof rawValue === "string" && rawValue.length <= 8192) value = rawValue;
+		else {
+			throw invalid(
+				"args",
+				`Workflow ${workflow} config '${key}' must be a scalar string (<=8192 chars), number, or boolean.`,
+			);
+		}
+		const tier = configKeyTier(workflow, key, value);
+		if (tier === "forbidden") {
+			throw invalid(
+				"args",
+				`Workflow ${workflow} config must not set '${key}'; identity fields win and restores go through backup.restore.`,
+			);
+		}
+		if (tier === "unknown") {
+			throw invalid("args", `Workflow ${workflow} config key '${key}' is not allowlisted.`);
+		}
+		if (tier === "destructive" && !allowDestructive) {
+			throw invalid("args", `proxmox: config key '${key}' requires allowDestructive`, {
+				message: messages.message("destructiveBlocked"),
+			});
+		}
+		out[key] = value;
+	}
+	return out;
+}
+
+function assertDestructiveTier(workflow: string, what: string, allowDestructive: boolean): void {
+	if (!allowDestructive) {
+		throw invalid("args", `proxmox: ${what} in ${workflow} requires allowDestructive`, {
+			message: messages.message("destructiveBlocked"),
+		});
+	}
+}
+
 function requireField(value: string | undefined, field: string, workflow: ProxmoxWorkflowName): string {
 	const trimmed = value?.trim() ?? "";
 	if (!trimmed) {
@@ -1054,7 +1560,11 @@ function formatWorkflowSummary(workflow: ProxmoxWorkflowName, vmid?: number, nod
 export async function runProxmoxWorkflow(
 	config: ProxmoxAuthConfig,
 	call: ProxmoxWorkflowCall,
-	options?: { readonly signal?: AbortSignal; readonly transport?: ProxmoxHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: ProxmoxHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<ProxmoxWorkflowResult> {
 	if (!isProxmoxWorkflowName(call.workflow)) {
 		throw invalid("args", `Unknown Proxmox workflow: ${String(call.workflow)}`);
@@ -1152,7 +1662,11 @@ export async function runProxmoxWorkflow(
 			await client.request({
 				method: "POST",
 				path: "/storage",
-				body: cleanFormRecord({ storage, type: storageType, ...(call.config ?? {}) }),
+				body: cleanFormRecord({
+					...sanitizeProxmoxCreateConfig("storage.create", call.config, config.allowDestructive === true),
+					storage,
+					type: storageType,
+				}),
 				bodyMode: "form",
 			});
 			return finish({ storage, type: storageType, created: true });
@@ -1219,21 +1733,44 @@ export async function runProxmoxWorkflow(
 			const node = requireField(call.node, "node", workflow);
 			const storage = requireField(call.storage, "storage", workflow);
 			const archive = requireField(call.backup_volid, "backup_volid", workflow);
-			const upid = await client.submitTask(
-				"POST",
-				`/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/content`,
-				{
-					body: cleanFormRecord({
-						vmid,
-						archive,
-						...(call.target_storage?.trim() ? { storage: call.target_storage.trim() } : {}),
-					}),
-					bodyMode: "form",
-				},
-			);
+			// Restore is guest creation from an archive, not volume allocation:
+			// QEMU takes archive+force on POST /nodes/{node}/qemu, LXC takes
+			// ostemplate+restore=1 on POST /nodes/{node}/lxc.
+			const guestType =
+				call.guest_type ??
+				(/vzdump-qemu-|backup\/vm\//.test(archive)
+					? "qemu"
+					: /vzdump-lxc-|backup\/ct\//.test(archive)
+						? "lxc"
+						: undefined);
+			if (!guestType) {
+				throw invalid(
+					"args",
+					"Workflow backup.restore requires `guest_type` ('qemu' or 'lxc') when it cannot be inferred from backup_volid.",
+				);
+			}
+			const force = call.force === true;
+			const upid = await client.submitTask("POST", `/nodes/${encodeURIComponent(node)}/${guestType}`, {
+				body: cleanFormRecord({
+					vmid,
+					...(guestType === "qemu" ? { archive } : { ostemplate: archive, restore: 1 }),
+					...(force ? { force: 1 } : {}),
+					...(call.target_storage?.trim() ? { storage: call.target_storage.trim() } : {}),
+				}),
+				bodyMode: "form",
+			});
 			const task = upid ? await client.waitForTask(node, upid, timeoutMs, pollMs) : null;
 			return finish(
-				{ vmid, source_storage: storage, archive, target_storage: call.target_storage ?? null, upid, task },
+				{
+					vmid,
+					guest_type: guestType,
+					force,
+					source_storage: storage,
+					archive,
+					target_storage: call.target_storage ?? null,
+					upid,
+					task,
+				},
 				{ vmid, node },
 			);
 		}
@@ -1268,8 +1805,12 @@ export async function runProxmoxWorkflow(
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = requireField(call.node, "node", workflow);
 			const isoSlot = call.slot?.trim() ? validateDiskOrSlot(call.slot, "slot", workflow) : undefined;
+			if (call.iso_volume?.trim().startsWith("/")) {
+				assertDestructiveTier(workflow, "an absolute-path iso_volume", config.allowDestructive === true);
+			}
+			// Allowlisted config first; identity/dedicated fields last so they win.
 			const body = cleanFormRecord({
-				vmid,
+				...sanitizeProxmoxCreateConfig("vm.create", call.config, config.allowDestructive === true),
 				...(call.name?.trim() ? { name: call.name.trim() } : {}),
 				...(call.memory ? { memory: call.memory } : {}),
 				...(call.cores ? { cores: call.cores } : {}),
@@ -1277,7 +1818,7 @@ export async function runProxmoxWorkflow(
 				...(call.ostype?.trim() ? { ostype: call.ostype.trim() } : {}),
 				...(call.net0?.trim() ? { net0: call.net0.trim() } : {}),
 				...(isoSlot && call.iso_volume?.trim() ? { [isoSlot]: `${call.iso_volume.trim()},media=cdrom` } : {}),
-				...(call.config ?? {}),
+				vmid,
 			});
 			const upid = await client.submitTask("POST", `/nodes/${encodeURIComponent(node)}/qemu`, {
 				body,
@@ -1314,12 +1855,7 @@ export async function runProxmoxWorkflow(
 				return finish(current, { vmid, node });
 			}
 			const upid = await client.submitTask("POST", `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/status/resume`);
-			if (upid) {
-				const task = await client.waitForTask(node, upid, timeoutMs, pollMs);
-				if (task.exitstatus && task.exitstatus !== "OK") {
-					throw new Error(`Resume task failed for VM ${vmid}: ${task.exitstatus}`);
-				}
-			}
+			if (upid) await client.waitForTask(node, upid, timeoutMs, pollMs);
 			return finish(
 				await client.waitForGuestState(
 					"qemu",
@@ -1631,18 +2167,33 @@ export async function runProxmoxWorkflow(
 		case "lxc.create": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = requireField(call.node, "node", workflow);
+			// Dedicated fields get the same tiering as their config equivalents.
+			if (call.unprivileged === false) {
+				assertDestructiveTier(
+					workflow,
+					"a privileged container (unprivileged=false)",
+					config.allowDestructive === true,
+				);
+			}
+			const rootfs = call.rootfs?.trim() ?? "";
+			if (rootfs.startsWith("/") || rootfs.includes(",mp=") || rootfs.includes("bind")) {
+				assertDestructiveTier(workflow, "a bind-mount rootfs", config.allowDestructive === true);
+			}
+			if (/vzdump|backup\/(?:ct|vm)\//.test(call.ostemplate ?? "")) {
+				assertDestructiveTier(workflow, "creating from a backup archive", config.allowDestructive === true);
+			}
 			const body = cleanFormRecord({
-				vmid,
+				...sanitizeProxmoxCreateConfig("lxc.create", call.config, config.allowDestructive === true),
 				...(call.hostname?.trim() ? { hostname: call.hostname.trim() } : {}),
 				...(call.memory ? { memory: call.memory } : {}),
 				...(call.cores ? { cores: call.cores } : {}),
 				...(call.net0?.trim() ? { net0: call.net0.trim() } : {}),
 				...(call.ostemplate?.trim() ? { ostemplate: call.ostemplate.trim() } : {}),
-				...(call.rootfs?.trim() ? { rootfs: call.rootfs.trim() } : {}),
+				...(rootfs ? { rootfs } : {}),
 				...(call.password?.trim() ? { password: call.password.trim() } : {}),
 				...(call.ssh_public_keys?.trim() ? { "ssh-public-keys": call.ssh_public_keys.trim() } : {}),
 				...(typeof call.unprivileged === "boolean" ? { unprivileged: call.unprivileged ? 1 : 0 } : {}),
-				...(call.config ?? {}),
+				vmid,
 			});
 			const upid = await client.submitTask("POST", `/nodes/${encodeURIComponent(node)}/lxc`, {
 				body,
@@ -1720,7 +2271,7 @@ export async function runProxmoxWorkflow(
 		case "task.wait": {
 			const node = requireField(call.node, "node", workflow);
 			const upid = requireField(call.upid, "upid", workflow);
-			return finish(await client.waitForTask(node, upid, timeoutMs, pollMs), { node });
+			return finish(await client.waitForTask(node, upid, timeoutMs, pollMs, { expectSuccess: false }), { node });
 		}
 
 		case "metrics.node": {

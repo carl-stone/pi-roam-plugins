@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.6] - 2026-12-26
+
+- Treat container exec as destructive-tier and scrub secret-like environment-variable values from stack/container results, Compose exports and raw-request responses, while preserving them internally on redeploy.
+- Refuse private, loopback, metadata and single-label hosts in the pre-save Test connection probe (saved endpoints may still use private hosts), abort in-flight operations when the API key or safety settings change, and bound raw batches by aggregate bytes, an overall deadline, capped retry waits and query/body sizes.
+
 ## [0.2.5] - 2026-12-26
 
 - Show progress while loading connections or host details.

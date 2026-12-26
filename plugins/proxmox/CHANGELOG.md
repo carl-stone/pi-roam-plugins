@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Treat guest-agent exec as destructive-tier, allowlist create-workflow `config` keys with identity fields winning, and gate host-passthrough/backend-location keys behind Allow destructive workflows.
+- Fail workflows whose async task ends with a non-OK exit status, and restore backups through the correct QEMU/LXC guest endpoints with explicit guest type and force.
+- Refuse private, loopback, metadata and single-label hosts in the pre-save Test connection probe (saved clusters may still use private hosts), abort in-flight operations when the token or safety settings change, and bound raw batches by aggregate bytes, an overall deadline, capped retry waits and query/body sizes.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading connections or resource history.

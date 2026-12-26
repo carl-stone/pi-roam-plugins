@@ -27,12 +27,15 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import {
+	assertPublicPortainerHost,
 	decodeDockerMultiplexedBytes,
 	executePortainerRequestCall,
+	isSensitiveEnvName,
 	type PortainerLowLevelRequest,
 	type PortainerLowLevelResponse,
 	probePortainerConnection,
 	runPortainerWorkflow,
+	scrubPortainerEnvSecrets,
 	setPortainerTransportForTests,
 } from "../client.ts";
 import {
@@ -300,10 +303,15 @@ function handleMockPortainerRequest(
 
 async function startLocalMockPortainerServer(expectedKey: string, extraHost = false) {
 	const seenUrls: string[] = [];
-	const srv = http.createServer((req, res) => {
+	let delayEndpointsMs = 0;
+	const srv = http.createServer(async (req, res) => {
 		req.resume();
 		const reqUrl = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${reqUrl}`);
+		if (delayEndpointsMs > 0 && reqUrl === "/api/endpoints") {
+			await new Promise((resolve) => setTimeout(resolve, delayEndpointsMs));
+			if (res.destroyed) return;
+		}
 		const keyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
 		const out = handleMockPortainerRequest(req.method ?? "GET", reqUrl, keyHeader, expectedKey);
 		res.statusCode = out.status;
@@ -335,6 +343,9 @@ async function startLocalMockPortainerServer(expectedKey: string, extraHost = fa
 	return {
 		baseUrl: `http://127.0.0.1:${port}/api`,
 		seenUrls,
+		setDelayEndpoints: (ms: number) => {
+			delayEndpointsMs = ms;
+		},
 		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
 	};
 }
@@ -439,9 +450,17 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 		/read-only mode/,
 	);
 
-	// Writable + non-destructive mode allows `container.exec` and `stack.pull_and_update`, blocks `stack.delete` and `force: true` upgrade
+	// container.exec is destructive-tier: writable-but-non-destructive is refused
+	await assert.rejects(
+		() =>
+			runPortainerWorkflow(
+				{ ...baseAuth, readOnly: false, allowDestructive: false },
+				{ workflow: "container.exec", endpoint_id: 1, name: "uptime-kuma", command: "uname" },
+			),
+		/destructive workflows disabled/,
+	);
 	const execRes = await runPortainerWorkflow(
-		{ ...baseAuth, readOnly: false, allowDestructive: false },
+		{ ...baseAuth, readOnly: false, allowDestructive: true },
 		{ workflow: "container.exec", endpoint_id: 1, name: "uptime-kuma", command: "uname", command_args: ["-sr"] },
 	);
 	assert.equal((execRes.result as { output: string }).output, "Linux kuma-host 6.8\n");
@@ -700,17 +719,20 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(PortainerDraft, {});
 				try {
 					const s = await draft.stageKey({ secret: KEY }, ctx);
-					const probe = await draft.testDraft(
-						{
-							baseUrl: mockPortainer.baseUrl,
-							allowInsecureTls: false,
-							keyHandle: s.keyHandle,
-						},
-						ctx,
+					// testDraft refuses private/loopback hosts (SSRF oracle);
+					// the saved endpoint below may still use the loopback mock.
+					await assert.rejects(
+						() =>
+							draft.testDraft(
+								{
+									baseUrl: mockPortainer.baseUrl,
+									allowInsecureTls: false,
+									keyHandle: s.keyHandle,
+								},
+								ctx,
+							),
+						/only probes public hosts/,
 					);
-					assert.equal(probe.ok, true);
-					assert.equal(probe.portainerVersion, "2.27.6");
-					assert.equal(probe.environmentCount, 1);
 					return s;
 				} finally {
 					draft.release();
@@ -782,6 +804,17 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 					const updated = await ref.setSafety!({ readOnly: false }, ctx);
 					assert.equal(updated.readOnly, false);
 					assert.equal(updated.allowDestructive, false);
+
+					// Revoking the key aborts an in-flight overview instead of
+					// letting the snapshot credential run to completion.
+					mockPortainer.setDelayEndpoints(600);
+					const inFlight = ref.overview!({ refresh: true }, ctx);
+					const inFlightAssertion = assert.rejects(inFlight, /changed|aborted|failed/i);
+					await new Promise((resolve) => setTimeout(resolve, 100));
+					const cleared = await ref.clearApiKey!({}, ctx);
+					assert.equal(cleared.keyConfigured, false);
+					await inFlightAssertion;
+					mockPortainer.setDelayEndpoints(0);
 				} finally {
 					ref.release();
 				}
@@ -1187,3 +1220,182 @@ it(
 		}
 	},
 );
+
+it("scrubs secret-like Env values from stack/container/compose/raw returns but preserves them internally", async () => {
+	assert.equal(isSensitiveEnvName("DB_PASSWORD"), true);
+	assert.equal(isSensitiveEnvName("API_KEY"), true);
+	assert.equal(isSensitiveEnvName("DATABASE_URL"), true);
+	assert.equal(isSensitiveEnvName("TZ"), false);
+	assert.equal(isSensitiveEnvName("PATH"), false);
+	assert.deepEqual(
+		scrubPortainerEnvSecrets({
+			Env: [
+				{ name: "TZ", value: "UTC" },
+				{ name: "DB_PASSWORD", value: "hunter2" },
+			],
+			Config: { Env: ["TZ=UTC", "SESSION_TOKEN=abc123"] },
+		}),
+		{
+			Env: [
+				{ name: "TZ", value: "UTC" },
+				{ name: "DB_PASSWORD", value: "[REDACTED]" },
+			],
+			Config: { Env: ["TZ=UTC", "SESSION_TOKEN=[REDACTED]"] },
+		},
+	);
+
+	const KEY = "ptr_ENV_SCRUB_KEY_1234";
+	const auth = { baseUrl: "https://portainer.lan:9443/api", apiKey: KEY, allowInsecureTls: false, readOnly: false };
+	const stack = {
+		Id: 7,
+		Name: "gitea",
+		EndpointId: 1,
+		Status: 1,
+		Type: 2,
+		Env: [
+			{ name: "TZ", value: "UTC" },
+			{ name: "DB_PASSWORD", value: "hunter2" },
+		],
+	};
+	const containerId = "a1b2c3d4e5f61111222233334444555566667777888899990000ccccddddeeee";
+	let updateBody = "";
+	const transport = async (req: PortainerLowLevelRequest): Promise<PortainerLowLevelResponse> => {
+		const sub = new URL(req.url).pathname.replace(/^\/api/, "");
+		if (req.method === "GET" && sub === "/stacks") return { status: 200, bodyText: JSON.stringify([stack]) };
+		if (req.method === "GET" && sub === "/stacks/7/file") {
+			return {
+				status: 200,
+				bodyText: JSON.stringify({ StackFileContent: "services:\n  gitea:\n    image: gitea/gitea:1.22\n" }),
+			};
+		}
+		if (req.method === "PUT" && sub === "/stacks/7") {
+			updateBody = req.body ?? "";
+			return { status: 200, bodyText: JSON.stringify(stack) };
+		}
+		if (req.method === "GET" && sub === "/endpoints/1/docker/containers/json") {
+			return {
+				status: 200,
+				bodyText: JSON.stringify([
+					{
+						Id: containerId,
+						Names: ["/uptime-kuma"],
+						Image: "louislam/uptime-kuma:1",
+						State: "running",
+						Status: "Up",
+						Labels: {},
+						Ports: [],
+					},
+				]),
+			};
+		}
+		if (req.method === "GET" && sub === `/endpoints/1/docker/containers/${containerId}/json`) {
+			return {
+				status: 200,
+				bodyText: JSON.stringify({
+					Id: containerId,
+					Name: "/uptime-kuma",
+					Config: { Hostname: "kuma", Image: "louislam/uptime-kuma:1", Env: ["TZ=UTC", "API_TOKEN=sekrit"] },
+					HostConfig: { RestartPolicy: { Name: "unless-stopped" }, Binds: [], PortBindings: {} },
+				}),
+			};
+		}
+		return { status: 404, bodyText: JSON.stringify({ message: `not mocked: ${req.method} ${sub}` }) };
+	};
+
+	const listed = await runPortainerWorkflow(auth, { workflow: "stack.list", endpoint_id: 1 }, { transport });
+	assert.equal(JSON.stringify(listed.result).includes("hunter2"), false);
+	assert.match(JSON.stringify(listed.result), /"name":"TZ","value":"UTC"/);
+	const resolved = await runPortainerWorkflow(auth, { workflow: "stack.resolve", stack_id: 7 }, { transport });
+	assert.equal(JSON.stringify(resolved.result).includes("hunter2"), false);
+
+	const inspected = await runPortainerWorkflow(
+		auth,
+		{ workflow: "container.inspect", endpoint_id: 1, name: "uptime-kuma" },
+		{ transport },
+	);
+	assert.equal(JSON.stringify(inspected.result).includes("sekrit"), false);
+	assert.match(JSON.stringify(inspected.result), /API_TOKEN=\[REDACTED\]/);
+
+	const compose = await runPortainerWorkflow(
+		auth,
+		{ workflow: "container.compose", endpoint_id: 1, name: "uptime-kuma" },
+		{ transport },
+	);
+	const composeText = (compose.result as { compose: string }).compose;
+	assert.equal(composeText.includes("sekrit"), false);
+	assert.match(composeText, /API_TOKEN=\[REDACTED\]/);
+	assert.match(composeText, /TZ=UTC/);
+
+	const raw = await executePortainerRequestCall(auth, { path: "/api/stacks" }, { transport });
+	assert.equal(JSON.stringify(raw).includes("hunter2"), false);
+
+	// Internal preservation: pull_and_update must send the real Env back,
+	// while its returned stack object is scrubbed.
+	const updated = await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
+	assert.match(updateBody, /hunter2/);
+	assert.equal(JSON.stringify(updated.result).includes("hunter2"), false);
+});
+
+it("refuses non-public draft-probe hosts and bounds raw batches", async () => {
+	for (const host of [
+		"https://127.0.0.1:9443/api",
+		"https://10.0.0.5:9443/api",
+		"https://169.254.169.254/api",
+		"https://[::ffff:127.0.0.1]:9443/api",
+		"https://portainer.lan:9443/api",
+		"https://host.ts.net:9443/api",
+		"https://portainer:9443/api",
+		"https://2130706433:9443/api",
+	]) {
+		assert.throws(() => assertPublicPortainerHost(host), /only probes public hosts/, host);
+	}
+	assertPublicPortainerHost("https://portainer.example.com:9443/api");
+
+	const auth = {
+		baseUrl: "https://portainer.lan:9443/api",
+		apiKey: "ptr_BATCH_KEY",
+		allowInsecureTls: false,
+		readOnly: true,
+	};
+	const big = "x".repeat(17 * 1024 * 1024);
+	const outcome = await executePortainerRequestCall(
+		auth,
+		{
+			requests: [{ path: "/api/status" }, { path: "/api/status" }, { path: "/api/status" }],
+			fail_fast: false,
+			throttle_ms: 0,
+			retries: 0,
+		},
+		{ transport: async () => ({ status: 200, bodyText: JSON.stringify({ data: big }) }) },
+	);
+	assert.equal(outcome.mode, "batch");
+	assert.equal(outcome.ok, false);
+	assert.equal(outcome.attemptedCount, 2);
+	assert.equal(outcome.skippedCount, 1);
+	assert.match(outcome.results[1]?.error?.message ?? "", /aggregate response cap/);
+
+	let dispatched = 0;
+	const transport = async () => {
+		dispatched += 1;
+		return { status: 200, bodyText: '{"ok":true}' };
+	};
+	await assert.rejects(
+		() =>
+			executePortainerRequestCall(
+				auth,
+				{ requests: [{ path: "/api/status" }, { path: "/api/status", query: { blob: "y".repeat(20_000) } }] },
+				{ transport },
+			),
+		/query exceeds/,
+	);
+	await assert.rejects(
+		() =>
+			executePortainerRequestCall(
+				{ ...auth, readOnly: false, allowDestructive: true },
+				{ method: "POST", path: "/api/status", body: { blob: "y".repeat(1_100_000) } },
+				{ transport },
+			),
+		/body exceeds/,
+	);
+	assert.equal(dispatched, 0);
+});

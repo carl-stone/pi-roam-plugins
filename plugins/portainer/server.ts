@@ -35,6 +35,7 @@ import {
 	withSecret,
 } from "@earendil-works/pi-roam/v1/server/secrets";
 import {
+	assertPublicPortainerHost,
 	executePortainerRequestCall,
 	fetchPortainerOverview,
 	type PortainerAuthConfig,
@@ -101,7 +102,24 @@ function sameConnection(left: StoredEndpointRecord, right: StoredEndpointRecord)
 		left.baseUrl === right.baseUrl &&
 		left.secretToken === right.secretToken &&
 		(left.pendingSealed === null) === (right.pendingSealed === null) &&
-		left.allowInsecureTls === right.allowInsecureTls
+		left.allowInsecureTls === right.allowInsecureTls &&
+		left.readOnly === right.readOnly &&
+		left.allowDestructive === right.allowDestructive
+	);
+}
+
+/**
+ * Same connection, allowing the one benign transition: made() promoting a
+ * pending sealed credential into a Thing-bound secret mid-operation. That is
+ * not a revocation and must not abort or discard the operation.
+ */
+function connectionUnchanged(stored: StoredEndpointRecord, current: StoredEndpointRecord): boolean {
+	if (sameConnection(stored, current)) return true;
+	return (
+		stored.pendingSealed !== null &&
+		current.pendingSealed === null &&
+		current.secretToken !== null &&
+		sameConnection({ ...stored, secretToken: current.secretToken, pendingSealed: null }, current)
 	);
 }
 
@@ -228,6 +246,17 @@ export default defineFacet((host, self) => {
 		}
 	};
 
+	// In-flight operations snapshot record+key; revoking the key or tightening
+	// safety must stop them, not just future calls. Credential and safety edits
+	// abort everything registered for the Thing once committed, and
+	// withEndpointAuth rechecks the record before and after running.
+	const activeOps = new Map<ThingId, Set<AbortController>>();
+	const abortActiveOps = (thing: ThingId) => {
+		for (const controller of activeOps.get(thing) ?? []) {
+			controller.abort(new Error("Portainer endpoint credentials or safety settings changed; operation aborted."));
+		}
+	};
+
 	const clearOverviewCacheForThing = (thing: EndpointId) => {
 		const prefix = `${thing}:`;
 		for (const key of [...overviewCache.keys()]) {
@@ -269,6 +298,11 @@ export default defineFacet((host, self) => {
 					let apiKey: string;
 					try {
 						normalizedUrl = normalizePortainerBaseUrl(baseUrl);
+						// Any signed-in person can call testDraft with an arbitrary
+						// host, so it must not be an SSRF oracle for private,
+						// loopback, metadata, or single-label addresses. Saved
+						// endpoints (Edit tick) may still use private hosts.
+						assertPublicPortainerHost(normalizedUrl);
 						const staged = staging.peek(person, keyHandle);
 						apiKey = staged.apiKey;
 					} catch (err) {
@@ -282,7 +316,7 @@ export default defineFacet((host, self) => {
 							readOnly: true,
 							allowDestructive: false,
 						},
-						{ signal: ctx.abortSignal },
+						{ signal: ctx.abortSignal, requirePublicAddress: true },
 					);
 					return result;
 				},
@@ -353,7 +387,15 @@ export default defineFacet((host, self) => {
 					const rawBytes = await secrets.unseal({ sealed: current.pendingSealed }, ctx);
 					try {
 						const boundToken = await putSecretWithRetry(secrets, thing, rawBytes, ctx);
-						await EndpointRecord.start(thing, { ...current, secretToken: boundToken, pendingSealed: null }, ctx);
+						// Recheck against the latest record: a clear/replace that
+						// landed meanwhile must not be resurrected by this snapshot.
+						const latestDoc = await storeRef.values.get(thing, ctx);
+						const latest = latestDoc?.value as StoredEndpointRecord | undefined;
+						if (!latest || !latest.pendingSealed || latest.secretToken !== null) {
+							await secrets.keepOnly({ thing, tokens: latest?.secretToken ? [latest.secretToken] : [] }, ctx);
+							return;
+						}
+						await EndpointRecord.start(thing, { ...latest, secretToken: boundToken, pendingSealed: null }, ctx);
 					} finally {
 						rawBytes.fill(0);
 					}
@@ -363,6 +405,7 @@ export default defineFacet((host, self) => {
 			}),
 		deleted: async (thing, ctx) =>
 			edit(thing, ctx, async () => {
+				abortActiveOps(thing);
 				clearOverviewCacheForThing(thing);
 				const secrets = await ctx.get(Secrets, {});
 				await secrets.keepOnly({ thing }, ctx);
@@ -374,7 +417,7 @@ export default defineFacet((host, self) => {
 
 			const withEndpointAuth = async <T>(
 				ctx: Context,
-				run: (auth: PortainerAuthConfig, stored: StoredEndpointRecord) => Promise<T>,
+				run: (auth: PortainerAuthConfig, stored: StoredEndpointRecord, signal: AbortSignal) => Promise<T>,
 			): Promise<T> => {
 				const stored = await readOnce(record.value, ctx);
 				if (!stored.baseUrl || !hasStoredCredential(stored)) {
@@ -383,40 +426,61 @@ export default defineFacet((host, self) => {
 						"Portainer endpoint has no API key sealed in pi.secrets. Open endpoint Settings to seal an API key.",
 					);
 				}
+				// Registered so credential/safety edits abort this operation
+				// mid-flight instead of letting the snapshot run to completion.
+				const controller = new AbortController();
+				const onParentAbort = () => controller.abort(ctx.abortSignal?.reason);
+				if (ctx.abortSignal?.aborted) onParentAbort();
+				else ctx.abortSignal?.addEventListener("abort", onParentAbort, { once: true });
+				const registered = activeOps.get(thing) ?? new Set<AbortController>();
+				registered.add(controller);
+				activeOps.set(thing, registered);
+				const execute = async (secret: string): Promise<T> => {
+					// Recheck before dispatch and before returning: the record
+					// may have been revoked/replaced since the snapshot (or in
+					// another process, where the abort registry cannot reach).
+					const before = await readOnce(record.value, ctx);
+					if (!connectionUnchanged(stored, before)) {
+						throw invalid(
+							"args",
+							"Portainer endpoint credentials or safety settings changed; retry the operation.",
+						);
+					}
+					const result = await run(
+						{
+							baseUrl: stored.baseUrl,
+
+							apiKey: secret,
+							allowInsecureTls: stored.allowInsecureTls,
+							readOnly: stored.readOnly,
+							allowDestructive: stored.allowDestructive,
+						},
+						stored,
+						controller.signal,
+					);
+					if (controller.signal.aborted && !ctx.abortSignal?.aborted) {
+						throw controller.signal.reason instanceof Error
+							? controller.signal.reason
+							: new Error("Portainer operation aborted after a credential or safety change.");
+					}
+					const after = await readOnce(record.value, ctx);
+					if (!connectionUnchanged(stored, after)) {
+						throw invalid("args", "Portainer endpoint credentials or safety settings changed; result discarded.");
+					}
+					return result;
+				};
 				try {
 					if (stored.secretToken !== null) {
 						return await withSecret(
 							secrets,
 							{ thing, token: stored.secretToken },
-							async (secretBytes) => {
-								const apiKey = new TextDecoder().decode(secretBytes);
-								return run(
-									{
-										baseUrl: stored.baseUrl,
-										apiKey,
-										allowInsecureTls: stored.allowInsecureTls,
-										readOnly: stored.readOnly,
-										allowDestructive: stored.allowDestructive,
-									},
-									stored,
-								);
-							},
+							async (secretBytes) => execute(new TextDecoder().decode(secretBytes)),
 							ctx,
 						);
 					}
 					const rawBytes = await secrets.unseal({ sealed: stored.pendingSealed! }, ctx);
 					try {
-						const apiKey = new TextDecoder().decode(rawBytes);
-						return await run(
-							{
-								baseUrl: stored.baseUrl,
-								apiKey,
-								allowInsecureTls: stored.allowInsecureTls,
-								readOnly: stored.readOnly,
-								allowDestructive: stored.allowDestructive,
-							},
-							stored,
-						);
+						return await execute(new TextDecoder().decode(rawBytes));
 					} finally {
 						rawBytes.fill(0);
 					}
@@ -428,6 +492,10 @@ export default defineFacet((host, self) => {
 						);
 					}
 					throw err;
+				} finally {
+					registered.delete(controller);
+					if (registered.size === 0) activeOps.delete(thing);
+					ctx.abortSignal?.removeEventListener("abort", onParentAbort);
 				}
 			};
 
@@ -445,7 +513,7 @@ export default defineFacet((host, self) => {
 						}
 					}
 
-					return withEndpointAuth(ctx, async (auth, stored) => {
+					return withEndpointAuth(ctx, async (auth, stored, signal) => {
 						const summaryBase = toEndpointSummary(stored);
 						const { overview, health } = await fetchPortainerOverview(
 							auth,
@@ -459,12 +527,15 @@ export default defineFacet((host, self) => {
 							},
 							{
 								...(environmentId !== undefined ? { environmentId } : {}),
-								signal: ctx.abortSignal,
+								signal,
 							},
 						);
-						await record.update((cur) => (sameConnection(cur, stored) ? { ...cur, status: health } : cur), ctx);
+						await record.update(
+							(cur) => (connectionUnchanged(stored, cur) ? { ...cur, status: health } : cur),
+							ctx,
+						);
 						const current = await readOnce(record.value, ctx);
-						if (!sameConnection(current, stored))
+						if (!connectionUnchanged(stored, current))
 							throw invalid("args", "Portainer connection changed; refresh the inventory.");
 						overviewCache.delete(cacheKey);
 						overviewCache.set(cacheKey, { expiresAt: Date.now() + OVERVIEW_CACHE_TTL_MS, overview });
@@ -477,8 +548,8 @@ export default defineFacet((host, self) => {
 				},
 
 				workflow: async (call, ctx) => {
-					const out = await withEndpointAuth(ctx, (auth) =>
-						runPortainerWorkflow(auth, call, { signal: ctx.abortSignal }),
+					const out = await withEndpointAuth(ctx, (auth, _stored, signal) =>
+						runPortainerWorkflow(auth, call, { signal }),
 					);
 					if (PORTAINER_WORKFLOW_CAPABILITIES[out.workflow]?.mutating) {
 						clearOverviewCacheForThing(thing);
@@ -487,8 +558,8 @@ export default defineFacet((host, self) => {
 				},
 
 				request: async (call, ctx) => {
-					const out = await withEndpointAuth(ctx, (auth) =>
-						executePortainerRequestCall(auth, call, { signal: ctx.abortSignal }),
+					const out = await withEndpointAuth(ctx, (auth, _stored, signal) =>
+						executePortainerRequestCall(auth, call, { signal }),
 					);
 					if (
 						(call.method ?? "GET") !== "GET" ||
@@ -529,37 +600,48 @@ export default defineFacet((host, self) => {
 						}
 
 						let committed: StoredEndpointRecord = EMPTY_STORED_ENDPOINT;
-						await record.update((cur) => {
-							assertKeyEndpointUnchanged(cur, expectedBaseUrl);
-							const nextBaseUrl = baseUrl ?? cur.baseUrl;
-							if (nextBaseUrl !== cur.baseUrl && hasStoredCredential(cur) && replacementToken === undefined) {
-								throw invalid("args", "portainer: new destination requires API key re-entry", {
-									message: messages.message("keyRequiredForNewOrigin"),
-								});
-							}
-							const nextSecret = replacementToken ?? cur.secretToken;
-							const nextPending = replacementToken !== undefined ? null : cur.pendingSealed;
-							const nextHint = replacementHint ?? cur.keyHint;
-							const changedEndpoint = nextBaseUrl !== cur.baseUrl;
-							committed = {
-								...cur,
-								baseUrl: nextBaseUrl,
-								origin: origin ?? cur.origin,
-								secretToken: nextSecret,
-								pendingSealed: nextPending,
-								keyHint: nextHint,
-								allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
-								status:
-									nextSecret === null && nextPending === null
-										? EMPTY_PORTAINER_HEALTH_STATUS
-										: changedEndpoint || replacementToken !== undefined
-											? { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" }
-											: cur.status,
-							};
-							return committed;
-						}, ctx);
+						await record
+							.update((cur) => {
+								assertKeyEndpointUnchanged(cur, expectedBaseUrl);
+								const nextBaseUrl = baseUrl ?? cur.baseUrl;
+								if (nextBaseUrl !== cur.baseUrl && hasStoredCredential(cur) && replacementToken === undefined) {
+									throw invalid("args", "portainer: new destination requires API key re-entry", {
+										message: messages.message("keyRequiredForNewOrigin"),
+									});
+								}
+								const nextSecret = replacementToken ?? cur.secretToken;
+								const nextPending = replacementToken !== undefined ? null : cur.pendingSealed;
+								const nextHint = replacementHint ?? cur.keyHint;
+								const changedEndpoint = nextBaseUrl !== cur.baseUrl;
+								committed = {
+									...cur,
+									baseUrl: nextBaseUrl,
+									origin: origin ?? cur.origin,
+									secretToken: nextSecret,
+									pendingSealed: nextPending,
+									keyHint: nextHint,
+									allowInsecureTls: input.allowInsecureTls ?? cur.allowInsecureTls,
+									status:
+										nextSecret === null && nextPending === null
+											? EMPTY_PORTAINER_HEALTH_STATUS
+											: changedEndpoint || replacementToken !== undefined
+												? { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" }
+												: cur.status,
+								};
+								return committed;
+							}, ctx)
+							.catch(async (err: unknown) => {
+								if (replacementToken !== undefined) {
+									const cur = await readOnce(record.value, ctx).catch(() => null);
+									await secrets
+										.keepOnly({ thing, tokens: cur?.secretToken ? [cur.secretToken] : [] }, ctx)
+										.catch(() => undefined);
+								}
+								throw err;
+							});
 
 						clearOverviewCacheForThing(thing);
+						abortActiveOps(thing);
 						if (replacementToken !== undefined) {
 							await secrets.keepOnly({ thing, tokens: [replacementToken] }, ctx);
 						}
@@ -583,19 +665,28 @@ export default defineFacet((host, self) => {
 						}
 
 						let committed: StoredEndpointRecord = EMPTY_STORED_ENDPOINT;
-						await record.update((cur) => {
-							assertKeyEndpointUnchanged(cur, expectedBaseUrl);
-							committed = {
-								...cur,
-								secretToken: newSecretToken,
-								pendingSealed: null,
-								keyHint: taken.keyHint,
-								status: { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" },
-							};
-							return committed;
-						}, ctx);
+						await record
+							.update((cur) => {
+								assertKeyEndpointUnchanged(cur, expectedBaseUrl);
+								committed = {
+									...cur,
+									secretToken: newSecretToken,
+									pendingSealed: null,
+									keyHint: taken.keyHint,
+									status: { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" },
+								};
+								return committed;
+							}, ctx)
+							.catch(async (err: unknown) => {
+								const cur = await readOnce(record.value, ctx).catch(() => null);
+								await secrets
+									.keepOnly({ thing, tokens: cur?.secretToken ? [cur.secretToken] : [] }, ctx)
+									.catch(() => undefined);
+								throw err;
+							});
 
 						clearOverviewCacheForThing(thing);
+						abortActiveOps(thing);
 						await secrets.keepOnly({ thing, tokens: [newSecretToken] }, ctx);
 						return toEndpointConfig(committed);
 					}),
@@ -615,6 +706,7 @@ export default defineFacet((host, self) => {
 						}, ctx);
 
 						clearOverviewCacheForThing(thing);
+						abortActiveOps(thing);
 						await secrets.keepOnly({ thing }, ctx);
 						return toEndpointConfig(committed);
 					}),
@@ -631,13 +723,17 @@ export default defineFacet((host, self) => {
 							return committed;
 						}, ctx);
 						clearOverviewCacheForThing(thing);
+						abortActiveOps(thing);
 						return toEndpointConfig(committed);
 					}),
 
 				testConnection: async (_args, ctx) =>
-					withEndpointAuth(ctx, async (auth, stored) => {
-						const { result, health } = await probePortainerConnection(auth, { signal: ctx.abortSignal });
-						await record.update((cur) => (sameConnection(cur, stored) ? { ...cur, status: health } : cur), ctx);
+					withEndpointAuth(ctx, async (auth, stored, signal) => {
+						const { result, health } = await probePortainerConnection(auth, { signal });
+						await record.update(
+							(cur) => (connectionUnchanged(stored, cur) ? { ...cur, status: health } : cur),
+							ctx,
+						);
 						clearOverviewCacheForThing(thing);
 						return result;
 					}),

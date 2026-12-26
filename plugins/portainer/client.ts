@@ -2,8 +2,10 @@
 // Executes exclusively on the Pi Roam server via `node:http` / `node:https` so API keys never enter
 // worker memory, browser bundles, transcripts, or subprocess command-line arguments.
 
+import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
+import { isIP, type LookupFunction } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { invalid, type JsonValue } from "@earendil-works/pi-roam/v1";
 import {
@@ -34,6 +36,14 @@ import {
 
 export const DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_PORTAINER_RESPONSE_BYTES = 16 * 1024 * 1024;
+/** Aggregate cap on serialized response bodies retained by one raw-request batch. */
+export const MAX_PORTAINER_BATCH_AGGREGATE_BYTES = 32 * 1024 * 1024;
+/** Overall wall-clock deadline for one raw-request batch, including pauses and retries. */
+export const MAX_PORTAINER_BATCH_DEADLINE_MS = 300_000;
+/** Cap on any single retry wait, however large retry_delay_ms/backoff would make it. */
+export const MAX_PORTAINER_RETRY_WAIT_MS = 30_000;
+export const MAX_PORTAINER_QUERY_BYTES = 16 * 1024;
+export const MAX_PORTAINER_BODY_BYTES = 1024 * 1024;
 
 const RETRIABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
@@ -64,6 +74,8 @@ export interface PortainerLowLevelRequest {
 	readonly allowInsecureTls: boolean;
 	readonly timeoutMs: number;
 	readonly signal?: AbortSignal;
+	/** Draft-probe only: dial exclusively public addresses (checked, pinned DNS). */
+	readonly requirePublicAddress?: boolean;
 }
 
 export interface PortainerLowLevelResponse {
@@ -73,6 +85,122 @@ export interface PortainerLowLevelResponse {
 }
 
 export type PortainerHttpTransport = (req: PortainerLowLevelRequest) => Promise<PortainerLowLevelResponse>;
+
+/**
+ * Public-address policy for draft connection probes, restating the System Map
+ * feed policy (PR #207; plugins may not import a sibling plugin's private
+ * modules). Only globally routable addresses are eligible: private, loopback,
+ * link-local (including cloud metadata), CGNAT, documentation, benchmarking,
+ * multicast and reserved ranges are refused, as are IPv4-mapped/NAT64/6to4
+ * IPv6 forms. Saved clusters are not subject to this — only `testDraft`,
+ * which any signed-in person can point at an arbitrary host, is.
+ */
+export function isPublicPortainerAddress(address: string): boolean {
+	if (address.includes(":")) {
+		if (!/^[\da-f:.]+$/i.test(address)) return false;
+		let host: string;
+		try {
+			host = new URL(`https://[${address}]/`).hostname.replace(/^\[|\]$/g, "");
+		} catch {
+			return false;
+		}
+		const [first, second] = host.split(":").map((part) => Number.parseInt(part, 16));
+		return (
+			first! >= 0x2000 &&
+			first! <= 0x3fff &&
+			!(first === 0x2001 && (second! < 0x200 || second === 0xdb8 || Number.isNaN(second))) &&
+			first !== 0x2002 && // 6to4
+			first !== 0x3ffe && // retired 6bone
+			first !== 0x3fff // documentation (conservatively exclude the entire /16)
+		);
+	}
+	if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return false;
+	const parts = address.split(".").map(Number);
+	if (parts.some((part) => part > 255) || parts.join(".") !== address) return false;
+	const [a, b, c] = parts as [number, number, number, number];
+	return !(
+		a === 0 ||
+		a === 10 ||
+		a === 127 ||
+		a >= 224 ||
+		(a === 100 && b >= 64 && b < 128) ||
+		(a === 169 && b === 254) ||
+		(a === 172 && b >= 16 && b < 32) ||
+		(a === 192 && ((b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99) || b === 168)) ||
+		(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+		(a === 203 && b === 0 && c === 113)
+	);
+}
+
+const PRIVATE_HOST_SUFFIXES = ["localhost", "local", "internal", "lan", "home.arpa", "ts.net", "onion"] as const;
+
+/** Refuse a draft-probe target that is not a public host name or public IP literal. */
+export function assertPublicPortainerHost(baseUrl: string): void {
+	// The URL parser canonicalizes exotic IPv4 forms (0x7f000001, 2130706433) to
+	// dotted quads, so a literal check here sees the address that would be dialed.
+	const host = new URL(normalizePortainerBaseUrl(baseUrl)).hostname
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.$/, "")
+		.toLowerCase();
+	const literal = host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host);
+	const publicHost = literal
+		? isPublicPortainerAddress(host)
+		: host.length <= 253 &&
+			host.includes(".") &&
+			host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+			!PRIVATE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+	if (!publicHost) {
+		throw invalid(
+			"args",
+			"portainer: testDraft only probes public hosts; save the endpoint first and use Test connection for private, local, or single-label hosts",
+		);
+	}
+}
+
+type DnsLookupAll = (
+	hostname: string,
+	options: { all: true },
+	callback: (error: NodeJS.ErrnoException | null, records: dns.LookupAddress[]) => void,
+) => void;
+
+/**
+ * Checked DNS lookup handed to http(s).request for draft probes: the addresses
+ * validated here are the ones the socket dials (no resolve-then-fetch
+ * rebinding window), while the URL still supplies the Host header and TLS peer
+ * name. Every answer must be public, so mixed public+private answers fail closed.
+ */
+export function publicAddressLookup(resolve: DnsLookupAll = dns.lookup as DnsLookupAll): LookupFunction {
+	return (hostname, options, callback) => {
+		// Absolute name: system search domains must not expand it to an internal host.
+		resolve(`${hostname.replace(/\.$/, "")}.`, { all: true }, (error, records) => {
+			if (error) return callback(error, "");
+			if (
+				records.length === 0 ||
+				records.some(({ address, family }) => isIP(address) !== family || !isPublicPortainerAddress(address))
+			) {
+				return callback(new Error("Draft probe DNS did not return exclusively public addresses."), "");
+			}
+			if (options.all) return callback(null, records);
+			const chosen = records.find(({ family }) => !options.family || family === options.family);
+			if (!chosen) return callback(new Error("Draft probe DNS did not return the required address family."), "");
+			callback(null, chosen.address, chosen.family);
+		});
+	};
+}
+
+/** Bound a caller-supplied query/body object by serialized size (and reject unserializable nesting). */
+export function assertPortainerJsonBounds(value: unknown, label: string, maxBytes: number): void {
+	if (value === undefined) return;
+	let serialized: string | undefined;
+	try {
+		serialized = typeof value === "string" ? value : JSON.stringify(value);
+	} catch {
+		throw invalid("args", `portainer: ${label} is not serializable JSON within bounded nesting`);
+	}
+	if (serialized !== undefined && Buffer.byteLength(serialized, "utf8") > maxBytes) {
+		throw invalid("args", `portainer: ${label} exceeds ${maxBytes} bytes serialized`);
+	}
+}
 
 async function nodeHttpTransport(req: PortainerLowLevelRequest): Promise<PortainerLowLevelResponse> {
 	req.signal?.throwIfAborted();
@@ -104,6 +232,7 @@ async function nodeHttpTransport(req: PortainerLowLevelRequest): Promise<Portain
 					...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body, "utf8")) } : {}),
 				},
 				...(isHttps ? { rejectUnauthorized: !req.allowInsecureTls } : {}),
+				...(req.requirePublicAddress ? { agent: false, lookup: publicAddressLookup() } : {}),
 			},
 			(res) => {
 				const chunks: Buffer[] = [];
@@ -268,6 +397,106 @@ function redactJson(value: JsonValue, redact: (text: string) => string): JsonVal
 	return value;
 }
 
+/**
+ * Name-aware environment-secret scrubbing for values leaving the server.
+ * Stack `Env` ({name,value}[]), container `Config.Env` ("NAME=value"[]), and
+ * Compose exports carried secret values verbatim to any `Use` holder; only
+ * the Portainer API key was redacted. Values whose variable name looks
+ * secret-bearing are replaced, names and innocuous values (TZ, PATH, …) are
+ * kept. Applied at the return boundary only — internal callers (stack
+ * update preserving Env, container upgrade preserving Config) still see the
+ * real values and never write placeholders back.
+ */
+const SENSITIVE_ENV_SEGMENTS = new Set([
+	"APIKEY",
+	"AUTH",
+	"BEARER",
+	"CERTIFICATE",
+	"COOKIE",
+	"CREDENTIAL",
+	"CREDENTIALS",
+	"DSN",
+	"ENCRYPTION",
+	"JWT",
+	"KEY",
+	"PASSWD",
+	"PASSWORD",
+	"PRIVATE",
+	"PWD",
+	"SECRET",
+	"SECRETKEY",
+	"SESSION",
+	"SIGNING",
+	"TOKEN",
+]);
+
+export function isSensitiveEnvName(name: string): boolean {
+	const upper = name.trim().toUpperCase();
+	if (upper === "DATABASE_URL" || upper.endsWith("_DATABASE_URL") || upper.includes("CONNECTION_STRING")) return true;
+	return upper.split(/[^A-Z0-9]+/).some((segment) => SENSITIVE_ENV_SEGMENTS.has(segment));
+}
+
+function scrubEnvEntry(entry: string): string {
+	const eq = entry.indexOf("=");
+	if (eq <= 0) return entry;
+	const name = entry.slice(0, eq);
+	return isSensitiveEnvName(name) ? `${name}=[REDACTED]` : entry;
+}
+
+const SENSITIVE_VALUE_KEYS =
+	/^(?:password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|authorization)$/i;
+const ENV_CONTAINER_KEYS = new Set(["env", "environment"]);
+
+/** Deep-clone `value` with secret-like environment values scrubbed. */
+export function scrubPortainerEnvSecrets<T>(value: T): T {
+	if (value === null || typeof value !== "object") return value;
+	const clone = JSON.parse(JSON.stringify(value)) as unknown;
+	const stack: unknown[] = [clone];
+	while (stack.length > 0) {
+		const node = stack.pop();
+		if (node === null || typeof node !== "object") continue;
+		if (Array.isArray(node)) {
+			for (const child of node) stack.push(child);
+			continue;
+		}
+		const record = node as Record<string, unknown>;
+		for (const [key, child] of Object.entries(record)) {
+			if (ENV_CONTAINER_KEYS.has(key.toLowerCase())) {
+				if (Array.isArray(child)) {
+					record[key] = child.map((entry) => {
+						if (typeof entry === "string") return scrubEnvEntry(entry);
+						if (entry !== null && typeof entry === "object") {
+							const pair = entry as Record<string, unknown>;
+							const name =
+								typeof pair.name === "string" ? pair.name : typeof pair.Name === "string" ? pair.Name : "";
+							if (name && isSensitiveEnvName(name)) {
+								if ("value" in pair) pair.value = "[REDACTED]";
+								if ("Value" in pair) pair.Value = "[REDACTED]";
+							}
+							return pair;
+						}
+						return entry;
+					});
+					continue;
+				}
+				if (child !== null && typeof child === "object") {
+					const map = child as Record<string, unknown>;
+					for (const [envName, envValue] of Object.entries(map)) {
+						if (typeof envValue === "string" && isSensitiveEnvName(envName)) map[envName] = "[REDACTED]";
+					}
+					continue;
+				}
+			}
+			if (typeof child === "string" && child && SENSITIVE_VALUE_KEYS.test(key)) {
+				record[key] = "[REDACTED]";
+				continue;
+			}
+			stack.push(child);
+		}
+	}
+	return clone as T;
+}
+
 function assertRawRequestAllowed(config: PortainerAuthConfig, method: PortainerApiMethod): void {
 	if (method === "GET") return;
 	if (config.readOnly !== false) {
@@ -299,8 +528,16 @@ interface InternalPortainerResponse extends PortainerSingleResponse {
 async function requestPortainerApiInternal(
 	config: PortainerAuthConfig,
 	request: PortainerApiRequestInput,
-	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: PortainerHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<InternalPortainerResponse> {
+	options?.signal?.throwIfAborted();
+	assertPortainerJsonBounds(request.query, "query", MAX_PORTAINER_QUERY_BYTES);
+	assertPortainerJsonBounds(request.body, "body", MAX_PORTAINER_BODY_BYTES);
+	if (options?.requirePublicAddress) assertPublicPortainerHost(config.baseUrl);
 	if (config.readOnly !== false && request.method !== "GET") {
 		throw invalid("args", "portainer: endpoint is in read-only mode", {
 			message: messages.message("readOnlyBlocked"),
@@ -318,7 +555,10 @@ async function requestPortainerApiInternal(
 		throw invalid("args", "Portainer API path must stay under the configured /api endpoint.");
 	}
 	url.search = toSearchParams(request.query).toString();
-	const timeoutMs = Math.max(250, Math.trunc(request.timeoutMs ?? DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS));
+	const timeoutMs = Math.min(
+		120_000,
+		Math.max(250, Math.trunc(request.timeoutMs ?? DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS)),
+	);
 
 	const headers: Record<string, string> = {
 		"X-API-Key": config.apiKey.trim(),
@@ -347,6 +587,7 @@ async function requestPortainerApiInternal(
 			allowInsecureTls: config.allowInsecureTls,
 			timeoutMs,
 			...(options?.signal ? { signal: options.signal } : {}),
+			...(options?.requirePublicAddress ? { requirePublicAddress: true } : {}),
 		});
 	} catch (err) {
 		options?.signal?.throwIfAborted();
@@ -389,124 +630,210 @@ async function requestPortainerApiInternal(
 export async function requestPortainerApi(
 	config: PortainerAuthConfig,
 	request: PortainerApiRequestInput,
-	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: PortainerHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<PortainerSingleResponse> {
 	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(config, request, options);
-	return publicResponse;
+	return { ...publicResponse, body: scrubPortainerEnvSecrets(publicResponse.body) };
 }
 
 export async function executePortainerRequestCall(
 	config: PortainerAuthConfig,
 	call: PortainerRequestCall,
-	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: PortainerHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<PortainerRequestOutcome> {
 	const batchItems = call.requests ?? [];
 	if (batchItems.length > 0) {
-		// Preflight the entire batch before dispatching any HTTP call, even when fail_fast is false.
+		// Check the whole batch before making any request, including when fail_fast is false.
 		const normalizedSubPaths = batchItems.map((item) => {
 			assertRawRequestAllowed(config, item.method ?? "GET");
+			assertPortainerJsonBounds(item.query, "query", MAX_PORTAINER_QUERY_BYTES);
+			assertPortainerJsonBounds(item.body, "body", MAX_PORTAINER_BODY_BYTES);
 			return normalizePortainerApiPath(item.path);
 		});
 		const redact = makeSecretRedactor(config);
 
-		const timeoutMs = call.timeout_ms ?? DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS;
-		const pauseMs = Math.max(0, Math.trunc(call.pause_ms ?? 0));
-		const throttleMs = Math.max(0, Math.trunc(call.throttle_ms ?? 250));
+		const timeoutMs = Math.min(
+			120_000,
+			Math.max(250, Math.trunc(call.timeout_ms ?? DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS)),
+		);
+		const pauseMs = Math.min(MAX_PORTAINER_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.pause_ms ?? 0)));
+		const throttleMs = Math.min(MAX_PORTAINER_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.throttle_ms ?? 250)));
 		const retries = Math.max(0, Math.min(5, Math.trunc(call.retries ?? 2)));
-		const retryDelayMs = Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000));
-		const backoffFactor = Math.max(1, call.retry_backoff_factor ?? 2);
+		const retryDelayMs = Math.min(MAX_PORTAINER_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000)));
+		const backoffFactor = Math.min(10, Math.max(1, call.retry_backoff_factor ?? 2));
 		const failFast = call.fail_fast !== false;
+
+		// Overall deadline + aggregate retained-body cap bound the batch as a
+		// whole, not just per item: 50 x 16 MiB responses or exponential retry
+		// waits must not accumulate without limit.
+		const deadlineAt = Date.now() + MAX_PORTAINER_BATCH_DEADLINE_MS;
+		const controller = new AbortController();
+		const onParentAbort = () => controller.abort(options?.signal?.reason);
+		if (options?.signal?.aborted) onParentAbort();
+		else options?.signal?.addEventListener("abort", onParentAbort, { once: true });
+		const deadlineTimer = setTimeout(
+			() => controller.abort(new Error("Portainer batch deadline exceeded.")),
+			MAX_PORTAINER_BATCH_DEADLINE_MS,
+		);
+		deadlineTimer.unref();
+		const batchOptions = { ...options, signal: controller.signal };
+		const remainingMs = () => deadlineAt - Date.now();
 
 		const results: PortainerBatchItemOutcome[] = [];
 		let stoppedEarly = false;
+		let aggregateBytes = 0;
 		let lastAttemptAt = 0;
 
-		for (let i = 0; i < batchItems.length; i++) {
-			options?.signal?.throwIfAborted();
-			const item = batchItems[i]!;
-			const method: PortainerApiMethod = item.method ?? "GET";
-			const subPath = normalizedSubPaths[i]!;
-			const canonicalPath = formatCanonicalPortainerApiPath(subPath);
-			const label = item.label?.trim() ? redact(item.label.trim()) : null;
-
-			if (i > 0 && pauseMs > 0) {
-				await delay(pauseMs, undefined, { signal: options?.signal });
-			}
-
-			let attempt = 0;
-			while (true) {
-				if (throttleMs > 0 && lastAttemptAt > 0) {
-					const elapsed = Date.now() - lastAttemptAt;
-					if (elapsed < throttleMs) {
-						await delay(throttleMs - elapsed, undefined, { signal: options?.signal });
-					}
-				}
-				const startedAt = Date.now();
-				lastAttemptAt = startedAt;
-				try {
-					const response = await requestPortainerApi(
-						config,
-						{
-							method,
-							path: canonicalPath,
-							query: item.query,
-							body: item.body,
-							bodyMode: item.body_mode,
-							timeoutMs,
-						},
-						options,
-					);
-					results.push({
-						index: i,
-						label,
-						ok: true,
-						method,
-						path: response.path,
-						attemptCount: attempt + 1,
-						durationMs: Math.max(0, Date.now() - startedAt),
-						response,
-					});
+		try {
+			for (let i = 0; i < batchItems.length && !stoppedEarly; i++) {
+				options?.signal?.throwIfAborted();
+				if (remainingMs() <= 0) {
+					stoppedEarly = true;
 					break;
-				} catch (err) {
-					options?.signal?.throwIfAborted();
-					const info = err instanceof PortainerRequestError ? err : undefined;
-					const retriable = method === "GET" && info?.retriable === true;
-					if (retriable && attempt < retries) {
-						const waitMs = Math.trunc(retryDelayMs * backoffFactor ** attempt);
-						if (waitMs > 0) {
-							await delay(waitMs, undefined, { signal: options?.signal });
-						}
-						attempt += 1;
-						continue;
-					}
-					results.push({
-						index: i,
-						label,
-						ok: false,
-						method,
-						path: redact(canonicalPath),
-						attemptCount: attempt + 1,
-						durationMs: Math.max(0, Date.now() - startedAt),
-						error: {
-							message: redact(err instanceof Error ? err.message : String(err)),
-							...(info?.status !== undefined ? { status: info.status } : {}),
-							retriable,
-						},
-					});
-					if (failFast) {
+				}
+				const item = batchItems[i]!;
+				const method: PortainerApiMethod = item.method ?? "GET";
+				const canonicalPath = formatCanonicalPortainerApiPath(normalizedSubPaths[i]!);
+				const label = item.label?.trim() ? redact(item.label.trim()) : null;
+
+				if (i > 0 && pauseMs > 0) {
+					try {
+						await delay(Math.min(pauseMs, remainingMs()), undefined, { signal: controller.signal });
+					} catch {
+						options?.signal?.throwIfAborted();
 						stoppedEarly = true;
+						break;
 					}
-					break;
+				}
+
+				let attempt = 0;
+				while (true) {
+					if (remainingMs() <= 0) {
+						stoppedEarly = true;
+						break;
+					}
+					if (throttleMs > 0 && lastAttemptAt > 0) {
+						const elapsed = Date.now() - lastAttemptAt;
+						if (elapsed < throttleMs) {
+							try {
+								await delay(Math.min(throttleMs - elapsed, remainingMs()), undefined, {
+									signal: controller.signal,
+								});
+							} catch {
+								options?.signal?.throwIfAborted();
+								stoppedEarly = true;
+								break;
+							}
+						}
+					}
+					const startedAt = Date.now();
+					lastAttemptAt = startedAt;
+					try {
+						const response = await requestPortainerApi(
+							config,
+							{
+								method,
+								path: canonicalPath,
+								query: item.query,
+								body: item.body,
+								bodyMode: item.body_mode,
+								timeoutMs: Math.min(timeoutMs, Math.max(1, remainingMs())),
+							},
+							batchOptions,
+						);
+						const responseBytes = Buffer.byteLength(JSON.stringify(response.body ?? null), "utf8");
+						if (aggregateBytes + responseBytes > MAX_PORTAINER_BATCH_AGGREGATE_BYTES) {
+							results.push({
+								index: i,
+								label,
+								ok: false,
+								method,
+								path: response.path,
+								attemptCount: attempt + 1,
+								durationMs: Math.max(0, Date.now() - startedAt),
+								error: {
+									message: `Portainer batch aggregate response cap (${MAX_PORTAINER_BATCH_AGGREGATE_BYTES} bytes) exceeded; response discarded.`,
+									retriable: false,
+								},
+							});
+							stoppedEarly = true;
+							break;
+						}
+						aggregateBytes += responseBytes;
+						results.push({
+							index: i,
+							label,
+							ok: true,
+							method,
+							path: response.path,
+							attemptCount: attempt + 1,
+							durationMs: Math.max(0, Date.now() - startedAt),
+							response,
+						});
+						break;
+					} catch (err) {
+						options?.signal?.throwIfAborted();
+						const info = err instanceof PortainerRequestError ? err : undefined;
+						const deadlineHit = remainingMs() <= 0 || controller.signal.aborted;
+						const retriable = !deadlineHit && method === "GET" && info?.retriable === true;
+						if (retriable && attempt < retries) {
+							const waitMs = Math.min(
+								MAX_PORTAINER_RETRY_WAIT_MS,
+								Math.trunc(retryDelayMs * backoffFactor ** attempt),
+							);
+							if (waitMs < remainingMs()) {
+								if (waitMs > 0) {
+									try {
+										await delay(waitMs, undefined, { signal: controller.signal });
+									} catch {
+										options?.signal?.throwIfAborted();
+										stoppedEarly = true;
+										break;
+									}
+								}
+								attempt += 1;
+								continue;
+							}
+						}
+						results.push({
+							index: i,
+							label,
+							ok: false,
+							method,
+							path: redact(canonicalPath),
+							attemptCount: attempt + 1,
+							durationMs: Math.max(0, Date.now() - startedAt),
+							error: {
+								message: deadlineHit
+									? "Portainer batch overall deadline exceeded."
+									: redact(err instanceof Error ? err.message : String(err)),
+								...(!deadlineHit && info?.status !== undefined ? { status: info.status } : {}),
+								retriable,
+							},
+						});
+						if (failFast || deadlineHit) stoppedEarly = true;
+						break;
+					}
 				}
 			}
-			if (stoppedEarly) break;
+		} finally {
+			clearTimeout(deadlineTimer);
+			options?.signal?.removeEventListener("abort", onParentAbort);
 		}
 
 		const successCount = results.filter((r) => r.ok).length;
 		const failureCount = results.length - successCount;
 		return {
 			mode: "batch",
-			ok: failureCount === 0,
+			ok: failureCount === 0 && !stoppedEarly,
 			requestCount: batchItems.length,
 			attemptedCount: results.length,
 			skippedCount: Math.max(0, batchItems.length - results.length),
@@ -522,6 +849,8 @@ export async function executePortainerRequestCall(
 	}
 	const method: PortainerApiMethod = call.method ?? "GET";
 	assertRawRequestAllowed(config, method);
+	assertPortainerJsonBounds(call.query, "query", MAX_PORTAINER_QUERY_BYTES);
+	assertPortainerJsonBounds(call.body, "body", MAX_PORTAINER_BODY_BYTES);
 	const response = await requestPortainerApi(
 		config,
 		{
@@ -774,7 +1103,11 @@ function summarizeHealthFromParts(
 
 export async function probePortainerConnection(
 	config: PortainerAuthConfig,
-	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: PortainerHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<{ readonly result: PortainerConnectionTestResult; readonly health: PortainerHealthStatus }> {
 	const startedAt = Date.now();
 	try {
@@ -1087,7 +1420,7 @@ function buildContainerComposeService(container: JsonRecord): string {
 	pushYamlList(
 		lines,
 		"environment",
-		env.map((entry) => yamlScalar(entry)),
+		env.map((entry) => yamlScalar(scrubEnvEntry(entry))),
 	);
 
 	return `${lines.join("\n")}\n`;
@@ -2000,7 +2333,11 @@ function formatWorkflowSummary(workflow: PortainerWorkflowName, endpointId?: num
 export async function runPortainerWorkflow(
 	config: PortainerAuthConfig,
 	call: PortainerWorkflowCall,
-	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	options?: {
+		readonly signal?: AbortSignal;
+		readonly transport?: PortainerHttpTransport;
+		readonly requirePublicAddress?: boolean;
+	},
 ): Promise<PortainerWorkflowResult> {
 	const workflow = call.workflow;
 	const spec = PORTAINER_WORKFLOW_CAPABILITIES[workflow];
@@ -2036,7 +2373,7 @@ export async function runPortainerWorkflow(
 		workflow,
 		...(endpointId !== undefined ? { endpointId } : {}),
 		summary: formatWorkflowSummary(workflow, endpointId),
-		result: redactJson((result ?? null) as JsonValue, redact),
+		result: redactJson(scrubPortainerEnvSecrets((result ?? null) as JsonValue), redact),
 	});
 
 	switch (workflow) {

@@ -27,10 +27,14 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import {
+	assertPublicProxmoxHost,
 	executeProxmoxRequestCall,
+	isPublicProxmoxAddress,
 	type ProxmoxLowLevelRequest,
 	probeProxmoxConnection,
+	publicAddressLookup,
 	runProxmoxWorkflow,
+	sanitizeProxmoxCreateConfig,
 	setProxmoxTransportForTests,
 } from "../client.ts";
 import {
@@ -238,10 +242,15 @@ function installMockPveTransport(expectedTokenHeader: string, recordedRequests: 
 
 async function startLocalMockPveServer(expectedTokenHeader: string) {
 	const seenUrls: string[] = [];
-	const srv = http.createServer((req, res) => {
+	let delayResourcesMs = 0;
+	const srv = http.createServer(async (req, res) => {
 		req.resume();
 		const url = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${url}`);
+		if (delayResourcesMs > 0 && url.includes("/cluster/resources")) {
+			await new Promise((resolve) => setTimeout(resolve, delayResourcesMs));
+			if (res.destroyed) return;
+		}
 		const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
 		const out = handleMockPveRequest(req.method ?? "GET", url, auth, expectedTokenHeader);
 		res.statusCode = out.status;
@@ -254,6 +263,9 @@ async function startLocalMockPveServer(expectedTokenHeader: string) {
 		baseUrl: `http://127.0.0.1:${port}/api2/json`,
 		hostLabel: `127.0.0.1:${port}`,
 		seenUrls,
+		setDelayResources: (ms: number) => {
+			delayResourcesMs = ms;
+		},
 		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
 	};
 }
@@ -342,14 +354,26 @@ it("enforces readOnly and allowDestructive workflow guardrails, batch retries, a
 		readOnly: false,
 	};
 
+	// Guest-agent exec is destructive-tier: writable-but-non-destructive is refused
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				{ ...baseAuth, allowDestructive: false },
+				{ workflow: "vm.agent.exec", vmid: 117, command: "uname" },
+			),
+		/destructive workflows disabled/,
+	);
 	// Guest-agent exec decodes Base64 stdout and auto-resolves node `pve1`
-	const execRes = await runProxmoxWorkflow(baseAuth, {
-		workflow: "vm.agent.exec",
-		vmid: 117,
-		command: "uname",
-		command_args: ["-sr"],
-		poll_ms: 50,
-	});
+	const execRes = await runProxmoxWorkflow(
+		{ ...baseAuth, allowDestructive: true },
+		{
+			workflow: "vm.agent.exec",
+			vmid: 117,
+			command: "uname",
+			command_args: ["-sr"],
+			poll_ms: 50,
+		},
+	);
 	assert.equal(execRes.node, "pve1");
 	assert.deepEqual(execRes.result, {
 		pid: 4242,
@@ -542,7 +566,7 @@ it("confines authenticated requests to the configured API prefix", async () => {
 });
 
 it("does not return reflected token credentials in payloads, errors, or decoded guest output", async () => {
-	const auth = { ...testAuth, secret: 'fake-token-+?="/4321', readOnly: false };
+	const auth = { ...testAuth, secret: 'fake-token-+?="/4321', readOnly: false, allowDestructive: true };
 	const encoded = encodeURIComponent(auth.secret);
 	const reflected = { useful: "pve1", [auth.secret]: [auth.secret, { echo: encoded }] };
 	const transport = async (req: ProxmoxLowLevelRequest) => ({
@@ -666,18 +690,20 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(ProxmoxDraft, {});
 				try {
 					const s = await draft.stageToken({ secret: `root@pam!piroam=${SECRET}` }, ctx);
-					const probe = await draft.testDraft(
-						{
-							baseUrl: mockPve.baseUrl,
-							allowInsecureTls: false,
-							tokenHandle: s.tokenHandle,
-						},
-						ctx,
+					// testDraft refuses private/loopback hosts (SSRF oracle);
+					// the saved cluster below may still use the loopback mock.
+					await assert.rejects(
+						() =>
+							draft.testDraft(
+								{
+									baseUrl: mockPve.baseUrl,
+									allowInsecureTls: false,
+									tokenHandle: s.tokenHandle,
+								},
+								ctx,
+							),
+						/only probes public hosts/,
 					);
-					assert.equal(probe.ok, true);
-					assert.equal(probe.pveVersion, "8.3.2");
-					assert.equal(probe.nodeCount, 1);
-					assert.equal(probe.guestCount, 2);
 					return s;
 				} finally {
 					draft.release();
@@ -765,6 +791,16 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 					const updatedCfg = await ref.setConnection!({ allowInsecureTls: true }, ctx);
 					assert.equal(updatedCfg.allowInsecureTls, true);
 					assert.equal(updatedCfg.tokenConfigured, true);
+
+					// Revoking the token aborts an in-flight overview instead of
+					// letting the snapshot credential run to completion.
+					mockPve.setDelayResources(600);
+					const inFlight = ref.overview!({ refresh: true }, ctx);
+					const inFlightAssertion = assert.rejects(inFlight, /changed|aborted|failed/i);
+					await new Promise((resolve) => setTimeout(resolve, 100));
+					await ref.clearToken!({}, ctx);
+					await inFlightAssertion;
+					mockPve.setDelayResources(0);
 
 					// Clearing the token purges `pi.secrets` and marks `tokenConfigured: false`
 					const clearedCfg = await ref.clearToken!({}, ctx);
@@ -1131,3 +1167,283 @@ it(
 		}
 	},
 );
+
+it("allowlists create config, gates host-passthrough keys, and identity fields win", async () => {
+	// Unit-level tiering
+	assert.deepEqual(sanitizeProxmoxCreateConfig("vm.create", { tags: "prod", net1: "virtio,bridge=vmbr0" }, false), {
+		tags: "prod",
+		net1: "virtio,bridge=vmbr0",
+	});
+	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { vmid: 999 }, true), /must not set 'vmid'/);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("vm.create", { archive: "local:backup/x", force: 1 }, true),
+		/backup\.restore/,
+	);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("vm.create", { hookscript: "local:snippets/x.pl" }, false),
+		/allowDestructive/,
+	);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("vm.create", { args: "-serial tcp::4444" }, false),
+		/allowDestructive/,
+	);
+	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { scsi0: "/dev/sda" }, false), /allowDestructive/);
+	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { bogus_key: 1 }, true), /not allowlisted/);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("storage.create", { path: "/srv/backups" }, false),
+		/allowDestructive/,
+	);
+	assert.throws(() => sanitizeProxmoxCreateConfig("lxc.create", { unprivileged: 0 }, false), /allowDestructive/);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("lxc.create", { mp0: "/host/data,mp=/data" }, false),
+		/allowDestructive/,
+	);
+	assert.throws(() => sanitizeProxmoxCreateConfig("lxc.create", { restore: 1 }, true), /must not set 'restore'/);
+
+	// Workflow-level: dedicated identity fields override config, and a
+	// privileged LXC via the dedicated field is destructive-tier too.
+	const seen: ProxmoxLowLevelRequest[] = [];
+	const transport = async (req: ProxmoxLowLevelRequest) => {
+		seen.push(req);
+		const path = new URL(req.url).pathname;
+		const data = path.endsWith("/status/current")
+			? { status: "stopped", name: "guest" }
+			: path.includes("/tasks/")
+				? { status: "stopped", exitstatus: "OK" }
+				: "UPID:pve1:0001:0002:0003:create:117:root@pam:";
+		return { status: 200, bodyText: JSON.stringify({ data }) };
+	};
+	const auth = { ...testAuth, readOnly: false, allowDestructive: false };
+	await runProxmoxWorkflow(
+		auth,
+		{
+			workflow: "vm.create",
+			node: "pve1",
+			vmid: 117,
+			name: "real-name",
+			memory: 4096,
+			config: { name: "config-name", memory: 512, tags: "prod" },
+			poll_ms: 50,
+		},
+		{ transport },
+	);
+	const createBody = new URLSearchParams(seen.find((r) => r.method === "POST")?.body ?? "");
+	assert.equal(createBody.get("vmid"), "117");
+	assert.equal(createBody.get("name"), "real-name");
+	assert.equal(createBody.get("memory"), "4096");
+	assert.equal(createBody.get("tags"), "prod");
+
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				auth,
+				{
+					workflow: "lxc.create",
+					node: "pve1",
+					vmid: 201,
+					unprivileged: false,
+					ostemplate: "local:vztmpl/debian.tar.zst",
+				},
+				{ transport },
+			),
+		/allowDestructive/,
+	);
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				auth,
+				{ workflow: "storage.create", storage: "backups", storage_type: "dir", config: { path: "/srv/backups" } },
+				{ transport },
+			),
+		/allowDestructive/,
+	);
+});
+
+it("fails workflows on non-OK task exitstatus and restores via guest endpoints", async () => {
+	const auth = { ...testAuth, readOnly: false, allowDestructive: true };
+	const seen: ProxmoxLowLevelRequest[] = [];
+	let exitstatus = "ERROR";
+	const transport = async (req: ProxmoxLowLevelRequest) => {
+		seen.push(req);
+		const path = new URL(req.url).pathname;
+		const data = path.includes("/tasks/")
+			? { status: "stopped", exitstatus }
+			: "UPID:pve1:0001:0002:0003:task:117:root@pam:";
+		return { status: 200, bodyText: JSON.stringify({ data }) };
+	};
+
+	// Failed async task must not report "completed".
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				auth,
+				{ workflow: "backup.create", node: "pve1", vmid: 117, storage: "pbs", poll_ms: 50 },
+				{ transport },
+			),
+		/Proxmox task failed \(ERROR\)/,
+	);
+	// task.wait is read-only inspection and still returns the failed status.
+	const waited = await runProxmoxWorkflow(
+		{ ...testAuth, readOnly: true },
+		{ workflow: "task.wait", node: "pve1", upid: "UPID:pve1:0001:0002:0003:task:117:root@pam:", poll_ms: 50 },
+		{ transport },
+	);
+	assert.deepEqual(waited.result, { status: "stopped", exitstatus: "ERROR" });
+	// WARNINGS is success with warnings (vzdump).
+	exitstatus = "WARNINGS: 1";
+	const warned = await runProxmoxWorkflow(
+		auth,
+		{ workflow: "backup.create", node: "pve1", vmid: 117, storage: "pbs", poll_ms: 50 },
+		{ transport },
+	);
+	assert.equal((warned.result as { task: { exitstatus: string } }).task.exitstatus, "WARNINGS: 1");
+
+	// Restore endpoints: QEMU archive+force, LXC ostemplate+restore=1.
+	exitstatus = "OK";
+	seen.length = 0;
+	await runProxmoxWorkflow(
+		auth,
+		{
+			workflow: "backup.restore",
+			node: "pve1",
+			storage: "pbs",
+			vmid: 117,
+			backup_volid: "pbs:backup/vzdump-qemu-117-2026_12_26.vma.zst",
+			force: true,
+			target_storage: "local-zfs",
+			poll_ms: 50,
+		},
+		{ transport },
+	);
+	let post = seen.find((r) => r.method === "POST")!;
+	assert.equal(new URL(post.url).pathname, "/proxy/api2/json/nodes/pve1/qemu");
+	let body = new URLSearchParams(post.body ?? "");
+	assert.equal(body.get("archive"), "pbs:backup/vzdump-qemu-117-2026_12_26.vma.zst");
+	assert.equal(body.get("force"), "1");
+	assert.equal(body.get("storage"), "local-zfs");
+	assert.equal(body.get("vmid"), "117");
+
+	seen.length = 0;
+	await runProxmoxWorkflow(
+		auth,
+		{
+			workflow: "backup.restore",
+			node: "pve1",
+			storage: "local",
+			vmid: 201,
+			backup_volid: "local:backup/vzdump-lxc-201-2026_12_26.tar.zst",
+			poll_ms: 50,
+		},
+		{ transport },
+	);
+	post = seen.find((r) => r.method === "POST")!;
+	assert.equal(new URL(post.url).pathname, "/proxy/api2/json/nodes/pve1/lxc");
+	body = new URLSearchParams(post.body ?? "");
+	assert.equal(body.get("ostemplate"), "local:backup/vzdump-lxc-201-2026_12_26.tar.zst");
+	assert.equal(body.get("restore"), "1");
+	assert.equal(body.get("force"), null);
+
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				auth,
+				{
+					workflow: "backup.restore",
+					node: "pve1",
+					storage: "local",
+					vmid: 117,
+					backup_volid: "local:backup/mystery-archive.bin",
+				},
+				{ transport },
+			),
+		/requires `guest_type`/,
+	);
+});
+
+it("refuses non-public draft-probe hosts and pins checked DNS answers", async () => {
+	for (const host of [
+		"https://127.0.0.1:8006/api2/json",
+		"https://10.0.0.5:8006/api2/json",
+		"https://192.168.1.10:8006/api2/json",
+		"https://169.254.169.254/api2/json",
+		"https://[::1]:8006/api2/json",
+		"https://[::ffff:127.0.0.1]:8006/api2/json",
+		"https://pve.lan:8006/api2/json",
+		"https://pve.local:8006/api2/json",
+		"https://host.ts.net:8006/api2/json",
+		"https://pve:8006/api2/json",
+		"https://2130706433:8006/api2/json",
+	]) {
+		assert.throws(() => assertPublicProxmoxHost(host), /only probes public hosts/, host);
+	}
+	assertPublicProxmoxHost("https://pve.example.com:8006/api2/json");
+	assertPublicProxmoxHost("https://8.8.8.8:8006/api2/json");
+	assert.equal(isPublicProxmoxAddress("100.64.0.1"), false);
+	assert.equal(isPublicProxmoxAddress("2606:4700:4700::1111"), true);
+
+	const lookupWith = (records: Array<{ address: string; family: number }>) =>
+		new Promise((resolve, reject) => {
+			publicAddressLookup((_hostname, _options, callback) => callback(null, records))(
+				"pve.example.com",
+				{ all: true },
+				(error, address) => (error ? reject(error) : resolve(address)),
+			);
+		});
+	await assert.rejects(
+		() =>
+			lookupWith([
+				{ address: "8.8.8.8", family: 4 },
+				{ address: "10.0.0.1", family: 4 },
+			]),
+		/exclusively public/,
+	);
+	assert.deepEqual(await lookupWith([{ address: "8.8.8.8", family: 4 }]), [{ address: "8.8.8.8", family: 4 }]);
+});
+
+it("bounds raw batches by aggregate bytes and query/body size", async () => {
+	const auth = { ...testAuth, readOnly: true };
+	// Aggregate cap: two ~17 MiB bodies exceed the 32 MiB batch cap; the
+	// second is discarded and the batch stops instead of accumulating.
+	const big = "x".repeat(17 * 1024 * 1024);
+	const outcome = await executeProxmoxRequestCall(
+		auth,
+		{
+			requests: [{ path: "/version" }, { path: "/version" }, { path: "/version" }],
+			fail_fast: false,
+			throttle_ms: 0,
+			retries: 0,
+		},
+		{ transport: async () => ({ status: 200, bodyText: JSON.stringify({ data: big }) }) },
+	);
+	assert.equal(outcome.mode, "batch");
+	assert.equal(outcome.ok, false);
+	assert.equal(outcome.attemptedCount, 2);
+	assert.equal(outcome.skippedCount, 1);
+	assert.match(outcome.results[1]?.error?.message ?? "", /aggregate response cap/);
+
+	// Query/body bounds preflight before any dispatch.
+	let dispatched = 0;
+	const transport = async () => {
+		dispatched += 1;
+		return { status: 200, bodyText: '{"data":true}' };
+	};
+	await assert.rejects(
+		() =>
+			executeProxmoxRequestCall(
+				auth,
+				{ requests: [{ path: "/version" }, { path: "/version", query: { blob: "y".repeat(20_000) } }] },
+				{ transport },
+			),
+		/query exceeds/,
+	);
+	await assert.rejects(
+		() =>
+			executeProxmoxRequestCall(
+				{ ...auth, readOnly: false, allowDestructive: true },
+				{ method: "POST", path: "/version", body: { blob: "y".repeat(1_100_000) } },
+				{ transport },
+			),
+		/body exceeds/,
+	);
+	assert.equal(dispatched, 0);
+});

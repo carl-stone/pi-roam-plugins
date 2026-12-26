@@ -336,8 +336,8 @@ export const PortainerRawBatchItemSchema = obj({
 	label: opt(str({ max: 128 })),
 	method: opt(PortainerApiMethodSchema),
 	path: str({ min: 1, max: 1024 }),
-	query: opt(JsonAnySchema),
-	body: opt(JsonAnySchema),
+	query: opt(described(JsonAnySchema, "Query-string parameters object (16 KiB serialized maximum).")),
+	body: opt(described(JsonAnySchema, "Request payload object or text (1 MiB serialized maximum).")),
 	body_mode: opt(PortainerBodyModeSchema),
 });
 export type PortainerRawBatchItem = Static<typeof PortainerRawBatchItemSchema>;
@@ -350,8 +350,8 @@ export const PortainerRequestFieldsSchema = {
 			"Relative Portainer `/api` path (such as `/api/endpoints` or `/api/endpoints/1/docker/containers/json`).",
 		),
 	),
-	query: opt(described(JsonAnySchema, "Query-string parameters object.")),
-	body: opt(described(JsonAnySchema, "Request payload object or text.")),
+	query: opt(described(JsonAnySchema, "Query-string parameters object (16 KiB serialized maximum).")),
+	body: opt(described(JsonAnySchema, "Request payload object or text (1 MiB serialized maximum).")),
 	body_mode: opt(described(PortainerBodyModeSchema, "Payload encoding (`json` default, or `text`).")),
 	requests: opt(
 		described(
