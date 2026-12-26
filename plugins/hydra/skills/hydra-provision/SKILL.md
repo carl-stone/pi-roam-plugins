@@ -5,7 +5,7 @@ description: Provision, verify, upgrade or recover a Pi Roam Hydra Linux machine
 
 # Provision a Hydra machine
 
-Identify the target Pi, workspace, Linux host and intended project folder. Confirm who owns the Pi and which operations the person authorised. Do not start a second parent, change network policy, publish a release or grant Work just to test a connection.
+Use this skill to pair, verify or recover a Linux machine without exposing its invitation. Identify the target Pi, workspace, Linux host and intended project folder. Confirm who owns the Pi and which operations the person authorised. Do not start a second parent, change network policy, publish a release or grant Work just to test a connection.
 
 ## Check the two ends
 
@@ -17,7 +17,7 @@ Identify the target Pi, workspace, Linux host and intended project folder. Confi
 uname -sm
 systemctl show --property=Version --value
 command -v curl || command -v wget
-command -v tar sha256sum flock runuser getent systemd-analyze
+command -v tar sha256sum flock runuser getent systemctl awk groupadd useradd
 ```
 
 ## Choose the connection

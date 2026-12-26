@@ -1,27 +1,38 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ShownThings } from "@earendil-works/pi-roam/v1/harness";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
-import { ids, TEST_MODEL_PROVIDER, TEST_PLACES, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
+import {
+	builtInPlugin,
+	ids,
+	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { HydraPaneClose, HydraPanePreference, HydraTimeframePreference } from "../pane-contract.ts";
 
-it("publishes the Hydra pane tools and preferences without needing a paired machine", async (test) => {
+it("lets an agent read the provisioning skill and open the pane before pairing", async (test) => {
 	const root = await mkdtemp(join(tmpdir(), "hydra-pane-tools-"));
 	test.after(() => rm(root, { recursive: true, force: true }));
 	const plugin = await stagePlugin(root, "hydra");
+	const skill = await readFile(join(plugin, "skills/hydra-provision/SKILL.md"), "utf8");
+	const topic = await readFile(join(plugin, "docs/hydra-provision.md"), "utf8");
+	assert.match(skill, /^---\nname: hydra-provision\ndescription: [^\n]+\n---\n\n/);
+	assert.equal(skill.split("\n").slice(5).join("\n"), topic);
 	const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
 		const preferences = (await server.host.registry(Preferences, context)).value;
 		assert.equal(preferences.get(HydraPanePreference.name)?.value.default, true);
 		assert.equal(preferences.get(HydraTimeframePreference.name)?.value.default, "day");
 
-		const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES] }, context);
+		const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES, builtInPlugin("docs")] }, context);
 		try {
 			await assert.rejects(() =>
 				harness.host.root((ctx) => ctx.get(HydraPaneClose, { session: harness.session }), context, {
@@ -34,7 +45,8 @@ it("publishes the Hydra pane tools and preferences without needing a paired mach
 						fauxToolCall(CODEMODE_TOOL_NAME, {
 							code: `return {
 								open: await tools.rcarmo__hydra__pane__open({}),
-								close: await tools.rcarmo__hydra__pane__close({})
+								close: await tools.rcarmo__hydra__pane__close({}),
+								skill: (await tools.pi__docs__tools__read({doc:"rcarmo.hydra:hydra-provision"})).text
 							};`,
 						}),
 						{ stopReason: "toolUse" },
@@ -67,6 +79,7 @@ it("publishes the Hydra pane tools and preferences without needing a paired mach
 			assert.deepEqual(JSON.parse(result.text.slice(result.text.indexOf("{")).trim()), {
 				open: { opened: true },
 				close: { requested: true },
+				skill: topic,
 			});
 		} finally {
 			await harness.close(context);
