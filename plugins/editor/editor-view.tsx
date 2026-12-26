@@ -1,6 +1,6 @@
 // Interactive CodeMirror 6 + Shiki / Markdown file editor (`FileViewers` `Edit` + `~side/rcarmo.editor.pane`),
 // with debounced workspace file typeahead, PiClaw-style cursor-aware Live Preview, YAML syntax-highlighted
-// frontmatter in Edit mode, prettified bold-field-name frontmatter in View mode, and inline Live / View / Wrap / Vim toggles.
+// frontmatter in Source and typed properties in Live preview and Reading.
 
 import { githubTags, type UrlTransform } from "@earendil-works/elanor-markdown/core";
 import {
@@ -10,7 +10,7 @@ import {
 	type MarkdownLinkProps,
 	markdownComponents,
 } from "@earendil-works/elanor-markdown/react";
-import { Button, EmptyState } from "@earendil-works/elanor-react";
+import { Button, EmptyState, IconButton, SegmentedControl } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	isFullPath,
@@ -27,6 +27,7 @@ import {
 	type Held,
 	NotAvailable,
 	RowNote,
+	SearchIcon,
 	useAction,
 	useHeld,
 	useMessages,
@@ -249,13 +250,12 @@ export interface ResolvedEditorPrefs {
 	readonly lineWrap: boolean;
 	readonly toggleVim: () => void;
 	readonly toggleWrap: () => void;
-	readonly toggleLivePreview: () => void;
 }
 
 export function useEditorPreferences(): ResolvedEditorPrefs {
 	const [vimPref, setVimPref] = usePreference(EditorVimPreference);
 	const [wrapPref, setWrapPref] = usePreference(EditorLineWrapPreference);
-	const [livePref, setLivePref] = usePreference(EditorLivePreviewPreference);
+	const [livePref] = usePreference(EditorLivePreviewPreference);
 	const fontHold = useHeld(MyPreferences, { key: EditorFontSizePreference.name }, CURRENT);
 	const proseHold = useHeld(MyPreferences, { key: EditorProseFontPreference.name }, CURRENT);
 	const tabHold = useHeld(MyPreferences, { key: EditorTabSizePreference.name }, CURRENT);
@@ -269,10 +269,6 @@ export function useEditorPreferences(): ResolvedEditorPrefs {
 	const toggleWrap = useCallback(() => {
 		void toggleAction.run((ctx) => setWrapPref(!wrapPref, ctx));
 	}, [setWrapPref, toggleAction, wrapPref]);
-
-	const toggleLivePreview = useCallback(() => {
-		void toggleAction.run((ctx) => setLivePref(!livePref, ctx));
-	}, [livePref, setLivePref, toggleAction]);
 
 	return {
 		vimMode: vimPref,
@@ -296,7 +292,6 @@ export function useEditorPreferences(): ResolvedEditorPrefs {
 				: EditorWhitespacePreference.default,
 		toggleVim,
 		toggleWrap,
-		toggleLivePreview,
 	};
 }
 
@@ -312,6 +307,8 @@ interface RemoteConflictState {
 	readonly remoteSha256: string;
 	readonly remoteMtimeMs: number;
 }
+
+type MarkdownMode = "source" | "live" | "reading";
 
 interface PendingProperty {
 	readonly input: PropertyInput;
@@ -366,7 +363,9 @@ export function EditorFileViewer({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | undefined>(undefined);
 	const [justSaved, setJustSaved] = useState(false);
-	const [markdownPreview, setMarkdownPreview] = useState(initialPreview);
+	// A pane's mode is local. Changing it must not dismiss a form in another pane.
+	const [chosenMode, setChosenMode] = useState<MarkdownMode | undefined>(initialPreview ? "reading" : undefined);
+	const mode = chosenMode ?? (prefs.livePreview && !line ? "live" : "source");
 	const [ambientWorkspace, setAmbientWorkspace] = useState<WorkspaceId | undefined>(undefined);
 	const cmHandleRef = useRef<CodeMirrorHandle>(null);
 
@@ -703,6 +702,7 @@ export function EditorFileViewer({
 				return false;
 			}
 			if (result.markdown !== draft) {
+				cmHandleRef.current?.replaceDocument(result.markdown);
 				setDraft(result.markdown);
 				setJustSaved(false);
 			}
@@ -781,7 +781,114 @@ export function EditorFileViewer({
 
 	const language = normalizeEditorLanguage(file.name, codeLanguage(file.name));
 	const isMd = isMarkdownLanguage(language);
-	const parsedFrontmatter = useMemo(() => (isMd ? parseMarkdownFrontmatter(draft) : null), [draft, isMd]);
+	const markdownPreview = isMd && mode === "reading";
+	const live = isMd && mode === "live";
+	const hasFence = isMd && /^\s*(?:---|\+\+\+|%(?:YAML|TAG))/.test(draft);
+	const parsedFrontmatter = useMemo(
+		() => (hasFence && (live || markdownPreview) ? parseMarkdownFrontmatter(draft) : null),
+		[draft, hasFence, live, markdownPreview],
+	);
+
+	const properties =
+		loaded && (live || markdownPreview) ? (
+			<EditableFrontmatterProperties
+				errors={[propertyError, propertyBoundary].filter((text): text is string => text !== undefined)}
+				markdown={hasFence ? (parsedFrontmatter?.rawBlock ?? draft) : ""}
+				onApply={applyProperty}
+				onBegin={(input) => {
+					if (!pending && client && loaded.writable && !busy && loadedTarget === target) {
+						setChosenMode(mode);
+						setPending({ input, target, snapshot: loaded, source: draft, epoch: docEpoch });
+					}
+				}}
+				onCancel={cancelProperty}
+				onInput={(input) => {
+					setPending((current) => current && { ...current, input });
+					setPropertyError(undefined);
+					setPropertyBoundary(undefined);
+				}}
+				onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
+				parsed={parsedFrontmatter}
+				pending={pending?.input ?? null}
+				writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
+			/>
+		) : null;
+
+	const statusBar = loaded && (
+		<div className={isMd ? styles.footer : styles.fileInfo}>
+			<div className={styles.metaCluster}>
+				{!isMd && (
+					<span className={styles.langBadge} data-editor-lang="">
+						{language ?? "text"}
+					</span>
+				)}
+				{!markdownPreview ? (
+					<span className={styles.cursorPos} data-editor-cursor="">
+						Ln {cursor.line}, Col {cursor.col}
+					</span>
+				) : null}
+				<output
+					className={
+						!loaded.writable
+							? styles.stateText
+							: dirty
+								? `${styles.stateText} ${styles.stateDirty}`
+								: justSaved
+									? `${styles.stateText} ${styles.stateSaved}`
+									: styles.stateText
+					}
+					data-editor-status={!loaded.writable ? "readonly" : dirty ? "dirty" : "clean"}
+				>
+					{!loaded.writable
+						? t("statusReadOnly")
+						: dirty
+							? t("statusModified")
+							: justSaved
+								? t("statusSaved")
+								: ""}
+				</output>
+			</div>
+			<div className={styles.headTools}>
+				{!markdownPreview && (
+					<>
+						<Button
+							density="compact"
+							hierarchy="tertiary"
+							className={styles.preference}
+							aria-pressed={prefs.lineWrap}
+							data-editor-toggle-wrap=""
+							onClick={prefs.toggleWrap}
+							title={t("wrapToggleTitle")}
+						>
+							{t("wrapToggleLabel")}
+						</Button>
+						<Button
+							density="compact"
+							hierarchy="tertiary"
+							className={styles.preference}
+							aria-pressed={prefs.vimMode}
+							data-editor-toggle-vim=""
+							data-editor-vim-badge={prefs.vimMode ? "" : undefined}
+							onClick={prefs.toggleVim}
+							title={t("vimToggleTitle")}
+						>
+							{t("vimToggleLabel")}
+						</Button>
+						<IconButton
+							data-editor-find=""
+							density="compact"
+							hierarchy="tertiary"
+							aria-label={t("searchButton")}
+							title={t("searchButton")}
+							onClick={() => cmHandleRef.current?.openFind()}
+						>
+							<SearchIcon />
+						</IconButton>
+					</>
+				)}
+			</div>
+		</div>
+	);
 
 	return (
 		<div
@@ -789,7 +896,7 @@ export function EditorFileViewer({
 			data-editor-viewer={file.path}
 			onKeyDownCapture={(event) => {
 				if (
-					markdownPreview &&
+					(markdownPreview || pending) &&
 					(event.metaKey || event.ctrlKey) &&
 					!event.altKey &&
 					event.key.toLowerCase() === "s"
@@ -804,101 +911,29 @@ export function EditorFileViewer({
 			{loaded ? (
 				<>
 					<header className={styles.bar} data-editor-bar="">
-						<div className={styles.metaCluster}>
-							<span className={styles.langBadge} data-editor-lang="">
-								{language ?? "text"}
-							</span>
-							{!markdownPreview ? (
-								<span className={styles.cursorPos} data-editor-cursor="">
-									Ln {cursor.line}, Col {cursor.col}
-								</span>
-							) : null}
-							<output
-								className={
-									!loaded.writable
-										? styles.stateText
-										: dirty
-											? `${styles.stateText} ${styles.stateDirty}`
-											: justSaved
-												? `${styles.stateText} ${styles.stateSaved}`
-												: styles.stateText
-								}
-								data-editor-status={!loaded.writable ? "readonly" : dirty ? "dirty" : "clean"}
+						{isMd && (
+							<SegmentedControl.Root<MarkdownMode>
+								aria-label={t("markdownMode")}
+								data-editor-modes=""
+								density="compact"
+								value={[mode]}
+								onValueChange={([next]) => {
+									if (next && next !== mode && !refusePending()) setChosenMode(next);
+								}}
 							>
-								{!loaded.writable
-									? t("statusReadOnly")
-									: dirty
-										? t("statusModified")
-										: justSaved
-											? t("statusSaved")
-											: ""}
-							</output>
-						</div>
-
+								<SegmentedControl.Item value="source" data-editor-mode="source">
+									{t("sourceMode")}
+								</SegmentedControl.Item>
+								<SegmentedControl.Item value="live" data-editor-mode="live">
+									{t("liveMode")}
+								</SegmentedControl.Item>
+								<SegmentedControl.Item value="reading" data-editor-mode="reading">
+									{t("readingMode")}
+								</SegmentedControl.Item>
+							</SegmentedControl.Root>
+						)}
+						{!isMd && statusBar}
 						<div className={styles.headTools}>
-							{isMd && !markdownPreview ? (
-								<button
-									aria-pressed={prefs.livePreview}
-									className={styles.modeToggle}
-									data-editor-toggle-live=""
-									onClick={prefs.toggleLivePreview}
-									title={t("liveToggleTitle")}
-									type="button"
-								>
-									{t("liveToggleLabel")}
-								</button>
-							) : null}
-							{isMd ? (
-								<button
-									aria-pressed={markdownPreview}
-									className={styles.modeToggle}
-									data-editor-toggle-preview=""
-									onClick={() => {
-										if (!refusePending()) setMarkdownPreview((v) => !v);
-									}}
-									title={t("previewToggleTitle")}
-									type="button"
-								>
-									{t("previewToggleLabel")}
-								</button>
-							) : null}
-							<button
-								aria-pressed={prefs.lineWrap}
-								className={styles.modeToggle}
-								data-editor-toggle-wrap=""
-								onClick={prefs.toggleWrap}
-								title={t("wrapToggleTitle")}
-								type="button"
-							>
-								{t("wrapToggleLabel")}
-							</button>
-							<button
-								aria-pressed={prefs.vimMode}
-								className={styles.modeToggle}
-								data-editor-toggle-vim=""
-								data-editor-vim-badge={prefs.vimMode ? "" : undefined}
-								onClick={prefs.toggleVim}
-								title={t("vimToggleTitle")}
-								type="button"
-							>
-								{t("vimToggleLabel")}
-							</button>
-
-							<span aria-hidden="true" className={styles.dividerDot} />
-
-							{!markdownPreview ? (
-								<span data-editor-find="" style={{ display: "contents" }}>
-									<Button
-										className={styles.quiet}
-										density="compact"
-										hierarchy="tertiary"
-										onClick={() => cmHandleRef.current?.openFind()}
-									>
-										{t("searchButton")}
-									</Button>
-								</span>
-							) : null}
-
 							{sendTarget && (
 								<SendToAgent
 									compact
@@ -908,7 +943,7 @@ export function EditorFileViewer({
 									target={sendTarget}
 									context={() => {
 										const fileRef = t("shareFile", file.path);
-										if (markdownPreview || (isMd && prefs.livePreview)) return fileRef;
+										if (markdownPreview || live) return fileRef;
 										const selected = cmHandleRef.current?.selectedExcerpt();
 										if (
 											!selected ||
@@ -978,7 +1013,7 @@ export function EditorFileViewer({
 						</div>
 					) : null}
 
-					{isMd && markdownPreview ? (
+					{markdownPreview && (
 						<div className={styles.previewScroller}>
 							<MarkdownWorkspaceContext.Provider value={mdWorkspaceCtx}>
 								<div
@@ -993,28 +1028,7 @@ export function EditorFileViewer({
 										);
 									}}
 								>
-									<EditableFrontmatterProperties
-										errors={[propertyError, propertyBoundary].filter(
-											(text): text is string => text !== undefined,
-										)}
-										markdown={draft}
-										onApply={applyProperty}
-										onBegin={(input) => {
-											if (!pending && client && loaded.writable && !busy && loadedTarget === target) {
-												setPending({ input, target, snapshot: loaded, source: draft, epoch: docEpoch });
-											}
-										}}
-										onCancel={cancelProperty}
-										onInput={(input) => {
-											setPending((current) => current && { ...current, input });
-											setPropertyError(undefined);
-											setPropertyBoundary(undefined);
-										}}
-										onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
-										parsed={parsedFrontmatter}
-										pending={pending?.input ?? null}
-										writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
-									/>
+									{properties}
 									<Markdown
 										allowedTags={githubTags}
 										components={EDITOR_MARKDOWN_COMPONENTS}
@@ -1024,7 +1038,13 @@ export function EditorFileViewer({
 								</div>
 							</MarkdownWorkspaceContext.Provider>
 						</div>
-					) : (
+					)}
+					{live && (
+						<div className={styles.liveProperties} data-editor-live-properties="">
+							{properties}
+						</div>
+					)}
+					<div className={styles.buffer} hidden={markdownPreview}>
 						<CodeMirrorShikiSurface
 							askedLine={line}
 							className={styles.cmHost}
@@ -1034,7 +1054,8 @@ export function EditorFileViewer({
 							label={file.name}
 							language={language}
 							lineWrap={prefs.lineWrap}
-							livePreview={prefs.livePreview}
+							livePreview={live}
+							propertyLines={live ? (parsedFrontmatter?.endLine ?? 0) : 0}
 							onChange={(next) => {
 								setDraft(next);
 								if (justSaved) setJustSaved(false);
@@ -1046,9 +1067,10 @@ export function EditorFileViewer({
 							tabSize={prefs.tabSize}
 							valueRevision={docEpoch}
 							vimMode={prefs.vimMode}
-							writable={loaded.writable && !busy}
+							writable={loaded.writable && !busy && !pending && !markdownPreview}
 						/>
-					)}
+					</div>
+					{isMd && statusBar}
 				</>
 			) : null}
 		</div>

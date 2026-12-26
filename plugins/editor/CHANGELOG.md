@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.1] - 2026-12-26
+
+- Switch between **Source**, **Live preview** and **Reading** without losing the draft or undo history. Each pane has its own mode.
+- Edit YAML properties above the Markdown body in **Live preview**. Select a type icon to edit a field, or collapse **Properties** for more writing space.
+
 ## [0.6.0] - 2026-12-26
 
 - Edit supported YAML properties in **View** and apply changes to the draft before saving. Add and remove individual list items without rewriting untouched values or comments. Date and time edits keep the original timestamp precision and offset.

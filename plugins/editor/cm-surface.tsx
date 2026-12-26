@@ -7,8 +7,9 @@
 import { indentWithTab } from "@codemirror/commands";
 import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state";
 import {
+	Decoration,
 	EditorView,
 	highlightActiveLine,
 	highlightActiveLineGutter,
@@ -57,6 +58,7 @@ export interface CodeMirrorSurfaceProps {
 	readonly writable: boolean;
 	readonly vimMode: boolean;
 	readonly livePreview: boolean;
+	readonly propertyLines: number;
 	readonly proseFont: EditorProseFont;
 	readonly fontSize: EditorFontSize;
 	readonly tabSize: EditorTabSize;
@@ -119,6 +121,49 @@ function livePreviewCompartmentExtension(
 	return createMarkdownLivePreviewExtension(proseFont);
 }
 
+// Keep the full document, line numbers and undo history in one CodeMirror instance.
+// Live preview edits the body; only the property form may change the hidden prefix.
+function bodyStart(doc: Text, lines: number) {
+	return lines === 0 ? 0 : lines < doc.lines ? doc.line(lines + 1).from : doc.length;
+}
+
+function propertyPrefix(lines: number): Extension {
+	if (!lines) return [];
+	return [
+		EditorView.decorations.compute(["doc"], (state) => {
+			const end = bodyStart(state.doc, lines);
+			return end
+				? Decoration.set([Decoration.replace({ block: true, inclusive: false }).range(0, end)])
+				: Decoration.none;
+		}),
+		EditorState.transactionFilter.of((tr) => {
+			const start = bodyStart(tr.startState.doc, lines);
+			let protectedEdit = false;
+			tr.changes.iterChangedRanges((from) => {
+				if (from < start) protectedEdit = true;
+			});
+			if (protectedEdit) return [];
+			// A file ending at the closing fence has no line break for the first body text.
+			if (tr.docChanged && tr.startState.doc.lines === lines && tr.newDoc.line(lines).to > start) {
+				return [tr, { changes: { from: start, insert: "\n" }, sequential: true }];
+			}
+			if (!tr.selection?.ranges.some((r) => r.from < start)) return tr;
+			return [
+				tr,
+				{
+					selection: EditorSelection.create(
+						tr.selection.ranges.map((r) =>
+							EditorSelection.range(Math.max(start, r.anchor), Math.max(start, r.head)),
+						),
+						tr.selection.mainIndex,
+					),
+					sequential: true,
+				},
+			];
+		}),
+	];
+}
+
 export function CodeMirrorShikiSurface({
 	initialValue,
 	valueRevision,
@@ -127,6 +172,7 @@ export function CodeMirrorShikiSurface({
 	writable,
 	vimMode,
 	livePreview,
+	propertyLines,
 	proseFont,
 	fontSize,
 	tabSize,
@@ -155,6 +201,7 @@ export function CodeMirrorShikiSurface({
 		whitespace: new Compartment(),
 		languageSyntax: new Compartment(),
 		livePreview: new Compartment(),
+		properties: new Compartment(),
 	});
 
 	// Sync `docText` immediately whenever `(initialValue, valueRevision)` resets the buffer!
@@ -198,8 +245,18 @@ export function CodeMirrorShikiSurface({
 				if (!v) return;
 				const current = v.state.doc.toString();
 				if (current === nextText) return;
+				// Retain the selection and scroll anchor in the untouched body.
+				let from = 0;
+				while (from < current.length && current[from] === nextText[from]) from++;
+				let tail = 0;
+				while (
+					tail < Math.min(current.length, nextText.length) - from &&
+					current.at(-tail - 1) === nextText.at(-tail - 1)
+				)
+					tail++;
 				v.dispatch({
-					changes: { from: 0, to: v.state.doc.length, insert: nextText },
+					changes: { from, to: current.length - tail, insert: nextText.slice(from, nextText.length - tail) },
+					filter: false,
 				});
 			},
 			focus: () => {
@@ -230,6 +287,7 @@ export function CodeMirrorShikiSurface({
 			c.whitespace.of(whitespaceExtension(showWhitespace, isMarkdownLanguage(language) && livePreview)),
 			c.languageSyntax.of(languageSyntaxExtension(language)),
 			c.livePreview.of(livePreviewCompartmentExtension(language, livePreview, proseFont)),
+			c.properties.of(propertyPrefix(propertyLines)),
 			lineNumbers(),
 			highlightActiveLineGutter(),
 			highlightActiveLine(),
@@ -311,6 +369,18 @@ export function CodeMirrorShikiSurface({
 			v.dispatch({ effects: setShikiDecorations.of(shikiColorsRef.current) });
 		}
 	}, [language]);
+
+	useLayoutEffect(() => {
+		const v = viewRef.current;
+		if (!v) return;
+		if (docState.rev !== valueRevision) return;
+		const start = bodyStart(v.state.doc, propertyLines);
+		v.dispatch({
+			effects: compartments.current.properties.reconfigure(propertyPrefix(propertyLines)),
+			...(v.state.selection.main.from < start ? { selection: { anchor: start } } : {}),
+			filter: false,
+		});
+	}, [propertyLines, valueRevision, docState.rev]);
 
 	useLayoutEffect(() => {
 		viewRef.current?.dispatch({

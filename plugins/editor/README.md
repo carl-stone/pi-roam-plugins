@@ -25,28 +25,33 @@ A save never creates a replacement for a file that was removed. Editor saves to 
 
 ## Edit and preview Markdown
 
-**Live** is on by default. It shows the Markdown syntax on the line you’re editing and formats the surrounding text, including bold, italics, strikethrough and inline code. Turn it off to see the raw markup throughout the file. Headings, links and code stay highlighted.
+Choose a mode at the top of the pane. All three use the same local draft.
 
-You can fold headings, use **Copy** on fenced code blocks and read GitHub or Obsidian callouts such as `> [!note]` and `> [!warning]`. Ticking a task changes `- [ ]` to `- [x]` in the draft. Save to keep the change.
+- **Source** shows the complete file with syntax highlighting, including YAML or TOML frontmatter. Opening a file at a specific line starts here.
+- **Live preview** shows properties above the editable body. The current line shows Markdown syntax. Other lines show formatting, task checkboxes, callouts and foldable headings. Ticking a task changes the draft.
+- **Reading** renders the draft with links and images. To start here, choose **Show as → Rich Markdown** in **Files**.
 
-**View** switches between editing and reading the rendered draft, including unsaved edits. To start in reading mode, choose **Show as → Rich Markdown** for `.md`, `.markdown`, `.mdown`, `.mkd` or `.mdx` files.
+In **Reading**, follow `./SPEC.md` to open another file, `../src/app.ts#L42` to jump to a line or `#heading` to move within the file. `Mod+Click` opens a separate tab without moving focus. Folder links open **Files**. Relative images resolve from the document’s folder, up to 16 MiB per image. An image title becomes its caption unless the image is a link.
 
-- Follow `./SPEC.md` to open another file or `../src/app.ts#L42` to jump to line 42. `Mod+Click` opens a separate tab without moving focus. Folder links open **Files**. In **View**, `#heading` scrolls to the matching heading.
-- Relative images such as `./assets/arch.svg` and `../docs/plot.png` resolve from the document’s folder. The limit is 16 MiB per image. **View** uses an image’s title as its caption unless the image is itself a link.
-- **View** displays YAML or TOML frontmatter as properties with field types, dates and tags. **Edit** highlights the original syntax. The plugin also formats frontmatter in the built-in Markdown viewer and highlights it in **Source** where the browser supports `CSS.highlights`.
-- In a writable Markdown file, use **Edit** beside a property to change its value, select the property name to rename it, or use **Add property**. This creates a YAML block if the file has none. For lists, add items or confirm removal of a specific item. Links remain clickable.
-- **Apply** puts the change in the local draft; **Save** writes the draft with the usual conflict checks. **Cancel** or `Escape` closes the property editor without applying it. Finish the open property edit before saving, switching to source, reverting or reloading. Use **Clear value**, then **Apply**, to empty a number or date.
-- Untouched YAML tokens, comments and document text stay in place. Use source **Edit** for nested maps, multiline values, anchors, duplicate keys, TOML and values that need a YAML type change.
+## Edit Markdown properties
+
+In **Live preview** or **Reading**, select a property’s type icon to edit its value. Dates and times open a native date or time field. Select a property name to rename it. For lists, use **+** to add items or the cross on a specific item to remove it. Select **Add property** to create a field and choose its type. This adds a YAML block if the file has none.
+
+[![Live preview with a date and time field open for the updated property above the Markdown body.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)
+
+**Apply** updates the draft. **Cancel** or `Escape` discards the pending edit. Finish the edit before switching modes, editing the body, reverting or saving. **Save** writes both properties and body to disk with the usual conflict checks.
+
+Use **Clear value**, then **Apply**, to empty a number or date. Editing a timestamp preserves its original precision and offset. For nested maps, multiline values, anchors, duplicate keys, TOML or a change of YAML type, use **Source**.
 
 ## Send a file reference or excerpt
 
-In the session’s **Editor** pane, choose **Send to Agent** to preview a file reference. To include a short excerpt, first select a range in the source editor. The action never includes the entire buffer, and it omits excerpts from common credential files. In Markdown, turn off both **View** and **Live** to include source text. Check the preview for private material before sending. The **Files** viewers do not offer this action.
+In the session’s **Editor** pane, choose **Send to Agent** to preview a file reference. To include a short excerpt, first select a range in the source editor. The action never includes the entire buffer, and it omits excerpts from common credential files. In Markdown, choose **Source** to include selected text. Check the preview for private material before sending. The **Files** viewers do not offer this action.
 
 ## Set editing preferences
 
-The **Wrap**, **Vim** and **Live** buttons change your personal preferences. Soft wrapping is on by default in **Edit** and **Source**. It fits long lines to the pane without inserting line breaks. Vim keybindings are off by default.
+For Markdown, **Wrap**, **Vim** and **Find** sit beside the cursor position at the bottom of the pane. **Wrap** and **Vim** change your personal preferences. Soft wrapping is on by default. It fits long lines to the pane without inserting line breaks. Vim keybindings are off by default.
 
-In **Your preferences → Editor**, turn on whitespace markers or set the tab width to 2, 4 or 8 spaces (default 2). Choose a font size from 12 to 16 pixels or 18 pixels. **View**, **Edit** and **Source** default to 14 pixels (`0.875rem`). For rendered prose, choose **Sans-serif** (Niphra Sans, the default) or **Serif**.
+In **Your preferences → Editor**, turn off **Open Markdown in Live preview** to start in **Source**. You can also show whitespace markers or set the tab width to 2, 4 or 8 spaces (default 2). Choose a font size from 12 to 16 pixels or 18 pixels. All three modes default to 14 pixels (`0.875rem`). For rendered prose, choose **Sans-serif** (Niphra Sans, the default) or **Serif**.
 
 ## Open a file at a line in Code Mode
 

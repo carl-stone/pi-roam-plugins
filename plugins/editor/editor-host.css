@@ -116,7 +116,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 
 [data-editor-frontmatter-row] {
 	display: grid;
-	grid-template-columns: minmax(8.5rem, 10.5rem) minmax(0, 1fr);
+	grid-template-columns: minmax(0, min(36%, 11rem)) minmax(0, 1fr);
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-medium);
 	min-block-size: 30px;
@@ -131,7 +131,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 [data-editor-frontmatter-key] {
 	display: inline-flex;
 	align-items: center;
-	gap: 7px;
+	gap: var(--semantic-dimension-space-gap-x-small);
 	margin: 0;
 	min-inline-size: 0;
 	color: var(--semantic-color-text-secondary);
@@ -173,14 +173,9 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	font-variant-numeric: tabular-nums;
 }
 
-[data-editor-frontmatter-calendar] {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	color: var(--semantic-color-icon-secondary);
-}
-
 [data-editor-frontmatter-pills] {
+	min-inline-size: 0;
+	max-inline-size: 100%;
 	display: inline-flex;
 	flex-wrap: wrap;
 	align-items: center;
@@ -262,7 +257,49 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	flex-basis: 100%;
 }
 
-@container editor-properties (width < 27rem) {
+/* The labels still identify the current input and its neighbours while edits are paused. */
+[data-editor-frontmatter-structured]
+	:is([data-editor-frontmatter-label], [data-editor-frontmatter-edit], [data-editor-frontmatter-icon]):disabled {
+	opacity: 1;
+	color: var(--semantic-color-text-secondary);
+}
+[data-editor-frontmatter-row]:focus-within [data-editor-frontmatter-label]:disabled {
+	color: var(--semantic-color-text-primary);
+}
+
+[data-editor-frontmatter-remove] {
+	margin-inline-start: auto;
+}
+[data-editor-frontmatter-value] > :is(a, span) {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+[data-editor-frontmatter-pending] > * {
+	max-inline-size: 100%;
+}
+
+[data-editor-frontmatter-value][data-editing-value] > :not(form) {
+	display: none;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-row] {
+	padding-block: 1px;
+	border-block-start: none;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-key] {
+	align-self: start;
+	min-block-size: 30px;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-icon],
+[data-editor-frontmatter-structured] [data-editor-frontmatter-remove] {
+	color: var(--semantic-color-icon-secondary);
+}
+@media (hover: hover) and (pointer: fine) {
+	[data-editor-frontmatter-row]:not(:hover, :focus-within) [data-editor-frontmatter-remove] {
+		opacity: 0;
+	}
+}
+
+@container editor-properties (width < 19rem) {
 	[data-editor-frontmatter-row] {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--semantic-dimension-space-gap-x-small);

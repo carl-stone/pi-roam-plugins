@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
+import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
@@ -68,7 +69,7 @@ function ViewerTestHarness({
 							url: async () => "",
 							page: async () => "",
 						}}
-						line={2}
+						line={name.endsWith(".md") ? undefined : 2}
 						onStatus={onStatus}
 					/>
 				</div>
@@ -694,7 +695,7 @@ it("keeps the previous typeface and reports a failed save when preferences are u
 	assert.deepEqual(page.errors, []);
 });
 
-it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsidian-style Properties with tag pills in View & pi.files.markdown", async () => {
+it("switches one buffer between Source and Live preview, with properties in Reading and pi.files.markdown", async () => {
 	let status: ViewerStatus = { kind: "loading" };
 	const mdDoc = [
 		"---",
@@ -816,12 +817,12 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 
 	render();
 	// 1. In Edit mode (Live Preview ON by default):
-	//    - Frontmatter is Shiki-YAML syntax-highlighted (`.cm-md-fm-yaml-line` + `.cm-shiki-variable` keys + `.cm-shiki-string` values)
+	//    - Properties replace raw YAML above the editable body.
 	//    - `pi.files.markdown` ALSO gets prettified Obsidian-style Properties with tag pills!
 	await waitFor(() => {
 		assert.equal(status.kind, "shown");
 		assert.equal(
-			document.querySelector("[data-editor-toggle-live]")?.getAttribute("aria-pressed"),
+			document.querySelector("[data-editor-mode='live']")?.getAttribute("aria-pressed"),
 			"true",
 			"Live Preview is enabled by default for Markdown",
 		);
@@ -835,12 +836,8 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 		const cmContent = host.shadowRoot.querySelector<HTMLElement>(".cm-content");
 		assert.ok(cmContent !== null);
 		assert.equal(getComputedStyle(cmContent).userSelect, "text", "enables user-select: text so caret renders");
-		assert.ok(host.shadowRoot.querySelectorAll(".cm-md-fm-yaml-line").length >= 8, "marks YAML frontmatter lines");
-		assert.ok(
-			host.shadowRoot.querySelectorAll(".cm-shiki-variable").length >= 4,
-			"colors YAML field keys as Shiki variable",
-		);
-		assert.ok(host.shadowRoot.querySelectorAll(".cm-shiki-string").length >= 4, "colors YAML string/tag values");
+		assert.ok(document.querySelector('[data-editor-live-properties] [data-editor-frontmatter-icon="created"]'));
+		assert.ok(!cmContent.textContent?.includes("title: The Flashforge"), "no duplicate raw YAML in Live preview");
 		assert.ok(host.shadowRoot.querySelector(".cm-md-h1-line") !== null, "renders Live Preview H1 heading");
 		assert.ok(host.shadowRoot.querySelector(".cm-md-strong") !== null, "renders Live Preview bold span");
 		assert.ok(host.shadowRoot.querySelector("[data-editor-md-checkbox]") !== null, "renders clickable task checkbox");
@@ -859,13 +856,18 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 	});
 
 	// Raw source must retain syntax colours when Live Preview decorations are removed.
-	const liveToggle = document.querySelector<HTMLButtonElement>("[data-editor-toggle-live]")!;
+	const liveToggle = document.querySelector<HTMLButtonElement>("[data-editor-mode='live']")!;
 	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
 	const content = shadow.querySelector<HTMLElement>(".cm-content")!;
 	const view = EditorView.findFromDOM(content)!;
-	await page.user.click(liveToggle);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='source']")!);
 	await waitFor(() => {
 		assert.equal(liveToggle.getAttribute("aria-pressed"), "false");
+		assert.ok(!document.querySelector("[data-editor-live-properties]"));
+		assert.ok(shadow.querySelectorAll(".cm-md-fm-yaml-line").length >= 8, "marks YAML frontmatter lines");
+		assert.ok(shadow.querySelectorAll(".cm-shiki-variable").length >= 4, "colors YAML field keys as Shiki variable");
+		assert.ok(shadow.querySelectorAll(".cm-shiki-string").length >= 4, "colors YAML string/tag values");
+
 		assert.ok(shadow.querySelector("[data-editor-md-checkbox]") === null);
 		assert.ok(content.isConnected && EditorView.findFromDOM(content) === view);
 		assert.equal(view.state.doc.toString(), mdDoc);
@@ -876,7 +878,7 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 	await waitFor(() => assert.ok(shadow.querySelector("[data-editor-md-checkbox]") !== null));
 
 	// 2. Click `View` toggle -> renders Obsidian-style Properties (icons, bold field names, formatted dates, rounded tag pills)!
-	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='reading']")!);
 	await waitFor(() => {
 		const preview = document.querySelector("[data-editor-markdown-preview]");
 		assert.ok(preview !== null, "renders Markdown View surface");
@@ -906,7 +908,7 @@ it("supports Live Preview, Shiki YAML-highlighted frontmatter in Edit, and Obsid
 	await waitFor(() =>
 		assert.equal(document.querySelectorAll("[data-editor-markdown-preview][data-selectable]").length, 1),
 	);
-	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='live']")!);
 	await waitFor(() => assert.ok(document.querySelector("[data-editor-cm]")));
 	assert.equal(document.querySelectorAll("[data-editor-viewer] [data-selectable]").length, 0);
 	assert.deepEqual(page.errors, []);
@@ -1027,7 +1029,7 @@ it("resolves relative workspace links, #anchor headings, and relative embedded i
 	});
 
 	// Switch to rendered View mode and verify relative link, anchor link, and relative SVG image resolution.
-	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!);
+	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='reading']")!);
 
 	await waitFor(() => {
 		const localLink = document.querySelector<HTMLAnchorElement>("[data-editor-local-link]");
@@ -1283,10 +1285,12 @@ async function openMarkdownEditor(initial: string, writable = true, filesNavigat
 	);
 	await waitFor(() => {
 		assert.equal(status.kind, "shown");
-		assert.ok(document.querySelector("[data-editor-toggle-preview]") !== null);
+		assert.ok(document.querySelector("[data-editor-mode='reading']") !== null);
 	});
-	await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!);
-	await waitFor(() => assert.ok(document.querySelector("[data-editor-markdown-preview]") !== null));
+	if (filesNavigation) {
+		await page.user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='reading']")!);
+		await waitFor(() => assert.ok(document.querySelector("[data-editor-markdown-preview]") !== null));
+	} else await waitFor(() => assert.ok(document.querySelector("[data-editor-live-properties]") !== null));
 	return {
 		disk: () => diskContent,
 		saves: () => saves,
@@ -1430,7 +1434,7 @@ it("protects unfinished edits in a background pane; Save, keyboard Save and View
 		async () => user.keyboard("{Control>}s{/Control}"),
 		async () => user.click(saveButton()),
 		async () => user.click(screen.getByRole("button", { name: "Revert" })),
-		async () => user.click(document.querySelector<HTMLButtonElement>("[data-editor-toggle-preview]")!),
+		async () => user.click(document.querySelector<HTMLButtonElement>("[data-editor-mode='reading']")!),
 	]) {
 		await action();
 		assert.match(propertyForm().textContent ?? "", /Apply or cancel the open property edit first/);
@@ -1606,4 +1610,47 @@ it("shows a notice instead of property editing for complex frontmatter", async (
 		assert.ok(document.querySelector("[data-editor-frontmatter-edit]") === null);
 	});
 	assert.deepEqual(activePage.errors, []);
+});
+
+it("edits properties and body in Live preview without losing source, selection or history", async () => {
+	const source = "---\r\ntitle: Note\r\ndue: 2026-12-26\r\n---\r\n\r\nBody\r\n";
+	const { disk } = await openMarkdownEditor(source);
+	const { user, screen } = page!;
+	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
+	const view = EditorView.findFromDOM(shadow.querySelector<HTMLElement>(".cm-content")!)!;
+	const mode = (name: string) => screen.getByRole("button", { name });
+	const start = source.indexOf("Body");
+	view.dispatch({ changes: { from: 0, to: start, insert: "" } });
+	assert.equal(view.state.doc.toString(), source, "an edit cannot delete hidden YAML");
+	view.dispatch({ changes: { from: start + 4, insert: " text" }, selection: { anchor: start, head: start + 4 } });
+	await waitFor(() => assert.equal(editorStatus(), "dirty"));
+	await user.click(propertyAction("due", "icon"));
+	assert.ok(view.state.readOnly, "body pauses while a property form owns the draft");
+	const date = propertyInput('[type="date"]');
+	assert.equal(date.value, "2026-12-26");
+	fireEvent.input(date, { target: { value: "2026-12-28" } });
+	await user.click(mode("Source"));
+	assert.equal(document.activeElement === date, true);
+	assert.equal(mode("Live preview").getAttribute("aria-pressed"), "true");
+	await user.click(mode("Apply"));
+	assert.equal(document.activeElement === propertyAction("due", "icon"), true);
+	assert.equal(view.state.readOnly, false);
+	const next = source.replace("Body", "Body text").replace("12-26", "12-28");
+	assert.equal(view.state.doc.toString(), next);
+	assert.equal(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to), "Body");
+	await user.click(mode("Properties"));
+	assert.equal(mode("Properties").getAttribute("aria-expanded"), "false");
+	await user.click(mode("Source"));
+	await waitFor(() => assert.ok(shadow.querySelector(".cm-md-fm-yaml-line") !== null));
+	assert.equal(view.state.doc.toString(), next);
+	await user.click(mode("Reading"));
+	assert.match(document.querySelector("[data-editor-markdown-preview]")?.textContent ?? "", /Body text/);
+	await user.click(mode("Live preview"));
+	assert.ok(EditorView.findFromDOM(shadow.querySelector<HTMLElement>(".cm-content")!) === view);
+	assert.equal(undo(view), true);
+	await waitFor(() => assert.equal(view.state.doc.toString(), next.replace("12-28", "12-26")));
+	assert.equal(redo(view), true);
+	await user.click(saveButton());
+	await waitFor(() => assert.equal(disk(), next));
+	assert.deepEqual(page!.errors, []);
 });

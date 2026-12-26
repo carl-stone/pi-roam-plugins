@@ -23,7 +23,8 @@ import { editorPaneRoute } from "../contract.web.ts";
 
 const path = "/workspace/example.md";
 const machine = ids.thing("editor-fixture", Machine);
-const content = "---\ntitle: 'Draft note'\nrating: +4.50\nlink: https://example.com/note\n---\n\n# Example\n";
+const content =
+	"---\ntitle: 'Design review'\nrating: +4.50\nupdated: 2026-12-26T14:30:45Z\ntags: [editor, draft]\nlink: https://example.com/note\n---\n\n# Design review\n\nCompare **source** and live preview.\n\n- [ ] Review metadata\n";
 const fixture = `
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
@@ -42,7 +43,7 @@ export default defineFacet((host) => {
 });
 `;
 
-const toggle = "[data-editor-toggle-preview]";
+const toggle = '[data-editor-mode="live"]';
 const root = "[data-editor-frontmatter-structured]";
 const textInput = '[data-editor-frontmatter-input="scalar"]';
 const nativeInput = '[data-editor-frontmatter-native="number"]';
@@ -88,13 +89,26 @@ it(
 						const box = await browser.box(divider);
 						await browser.drag(divider, box.x - 180, box.y + box.height / 2);
 					}
-					// View is fixture setup. Activate it without depending on focus during pane mount.
-					await browser.evaluate(`(() => {
-						const toggle = ${select(toggle)};
-						if (toggle.getAttribute('aria-pressed') !== 'true') toggle.click();
-					})()`);
-					await browser.wait(`${select(toggle)}.getAttribute('aria-pressed') === 'true'`);
+					// A mode change keeps the mounted editor and swaps raw YAML for the property rows.
+					await browser.click('[data-editor-mode="source"]');
+					const editor = select("[data-editor-cm]");
+					await browser.wait(
+						`${editor}?.shadowRoot?.querySelector('.cm-content')?.textContent.includes('rating: +4.50') && !${select(root)}`,
+					);
+					await browser.click(toggle);
+					await browser.wait(
+						`${select(toggle)}.getAttribute('aria-pressed') === 'true' && !${editor}.shadowRoot.querySelector('.cm-content').textContent.includes('rating: +4.50')`,
+					);
 					await browser.wait(`!!${select(root)}`);
+					await browser.click('[data-editor-frontmatter-icon="updated"]');
+					const timeInput = select('[data-editor-frontmatter-native="datetime-local"]');
+					await browser.wait(
+						`${timeInput}?.value === '2026-12-26T14:30' && document.activeElement === ${timeInput}`,
+					);
+					await browser.escape();
+					await browser.wait(
+						`!${timeInput} && document.activeElement === ${select('[data-editor-frontmatter-icon="updated"]')}`,
+					);
 					await browser.click("[data-editor-frontmatter-add]");
 					const name = select("[data-editor-frontmatter-add-name]");
 					const triggerSelector = '[data-editor-frontmatter-add-form] [role="combobox"]';
@@ -131,7 +145,8 @@ it(
 								const box = el.getBoundingClientRect();
 								return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
 							});
-							return fits && getComputedStyle(row).gridTemplateColumns.split(' ').length === ${viewport.phone ? 1 : 2} &&
+							const bar = document.querySelector('[data-editor-bar]');
+                            return fits && bar.scrollWidth <= bar.clientWidth && row.scrollWidth <= row.clientWidth &&
 								document.activeElement === input && input.value === 'Unapplied note' && input.selectionStart === 2 && input.selectionEnd === 5;
 						})()`),
 							true,

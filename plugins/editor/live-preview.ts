@@ -2,7 +2,7 @@
 // strict Shadow-DOM CSP (`adoptedStyleSheets` classes only — zero inline `style` attributes, zero `innerHTML`).
 //
 // Features:
-// - YAML/TOML frontmatter stays raw YAML syntax-highlighted in monospace (never hidden by widgets).
+// - The host surface replaces frontmatter with a properties panel outside the editable body.
 // - Headings (`ATXHeading1`–`6`): collapsible section fold chevron + proportional scale, revealing `#` on active line.
 // - Inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[text](url)`): hides markers off-line.
 // - Lists & interactive task checkboxes (`- [ ]` / `- [x]`): hanging indent classes + clickable transaction toggle.
@@ -211,6 +211,7 @@ class CheckboxWidget extends WidgetType {
 		input.setAttribute("data-editor-md-checkbox", "");
 		input.addEventListener("mousedown", (e) => {
 			e.preventDefault();
+			if (view.state.readOnly) return;
 			const nextText = this.checked ? "[ ]" : "[x]";
 			view.dispatch({
 				changes: { from: this.pos, to: this.pos + 3, insert: nextText },
@@ -399,7 +400,7 @@ class CalloutTitleWidget extends WidgetType {
 		fold.setAttribute("tabindex", "0");
 		fold.appendChild(makeSvgChevron(this.collapsed, 13));
 		const toggle = () => {
-			if (this.markerPos < 0) return;
+			if (view.state.readOnly || this.markerPos < 0) return;
 			const cur = view.state.doc.sliceString(this.markerPos, this.markerPos + 1);
 			if (cur === "+" || cur === "-") {
 				view.dispatch({
@@ -1064,7 +1065,7 @@ class MarkdownLivePreviewPlugin {
 		const doc = view.state.doc;
 		if (doc.length === 0) return Decoration.none;
 
-		// Skip leading YAML/TOML frontmatter completely so Edit view always shows YAML syntax highlighting!
+		// Frontmatter has its own renderer.
 		const headSlice = doc.sliceString(0, Math.min(doc.length, 4096));
 		const parsedFm = parseMarkdownFrontmatter(headSlice);
 		const fmEndPos = parsedFm && parsedFm.endLine <= doc.lines ? doc.line(parsedFm.endLine).to : -1;
@@ -1170,6 +1171,7 @@ export function markdownLivePreviewTheme(proseFont: EditorProseFont): Extension 
 			: 'var(--primitive-font-family-sans-serif, "Niphra Sans", "Helvetica Neue", Arial, sans-serif)';
 
 	return EditorView.theme({
+		"&:not(.cm-focused) .cm-activeLine": { backgroundColor: "transparent" },
 		"& .cm-scroller": {
 			fontFamily: proseFamily,
 			lineHeight: "1.6",

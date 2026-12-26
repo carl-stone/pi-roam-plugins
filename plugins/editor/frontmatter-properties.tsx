@@ -1,7 +1,14 @@
-// View-mode property controls. EditorFileViewer owns the pending transaction and document.
+// Live preview and Reading property controls. EditorFileViewer owns the pending transaction and document.
 import { Button, Checkbox, Dropdown, Field, IconButton, Input } from "@earendil-works/elanor-react";
-import { useMessages } from "@earendil-works/pi-roam/v1/web";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import {
+	AddIcon,
+	CloseSmallIcon,
+	DeleteIcon,
+	ExpandLessIcon,
+	ExpandMoreIcon,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./editor.module.css";
 import type { FrontmatterFieldKind, ParsedFrontmatter } from "./frontmatter.ts";
 import { FrontmatterFieldIcon, FrontmatterProperties, renderFrontmatterEntryValue } from "./frontmatter-dom.tsx";
@@ -214,6 +221,7 @@ function PendingForm({
 						value={input.kind}
 					>
 						<Dropdown.Trigger aria-label={t("frontmatterPropertyType")} density="compact">
+							<FrontmatterFieldIcon kind={input.kind} />
 							<Dropdown.Value />
 							<Dropdown.Icon />
 						</Dropdown.Trigger>
@@ -223,6 +231,7 @@ function PendingForm({
 									<Dropdown.List>
 										{KINDS.map((option) => (
 											<Dropdown.Item key={option} value={option}>
+												<FrontmatterFieldIcon kind={option} />
 												<Dropdown.ItemText>{t(LABELS[option])}</Dropdown.ItemText>
 												<Dropdown.ItemIndicator />
 											</Dropdown.Item>
@@ -329,6 +338,7 @@ export function EditableFrontmatterProperties({
 	const rootRef = useRef<HTMLElement>(null);
 	const returnTo = useRef<HTMLElement | null>(null);
 	const blocked = pending !== null;
+	const [collapsed, setCollapsed] = useState(false);
 
 	useLayoutEffect(() => {
 		if (blocked || !returnTo.current) return;
@@ -361,118 +371,184 @@ export function EditableFrontmatterProperties({
 			data-editor-frontmatter-structured=""
 			ref={rootRef}
 		>
-			{model.entries.length ? (
-				<dl data-editor-frontmatter-fields="">
-					{model.entries.map((entry) => {
-						const rowPending = pending && pending.mode !== "add" && pending.key === entry.key ? pending : null;
-						return (
-							<div data-editor-frontmatter-row="" key={entry.key}>
-								<dt data-editor-frontmatter-key="">
-									<span data-editor-frontmatter-icon="">
-										<FrontmatterFieldIcon kind={entry.kind} />
-									</span>
-									<Button
-										aria-label={t("frontmatterRenameProperty", entry.key)}
-										className={styles.frontmatterKey}
-										data-editor-frontmatter-label=""
-										data-editor-frontmatter-rename={entry.key}
-										density="compact"
-										disabled={blocked}
-										hierarchy="tertiary"
-										onClick={(event) =>
-											begin(event.currentTarget, { mode: "rename", key: entry.key, value: entry.key })
-										}
-										type="button"
-									>
-										{entry.key}
-									</Button>
-								</dt>
-								<dd data-editor-frontmatter-value="">
-									{Array.isArray(entry.value) && entry.value.length ? (
-										<span data-editor-frontmatter-pills="">
-											{entry.value.map((item, index) => (
-												<span data-editor-frontmatter-pill="" key={`${index}-${item}`}>
-													<span data-editor-frontmatter-item-text="">
-														{item || t("frontmatterEmptyItem")}
-													</span>
-													<IconButton
-														aria-label={t("frontmatterRemoveItem", index + 1, entry.key, item)}
-														data-editor-frontmatter-remove-item={index}
-														density="compact"
-														disabled={blocked}
-														hierarchy="tertiary"
-														onClick={(event) =>
-															begin(event.currentTarget, { mode: "remove", key: entry.key, index })
-														}
-														type="button"
-													>
-														<span aria-hidden="true">×</span>
-													</IconButton>
-												</span>
-											))}
-										</span>
-									) : (
-										<span>{renderFrontmatterEntryValue(entry)}</span>
-									)}
-									{entry.valueEditable ? (
-										<Button
-											aria-label={
-												Array.isArray(entry.value)
-													? t("frontmatterAddItem", entry.key)
-													: t("frontmatterEditValue", entry.key)
-											}
-											data-editor-frontmatter-edit={entry.key}
-											density="compact"
-											disabled={blocked}
-											hierarchy="tertiary"
-											onClick={(event) =>
-												begin(
-													event.currentTarget,
-													Array.isArray(entry.value)
-														? { mode: "append", key: entry.key, value: "" }
-														: { mode: "scalar", key: entry.key, value: scalarInput(entry) },
-												)
-											}
-											type="button"
-										>
-											{Array.isArray(entry.value) ? t("frontmatterConfirmAdd") : t("frontmatterEditButton")}
-										</Button>
-									) : (
-										<span data-editor-frontmatter-notice="">{t("frontmatterRawValue")}</span>
-									)}
-									<IconButton
-										aria-label={t("frontmatterRemoveProperty", entry.key)}
-										data-editor-frontmatter-remove={entry.key}
-										density="compact"
-										disabled={blocked}
-										hierarchy="tertiary"
-										onClick={(event) => begin(event.currentTarget, { mode: "remove", key: entry.key })}
-										type="button"
-									>
-										<span aria-hidden="true">×</span>
-									</IconButton>
-									{rowPending ? <PendingForm {...actions} entry={entry} input={rowPending} /> : null}
-								</dd>
-							</div>
-						);
-					})}
-				</dl>
-			) : null}
-			{pending?.mode === "add" ? (
-				<PendingForm {...actions} input={pending} />
-			) : (
-				<div data-editor-frontmatter-add-row="">
+			{model.entries.length > 0 && (
+				<div className={styles.propertyHeader}>
 					<Button
-						data-editor-frontmatter-add=""
+						aria-expanded={!collapsed}
+						data-editor-property-toggle=""
 						density="compact"
-						disabled={blocked}
 						hierarchy="tertiary"
-						onClick={(event) => begin(event.currentTarget, { mode: "add", name: "", kind: "text", values: {} })}
-						type="button"
+						disabled={blocked}
+						onClick={() => setCollapsed((v) => !v)}
 					>
-						{t("frontmatterAddProperty")}
+						{collapsed ? <ExpandMoreIcon /> : <ExpandLessIcon />}
+						{t("frontmatterLabel")}
 					</Button>
 				</div>
+			)}
+			{(!collapsed || model.entries.length === 0) && (
+				<>
+					{model.entries.length ? (
+						<dl data-editor-frontmatter-fields="">
+							{model.entries.map((entry) => {
+								const editLabel = Array.isArray(entry.value)
+									? t("frontmatterAddItem", entry.key)
+									: t("frontmatterEditValue", entry.key);
+								const editValue = (trigger: HTMLElement) =>
+									begin(
+										trigger,
+										Array.isArray(entry.value)
+											? { mode: "append", key: entry.key, value: "" }
+											: { mode: "scalar", key: entry.key, value: scalarInput(entry) },
+									);
+								const rowPending =
+									pending && pending.mode !== "add" && pending.key === entry.key ? pending : null;
+								return (
+									<div data-editor-frontmatter-row="" key={entry.key}>
+										<dt data-editor-frontmatter-key="">
+											{entry.valueEditable ? (
+												<IconButton
+													title={editLabel}
+													aria-label={t(
+														"frontmatterOpenField",
+														entry.key,
+														entry.kind === "link" ? t("frontmatterTypeLink") : t(LABELS[entry.kind]),
+													)}
+													data-editor-frontmatter-icon={entry.key}
+													data-editor-frontmatter-edit={entry.kind === "link" ? entry.key : undefined}
+													density="compact"
+													hierarchy="tertiary"
+													disabled={blocked}
+													onClick={(event) => editValue(event.currentTarget)}
+												>
+													<FrontmatterFieldIcon kind={entry.kind} />
+												</IconButton>
+											) : (
+												<span data-editor-frontmatter-icon="">
+													<FrontmatterFieldIcon kind={entry.kind} />
+												</span>
+											)}
+											<Button
+												title={t("frontmatterRenameProperty", entry.key)}
+												aria-label={t("frontmatterRenameProperty", entry.key)}
+												className={styles.frontmatterKey}
+												data-editor-frontmatter-label=""
+												data-editor-frontmatter-rename={entry.key}
+												density="compact"
+												disabled={blocked}
+												hierarchy="tertiary"
+												onClick={(event) =>
+													begin(event.currentTarget, { mode: "rename", key: entry.key, value: entry.key })
+												}
+												type="button"
+											>
+												{entry.key}
+											</Button>
+										</dt>
+										<dd
+											data-editor-frontmatter-value=""
+											data-editing-value={rowPending?.mode === "scalar" ? "" : undefined}
+										>
+											{Array.isArray(entry.value) && entry.valueEditable && entry.value.length ? (
+												<span data-editor-frontmatter-pills="">
+													{entry.value.map((item, index) => (
+														<span data-editor-frontmatter-pill="" key={`${index}-${item}`}>
+															<span data-editor-frontmatter-item-text="">
+																{item || t("frontmatterEmptyItem")}
+															</span>
+															<IconButton
+																aria-label={t("frontmatterRemoveItem", index + 1, entry.key, item)}
+																data-editor-frontmatter-remove-item={index}
+																density="compact"
+																disabled={blocked}
+																hierarchy="tertiary"
+																onClick={(event) =>
+																	begin(event.currentTarget, { mode: "remove", key: entry.key, index })
+																}
+																type="button"
+															>
+																<CloseSmallIcon />
+															</IconButton>
+														</span>
+													))}
+												</span>
+											) : null}
+											{Array.isArray(entry.value) && entry.valueEditable ? (
+												<IconButton
+													aria-label={editLabel}
+													title={editLabel}
+													data-editor-frontmatter-edit={entry.key}
+													density="compact"
+													hierarchy="tertiary"
+													disabled={blocked}
+													onClick={(event) => editValue(event.currentTarget)}
+												>
+													<AddIcon />
+												</IconButton>
+											) : entry.kind === "link" || !entry.valueEditable ? (
+												<>
+													{renderFrontmatterEntryValue(entry)}
+													{!entry.valueEditable && (
+														<span data-editor-frontmatter-notice="">{t("frontmatterRawValue")}</span>
+													)}
+												</>
+											) : (
+												<Button
+													aria-label={editLabel}
+													title={editLabel}
+													className={styles.propertyValue}
+													data-editor-frontmatter-edit={entry.key}
+													density="compact"
+													hierarchy="tertiary"
+													disabled={blocked}
+													onClick={(event) => editValue(event.currentTarget)}
+												>
+													{entry.kind === "checkbox"
+														? String(entry.value).toLowerCase() === "true"
+															? t("frontmatterChecked")
+															: t("frontmatterUnchecked")
+														: renderFrontmatterEntryValue(entry)}
+												</Button>
+											)}
+											<IconButton
+												aria-label={t("frontmatterRemoveProperty", entry.key)}
+												title={t("frontmatterRemoveProperty", entry.key)}
+												data-editor-frontmatter-remove={entry.key}
+												density="compact"
+												disabled={blocked}
+												hierarchy="tertiary"
+												onClick={(event) => begin(event.currentTarget, { mode: "remove", key: entry.key })}
+												type="button"
+											>
+												<DeleteIcon />
+											</IconButton>
+											{rowPending ? <PendingForm {...actions} entry={entry} input={rowPending} /> : null}
+										</dd>
+									</div>
+								);
+							})}
+						</dl>
+					) : null}
+					{pending?.mode === "add" ? (
+						<PendingForm {...actions} input={pending} />
+					) : (
+						<div data-editor-frontmatter-add-row="">
+							<Button
+								data-editor-frontmatter-add=""
+								density="compact"
+								disabled={blocked}
+								hierarchy="tertiary"
+								onClick={(event) =>
+									begin(event.currentTarget, { mode: "add", name: "", kind: "text", values: {} })
+								}
+								type="button"
+							>
+								<AddIcon />
+								{t("frontmatterAddProperty")}
+							</Button>
+						</div>
+					)}
+				</>
 			)}
 		</section>
 	);
