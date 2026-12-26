@@ -13,6 +13,8 @@ export const messages = hydraPlugin.messages({
 		unavailable: "Status unavailable",
 		unpaired: "Waiting for pairing",
 		readingLinks: "Reading Iroh links",
+		refreshLink: (name: string) => `Refresh link for ${name}`,
+		machineSettings: (name: string) => `Open machine settings for ${name}`,
 		machines: "Machines",
 		noMachines: "No Hydra machines are available in this session.",
 		findMachine: "Find a machine",

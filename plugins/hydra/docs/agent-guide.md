@@ -13,7 +13,7 @@ Check the selected machine and working folder in the tool you intend to use. Com
 - `rcarmo__hydra__pane__open({})` opens the Hydra dashboard beside this conversation and returns `{ "opened": true }`.
 - `rcarmo__hydra__pane__close({})` requests closure of matching dashboard tabs in this session and returns `{ "requested": true }`. It does not confirm that a viewer closed a tab.
 
-The pane shows link status and Iroh history for machines the viewer can read. The tools do not return chart data, grant access, or start or stop a remote process.
+The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
 
 ## Leave pairing to the owner
 

@@ -1,6 +1,7 @@
 import {
 	arr,
 	int,
+	method,
 	nul,
 	num,
 	obj,
@@ -42,6 +43,7 @@ export const LinkMetrics = hydraPlugin.remote("metrics", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: { report: Report },
+	methods: { refresh: method(undefined, nul()) },
 });
 export const windows = {
 	hour: { code: "H", step: 60, count: 60 },

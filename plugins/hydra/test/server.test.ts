@@ -112,11 +112,13 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		const pin = join(folder, "peer");
 		const history = join(folder, "history.v1");
 		let path = "relay\n";
+		let report = "relay\n";
 		const probes: string[] = [];
 		const peer = createServer((socket) =>
 			socket.once("data", (frame) => {
-				probes.push(frame.toString());
-				socket.end(path);
+				const request = frame.toString();
+				probes.push(request);
+				socket.end(request.startsWith("?") ? path : report);
 			}),
 		);
 		peer.listen(join(dir, "connect"));
@@ -131,12 +133,48 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			assert.ok(ref.paired && ref.linkPath && ref.pairingRevision && ref.revoke && ref.invite);
 			assert.equal(ref.paired.value, false);
 			await until(ref.linkPath, (value) => value === "unpaired", within("unpaired before claiming", c));
-			assert.deepEqual(probes, []);
+			assert.equal(probes.length, 0);
 			await assert.rejects(ref.revoke(0, c));
 			await writeFile(pin, "paired", { mode: 0o600 });
 			await until(ref.linkPath, (value) => value === "relay", within("the live relay path", c));
 			assert.ok(probes.length > 0);
 			assert.ok(probes.every((frame) => frame === `?${slotOf(thing)}`));
+			await k.role(k.pi, thing, { kind: "person", person: editor.person }, "viewer");
+			await k.host.root(
+				async (reader) => {
+					const hour = await reader.get(LinkMetrics, { workspace: k.pi, machine: thing, scale: "hour" });
+					const week = await reader.get(LinkMetrics, { workspace: k.pi, machine: thing, scale: "week" });
+					await until(hour.report, (value) => value.path === "relay", within("hourly diagnostics", reader));
+					await until(week.report, (value) => value.path === "relay", within("weekly diagnostics", reader));
+					const start = probes.length;
+					report = "direct\n3600 3601 direct 1234 3000 125000 3000 2500 1000 0 65536000\n";
+					try {
+						await week.refresh(reader);
+						const refreshed = await until(
+							week.report,
+							(value) => value.path === "direct",
+							within("refreshed weekly diagnostics", reader),
+						);
+						assert.equal(refreshed.samples[0]?.rtt, 1.234);
+						assert.equal(hour.report.value.path, "relay");
+						assert.deepEqual(
+							probes.slice(start).filter((frame) => !frame.startsWith("?")),
+							[`W${slotOf(thing)}`],
+						);
+						await k.role(k.pi, thing, { kind: "person", person: editor.person }, "none");
+						await until(week.state, (state) => state.kind !== "live", within("revoked read access", reader));
+						await assert.rejects(week.refresh(reader));
+						assert.deepEqual(
+							probes.slice(start).filter((frame) => !frame.startsWith("?")),
+							[`W${slotOf(thing)}`],
+						);
+					} finally {
+						await k.role(k.pi, thing, { kind: "person", person: editor.person }, "editor");
+					}
+				},
+				ctx,
+				{ principal: editor },
+			);
 			const staleRevision = await until(ref.pairingRevision, Boolean, within("owner revision", c));
 			assert.ok(staleRevision);
 			await assert.rejects(invite(dir, thing), /Already paired/);
