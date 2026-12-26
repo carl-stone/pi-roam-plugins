@@ -11,7 +11,13 @@ const MAX_GRANTS = 8;
 
 // One local capability per pi-env start. An admitted worker never receives
 // the controller socket, a peer key or a reusable ticket.
-export async function broker(parent: string, machine: string, allowed: () => boolean, lifetime?: AbortSignal) {
+export async function broker(
+	parent: string,
+	machine: string,
+	allowed: () => boolean,
+	lifetime?: AbortSignal,
+	generation?: () => string | undefined,
+) {
 	lifetime?.throwIfAborted();
 	const dir = await mkdtemp(join(tmpdir(), "hydra-"));
 	const slot = slotOf(machine);
@@ -41,6 +47,8 @@ export async function broker(parent: string, machine: string, allowed: () => boo
 		async open(signal?: AbortSignal) {
 			if (closing || lifetime?.aborted || !allowed()) throw new Error("Hydra access denied");
 			signal?.throwIfAborted();
+			const pin = generation?.();
+			if (generation && !pin) throw new Error("Hydra machine unpaired");
 			if (live.size >= MAX_GRANTS) throw new Error("Too many Hydra channels for this target");
 
 			const path = join(dir, randomBytes(16).toString("hex"));
@@ -55,7 +63,7 @@ export async function broker(parent: string, machine: string, allowed: () => boo
 			const mayOpen = () => {
 				if (stopping || closing || lifetime?.aborted) return false;
 				try {
-					return allowed();
+					return allowed() && generation?.() === pin;
 				} catch {
 					return false; // The authority source no longer has a readable value.
 				}

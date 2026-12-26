@@ -1,50 +1,60 @@
 # Hydra
 
-Add a Linux machine to Pi Roam and run one command on it. The machine connects back to your Hydra parent over Iroh. Use the usual machine picker, Files and terminals, with the workspace’s existing permissions.
+Add a Linux host to Pi Roam’s machine picker. Use it for sessions, agent work, Files and terminals, with the permissions you already set in the workspace. Neither end needs SSH, a VPN, Radius or a published port.
+
+## Before you pair the first machine
+
+Installing the plugin adds the machine type and dashboard. **The Pi operator sets up one parent per Pi.** After that, each remote host needs one installation command.
+
+1. On the Linux server that runs Pi, follow [Set up the parent](https://github.com/rcarmo/pi-roam-plugins/tree/main/tools/hydra). Use the [release](https://github.com/rcarmo/pi-roam-plugins/releases) matching this plugin. If the matching release is not available, wait for it or use your own verified build and distribution mirror.
+2. Choose who runs the parent. Pi can supervise a locally installed, checksum-pinned executable, including in a container without systemd. Alternatively, run it under your service manager. Use one supervisor, not both. Keep the parent’s private state on persistent storage.
+3. Enable Hydra. On the remote host, check for x86-64 or ARM64 Linux, systemd 250 or later and the [installer prerequisites](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md). You need root for installation, not for daily use.
+
+## Choose how the machines connect
+
+The default setup uses public Iroh relays with rendezvous discovery off. Allow outbound DNS and HTTPS. When UDP works, Iroh can move the encrypted connection to a direct QUIC path. A relayed connection also supports the full machine interface. Hydra does not provide general TCP port forwarding.
+
+- **Relay** carries traffic when a direct path is unavailable. The operator can use a private Iroh relay instead of the public network. In machine settings, **Custom** changes only that machine’s home relay. Enter an HTTPS origin without a path or credentials.
+- **Rendezvous discovery** helps a machine find its parent by its pinned identity. The operator can enable signed publication independently of the relay choice. This publishes the parent’s public endpoint ID and relay location, even for a private relay. A machine can opt out of lookup without disabling relay fallback, direct connections or publication for other machines.
+
+Relay operators can observe endpoint IDs, network addresses, timing and traffic volume, but not the command stream. Existing direct IPv4 installations stay direct and still need a reachable parent UDP port.
 
 ## Pair a machine
 
-Set up the [Hydra parent](https://github.com/rcarmo/pi-roam-plugins/tree/main/tools/hydra) first. New setups use public Iroh relays by default. You can use a private relay instead. Choose separately whether the parent publishes a signed rendezvous record. Neither option needs a published port on Pi or the remote machine. Use matching Linux release archives. The remote host needs systemd 250 or later, a root shell, curl or wget, tar and sha256sum. The installer supports x86-64 and ARM64, not 32-bit ARM.
+1. As a Pi owner, create a **Hydra machine** in the intended workspace. Give it a name and check who has access.
+2. Choose the connection options, then **Create installation command** and **Copy installation command**. An unused command lets its holder claim this machine for ten minutes. Creating another replaces it.
+3. Run the command in a private root shell on the remote host with history and tracing off. Keep it out of chat and logs. The command detects the architecture, checks the archive, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
+4. Check **Link status** in machine settings. Both **Connected · Direct** and **Connected · Relay** are valid. Select the machine and a project folder for a session. Run `id -un` in its terminal. You should see `pi-hydra`.
 
-![Hydra machine settings with the Create installation command button](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/hydra-pairing.png)
-
-1. As a Pi owner, create a **Hydra machine** in the workspace that should have access. Give it a name.
-2. In its settings, choose **Relay**. **Custom** sets the machine’s home relay, not the parent’s. **Rendezvous discovery** lets the machine look up the parent’s signed record if the parent publishes one. Switching it off does not disable relay fallback or stop the parent publishing for other machines. Choose **Create installation command**, then **Copy installation command**. Keep it private. Anyone with an unused command can claim this machine for ten minutes. Creating another command replaces the unused one.
-3. Run it as root on the remote host. The installer checks the archive against the checksum in the command, installs both programs and starts the service. Wait for the installer to confirm that the parent accepted the pairing.
-
-Hydra runs commands as `pi-hydra`, not root. The `pi-hydra-link` account holds the machine’s identity. Neither account needs an SSH login. Give the execution account access only to the project folders it needs.
-
-## Inspect a connection
-
-**Link status** in machine settings shows whether the machine is waiting for pairing, connecting, connected directly or through a relay, or offline. **Status unavailable** means Pi could not get a path report from the parent. Checking the path does not start a remote process or show relay addresses, keys or pairing details.
-
-Choose **Hydra** in the session’s add menu or **Open Hydra dashboard** in the command palette. The pane lists machines you can read here. It distinguishes a direct connection from a relayed one, an offline machine and a parent that cannot report status. Opening it does not start a shell. Under **Your preferences → Hydra**, choose whether to show the menu entry and which timeframe to open first.
-
-Choose **Hour**, **Day** (the default) or **Week**. Each point averages one minute, 15 minutes or one hour respectively. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval. The path in the tooltip is the last one observed in that interval.
-
-The parent measures round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. These describe the encrypted link, not CPU or memory on the remote host. The parent samples every 15 seconds, even with the pane closed. History survives reconnects and parent restarts. Revoking the pairing or removing the machine deletes its history.
-
-An agent can open the pane with `rcarmo__hydra__pane__open({})` or request that it close with `rcarmo__hydra__pane__close({})`. Neither returns chart data or grants machine access.
+The `pi-hydra-link` account holds the remote identity. Give `pi-hydra` access only to the project folders it needs. Agents also need **Work** on the machine. A reconnect does not replay an interrupted command. Check what finished before trying again.
 
 ## Provision with an agent
 
-Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection. Only the owner should handle the pairing command. Never paste it into chat.
+Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection before you grant wider access. The owner handles the private installation command.
 
-For automatic skill discovery, install `SKILL.md` from a verified Hydra archive on the machine where the agent works. From the project root, run this as the project user, substituting the path to the extracted file:
+For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 
 ```sh
 install -Dm644 /path/to/SKILL.md .pi/skills/hydra-provision/SKILL.md
 ```
 
-For all projects on that machine, use `~/.config/pi/skills/hydra-provision/SKILL.md` instead. Check for an existing skill before replacing it. The plugin also includes the file at `skills/hydra-provision/SKILL.md`. Enabling Hydra does not change your skill directories.
+For all projects on that machine, use `~/.config/pi/skills/hydra-provision/SKILL.md` instead. Enabling Hydra does not write to either skill directory.
 
-## Revoke pairing or remove a machine
+## Inspect the link
 
-In a paired machine’s settings, a Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the machine, invalidates the pairing and any outstanding installation command, and clears link history. The machine stays in Pi with its existing workspace permissions. To pair it again, create a fresh installation command.
+Choose **Hydra** in the session’s add menu or **Open Hydra dashboard** in the command palette. The pane lists machines you can read in this session. **Offline** means the parent has no live link. **Status unavailable** means Pi could not obtain a report. Opening the pane does not start a remote process.
 
-Deleting the machine in Pi removes its pairing. That does not delete remote files or uninstall the service. Stop retries on the remote host with `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. For a managed installation, follow the [upgrade, rollback and removal instructions](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md). The installer refuses to take over unmanaged preview accounts.
+Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly averages. **Day** is the default. Change it under **Your preferences → Hydra**. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval and its last observed path.
 
-Iroh tries to move the encrypted connection to a direct path when UDP works. Otherwise it carries the traffic through the relay. You can still choose a direct IPv4 address on a private network. Hydra does not provide general port forwarding.
+The charts show round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. They measure the Iroh link, not the host’s CPU or RAM. The parent samples every 15 seconds even with the pane closed. A fixed 36,288-byte file per machine keeps history across reconnects and restarts. The pane requests only the selected window.
+
+Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure with `rcarmo__hydra__pane__close({})`. Neither tool returns chart data or grants access.
+
+## Revoke or replace a machine
+
+A Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the host, invalidates the pairing and clears its history. The machine and its workspace permissions remain. To reconnect the same host, issue a fresh command for the same parent, route and machine. Check permissions again before pairing a replacement host.
+
+Deleting the machine in Pi also revokes access. Neither operation uninstalls services or erases remote files. To stop retries on a retired host, run `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. See [upgrade, rollback and removal](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md) for managed installations. The installer will not take over accounts from an unmanaged preview.
 
 ## Installation
 

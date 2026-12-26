@@ -2,42 +2,74 @@
 
 The parent accepts outbound Iroh connections from machines. Run one parent beside Pi Roam, as the same unprivileged user. Use a separate private state directory for each Pi. With a relay, both sides can sit behind NAT. Neither needs a published port, SSH, a VPN or Radius.
 
+## What you install
+
+- On the Pi server, install the plugin and one matching parent. Either Pi or an external service manager can supervise the parent. Pi does not download the executable for you.
+- On each remote host, run the private command from machine settings as root. The command installs the Hydra link and upstream `pi-env` under separate unprivileged accounts. Only the remote host needs systemd.
+- In Pi Roam, use the native machine, project and terminal controls. The Hydra pane reports link health without starting a shell. Agents can read the provisioning skill through `rcarmo.hydra:hydra-provision` in Pi Docs.
+
 ## Choose how the machine finds the parent
 
 The first field of `distribution` selects the route. Hydra copies it into the one-use command. Restart the parent after changing it. The installer stores the route with the pinned parent key, so do not change it for existing machines without arranging their migration.
 
 - `public`: use n0’s built-in Iroh relay map without publishing or looking up rendezvous records. This is the setup example’s default. The agent tries the parent’s pinned identity through the built-in relays.
 - `https://relay.example.org`: replace this with the HTTPS origin of a compatible Iroh relay both sides can reach. An optional port is fine. Use a valid TLS certificate. A reverse proxy must support the Iroh relay protocol and long-lived WebSocket connections. There is no public discovery or second relay if this one fails.
-- `auto`: explicitly use n0’s public Iroh relay network and discovery. Iroh selects a home relay. The parent publishes a signed record with its public endpoint ID and relay location, not its direct addresses. Agents look up the pinned ID via DNS and pkarr without publishing their own discovery records. Relay operators can observe client addresses, endpoint IDs, timing and traffic volume. Do not select this mode if that disclosure is unacceptable.
+- `auto`: explicitly use n0’s public Iroh relay network and discovery. Iroh selects a home relay. The parent publishes a signed record with its public endpoint ID and relay location, not its direct addresses. Agents look up the pinned ID via DNS and pkarr without publishing their own discovery records. Do not select this mode if public discovery is unacceptable.
 - `auto+https://relay.example.org`: use your relay with the same signed public rendezvous as `auto`. This publishes your private relay’s location. Do not select it for a confidential relay.
 - `192.0.2.10:42860`: replace this example with a reachable IPv4 address and UDP port. Only this legacy, direct-only mode needs a reachable parent port. Bind the parent to `0.0.0.0:42860` instead of `0.0.0.0:0`. No route is automatically upgraded to public infrastructure.
 
-The parent sets the maximum discovery policy. Machine settings can disable lookup independently or select a different client home relay. The installer stores that override as a comma and an HTTPS origin after the parent route. Never put a client override in `distribution`. Changing a machine’s lookup setting does not stop parent publication. Relay operators can observe endpoint IDs, client addresses, timing and traffic volume even without discovery.
+The parent decides whether to publish a rendezvous record. Machine settings can disable lookup independently or select a different client home relay. The installer stores that override as a comma and an HTTPS origin after the parent route. Never put a client override in `distribution`. Changing a machine’s lookup setting does not stop parent publication. Relay operators can observe endpoint IDs, client addresses, timing and traffic volume even without discovery.
 
 With any relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct paths, punch through NAT and move the same encrypted QUIC connection between paths. The endpoint key, not the route, authenticates the parent. Allow outbound HTTPS and DNS. Allow outbound UDP where possible for faster direct paths. Use `relay-only` instead of the bind address to disable the parent’s IP transports explicitly. The relay cannot read the pairing ticket or the command stream.
 
 ## Set up the parent once
 
-Use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.2.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
+For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.2.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
-First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the state directory if Pi runs in a container.
+Do not overwrite a running installation. First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the directory if Pi runs in a container. Give Pi and the parent the same local directory inode, owned by the unprivileged Pi account, mode 0700, with Linux file locking. Do not mount it into remote machines.
+
+Set `PI_HYDRA_DIR` in the Pi server’s service environment and in the shell below. If you cannot change the service environment, use the `hydra` subdirectory of this Pi’s data directory as the shell variable. That is where the plugin looks when the variable is absent. Run as the Pi service user.
 
 ```sh
 set -eu
 umask 077
 : "${route:=public}" "${tag:?Set the verified release tag}"
-export PI_HYDRA_DIR="$HOME/.local/share/pi-roam-hydra"
-mkdir -p "$PI_HYDRA_DIR"
+: "${PI_HYDRA_DIR:?Set the absolute path for this Pi}"
+mkdir -m 700 "$PI_HYDRA_DIR"
 base=https://github.com/rcarmo/pi-roam-plugins/releases/download/$tag
 case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) exit 1;; esac
 sha256sum --strict -c SHA256SUMS
 archive=pi-roam-hydra-linux-$arch.tar.gz
 tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$PI_HYDRA_DIR" pi-roam-hydra
 printf '%s %s %s %s\n' "$route" "$base" "$(awk '/linux-x64/ {print $1}' SHA256SUMS)" "$(awk '/linux-arm64/ {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
+```
+
+If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Pick one of the following ways to run the parent.
+
+### Let Pi supervise the parent
+
+On Linux with `/proc` available, create the opt-in checksum file **after** verifying and extracting the release. Then enable Hydra. If it was already enabled, disable and re-enable it during a maintenance window.
+
+```sh
+cd "$PI_HYDRA_DIR"
+sha256sum pi-roam-hydra | cut -d' ' -f1 > supervise.sha256
+```
+
+Pi checks the locally installed binary against this checksum before each start. The checksum pins the file, not its publisher. It cannot replace release verification. Pi binds an ephemeral UDP port, retries a failed process with backoff and stops its child on unload. If Pi dies, the child exits. This mode is for relay routes. Use external supervision if you need a fixed bind address or `relay-only`.
+
+### Use your own service manager
+
+Leave `supervise.sha256` absent. Run this command as the Pi service user with a restart policy:
+
+```sh
 "$PI_HYDRA_DIR/pi-roam-hydra" parent "$PI_HYDRA_DIR" 0.0.0.0:0
 ```
 
-Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. If you cannot change the server environment, put the parent state under `hydra` in that Pi’s data directory instead. The directory must be private (mode 0700), local and support Linux file locks. Both processes must see the same directory inode. Follow [Pair a machine](../../plugins/hydra/README.md). See [remote installation and maintenance](installation.md) for prerequisites, retry, rollback and removal. If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
+### Check and maintain the installation
+
+Check for the private `connect` socket and `public` file. [Pair a machine](../../plugins/hydra/README.md) and check **Link status**. For remote prerequisites, retries, updates and removal, see [remote installation and maintenance](installation.md).
+
+Before upgrading, drain active sessions and stop the supervisor. Back up the private directory with permissions intact. Replace the executable and release URL and checksums together. For managed supervision, refresh `supervise.sha256` from the verified replacement before enabling the plugin. To roll back, restore the previous executable and distribution settings together, not a stale set of pairings. Never run two copies with the same parent identity. If the parent key is compromised, stop it, retire the identity and re-enrol hosts against a new trusted parent. Do not restore revoked grants or old invitations from a backup.
 
 ## Access and failure behaviour
 

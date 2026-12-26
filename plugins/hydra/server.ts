@@ -26,12 +26,12 @@ import {
 	ServerRuntime,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
-import * as machineConnections from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	MachineHosts,
 	machineAvailable,
 	machineGone,
 	machineStatus,
+	reconnectMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { broker } from "./broker.ts";
@@ -189,11 +189,7 @@ export default defineFacet((host, self) => {
 					const stale = () => forbidden("Hydra pairing changed", { message: messages.message("pairingChanged") });
 					if (!expected || expected !== revision.value || !pinAtConfirmation) throw stale();
 					const revoked = await revokePairing(parent.path.value, thing, pinAtConfirmation, async () => {
-						// 1.10's keeper can still drop its connection via machineGone.
-						const reconnect = Reflect.get(machineConnections, "reconnectMachine") as
-							| typeof machineConnections.reconnectMachine
-							| undefined;
-						await (reconnect ?? machineGone)(thing, ctx);
+						await reconnectMachine(thing, ctx);
 					}).catch(() => {
 						throw forbidden("Hydra revocation failed", { message: messages.message("revokeFailed") });
 					});
@@ -252,7 +248,14 @@ export default defineFacet((host, self) => {
 			const parent = self.get(Parent, {});
 			const work = targetWork(self, workspace, machine, principal);
 			const channels = self.open(
-				(ctx) => broker(join(parent.path.value, "connect"), machine, () => work.value, ctx.abortSignal),
+				(ctx) =>
+					broker(
+						join(parent.path.value, "connect"),
+						machine,
+						() => work.value,
+						ctx.abortSignal,
+						() => pinVersion(parent.path.value, machine),
+					),
 				(opened) => opened.close(),
 			);
 			self.onLive(async (ctx) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -42,9 +42,19 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 		sockets.add(socket);
 		socket.on("close", () => sockets.delete(socket));
 		socket.on("error", () => socket.destroy());
+		let prefix: Buffer | undefined;
 		function hello() {
-			const head = socket.read(65) as Buffer | null;
-			if (!head) return;
+			prefix ??= socket.read(33) as Buffer | undefined;
+			if (!prefix) return;
+			if (prefix[0] === 63) {
+				socket.off("readable", hello);
+				assert.equal(prefix.toString(), `?${slotOf(machine)}`);
+				socket.end("direct\n");
+				return;
+			}
+			const rest = socket.read(32) as Buffer | null;
+			if (!rest) return;
+			const head = Buffer.concat([prefix, rest]);
 			socket.off("readable", hello);
 			assert.equal(head.subarray(0, 32).toString(), slotOf(machine));
 			const token = head.subarray(32).toString();
@@ -94,6 +104,7 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 					},
 					ctx,
 				)) as HydraId;
+				await writeFile(join(dir, slotOf(machine), "peer"), "paired", { mode: 0o600 });
 				const entry = (
 					await h.host.registry(MachineEnvs, withAbortSignal(AbortSignal.timeout(6000), ctx))
 				).value.get(Hydra.name);

@@ -65,6 +65,9 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		await assert.rejects(grantForWorker());
 		await k.role(k.pi, thing, { kind: "agent", session }, "editor");
 		await assert.rejects(diagnostics(principal));
+		await assert.rejects(grantForWorker());
+		const initialPin = join(dir, slotOf(thing), "peer");
+		await writeFile(initialPin, "temporary pairing", { mode: 0o600 });
 		await k.host.root(
 			async (c) => {
 				const target = await c.get(Targets, { workspace: k.pi, machine: thing });
@@ -86,6 +89,7 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			ctx,
 			{ principal },
 		);
+		await rm(initialPin);
 		await k.holding(editor, k.pi, thing, async (ref, c) => {
 			assert.ok(ref.invite);
 			await assert.rejects(ref.invite(c));

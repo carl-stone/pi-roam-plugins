@@ -57,7 +57,7 @@ case $#:${1:-} in
     1:--help) printf '%s\n' 'Usage: sh install.sh < pairing-record | sh install.sh upgrade|rollback|uninstall'; exit 0;;
     *) fail 'Use no arguments to pair, or specify upgrade, rollback or uninstall.';;
 esac
-for cmd in awk cat chmod cmp env flock getent id install ln mkdir mktemp mv od readlink rm runuser sleep stat sync systemctl systemd-analyze timeout uname; do
+for cmd in awk cat chmod cmp env flock getent id install ln mkdir mktemp mv od readlink rm runuser sha256sum sleep stat sync systemctl systemd-analyze timeout uname; do
     command -v "$cmd" >/dev/null || fail "Required command not found: $cmd"
 done
 case $(uname -s):$(uname -m) in
@@ -120,6 +120,11 @@ if [ "$action" = pair ]; then
         END { exit !ok }' || fail 'Invalid Hydra route or HTTPS relay origin.'
     pairing="$1 $2 $3"
     ticket=$4
+    # A previous acknowledgement only applies to that invitation. A new
+    # one must reach the parent even when this host retains a working key.
+    fingerprint=$(printf '%s' "$ticket" | sha256sum)
+    fingerprint=${fingerprint%% *}
+    hex "$fingerprint" 64 || fail 'Cannot fingerprint the invitation.'
     unset record
 fi
 
@@ -321,8 +326,11 @@ link_state() {
     ' state "$linkhome" "$saved_parent" "$1" "$submitted"
 }
 submitted=0
+receipt=
 if exists "$bin/.submitted"; then
-    private_file "$bin/.submitted" && [ "$(cat "$bin/.submitted")" = yes ] && [ -d "$linkhome" ] || fail 'Invalid enrollment receipt or missing Hydra identity home.'
+    private_file "$bin/.submitted" && [ -d "$linkhome" ] || fail 'Invalid enrollment receipt or missing Hydra identity home.'
+    receipt=$(cat "$bin/.submitted")
+    [ "$receipt" = yes ] || hex "$receipt" 64 || fail 'Invalid enrolment receipt.'
     submitted=1
 fi
 if [ "$current" != - ]; then
@@ -529,7 +537,7 @@ case $action in
         if link_exists invite; then needs_ticket=yes
         else
             [ "$?" = 1 ] || fail 'Could not inspect the Hydra invitation.'
-            if ! exists "$bin/.submitted"; then needs_ticket=yes; fi
+            if [ "$receipt" != "$fingerprint" ]; then needs_ticket=yes; fi
         fi
         if [ "$current" = - ]; then new=$(make_release); fi;;
     upgrade)
@@ -557,11 +565,11 @@ if [ "$new $bl $bs $al $as $needs_ticket" != "$current $old_bl $old_bs $old_al $
         if link_exists invite; then replace=yes
         else
             [ "$?" = 1 ] || fail 'Could not inspect stopped Hydra invitation.'
-            if exists "$bin/.submitted"; then replace=no; else replace=yes; fi
+            if [ "$receipt" = "$fingerprint" ]; then replace=no; else replace=yes; fi
         fi
         if [ "$replace" = yes ]; then
             printf '%s' "$ticket" | write_link_file invite
-            write_metadata .submitted yes
+            write_metadata .submitted "$fingerprint"
         fi
     fi
     configure "$new" "$next_previous" "$bl" "$bs" && start_units "$al" "$as" || fail 'Could not activate Hydra.'
@@ -581,7 +589,11 @@ case $action in
             else
                 [ "$?" = 1 ] || fail 'Could not verify admission; the deployment remains installed.'
                 if link_exists key && active "$link"; then
-                    printf '%s\n' 'Hydra is installed and the parent has accepted the pairing.'
+                    if [ "$needs_ticket" = yes ]; then
+                        printf '%s\n' 'Hydra is installed and the parent has accepted the pairing.'
+                    else
+                        printf '%s\n' 'Hydra is installed. This command was already used. Check Link status in Pi.'
+                    fi
                     exit 0
                 fi
             fi

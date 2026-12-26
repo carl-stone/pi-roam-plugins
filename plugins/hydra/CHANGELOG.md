@@ -6,6 +6,7 @@
 - Guide an agent through setup and recovery with the bundled hydra-provision skill.
 - Close active channels when a machine loses its pairing. Reconnecting never repeats input from an earlier connection.
 - Upgrade, roll back or remove managed services without deleting the machine identity or remote files.
+- Let Pi supervise a locally verified parent on Linux without systemd.
 - Use the Pi data directory when the server has no explicit parent path.
 
 ## [0.1.0] - 2026-12-26

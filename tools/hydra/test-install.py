@@ -303,9 +303,16 @@ exec "$@"
         self.assertEqual((self.home / "parent").read_text(), f"{'a'*64} {route} {'b'*32}\n")
         self.assertEqual(stat.S_IMODE((self.home / "parent").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
-        self.run_installer(route=route, token="e" * 64)
+        self.assertIn("already used", self.run_installer(route=route))
         self.assertFalse((self.home / "invite").exists())
         self.assertEqual(events, self.state()["events"])
+        # A fresh invitation after revocation must not trust the previous receipt.
+        self.config(ack=False)
+        self.assertIn("not confirmed", self.run_installer(route=route, token="e" * 64, code=1))
+        self.assertEqual((self.home / "invite").read_text(), "e" * 64)
+        self.config(ack=True)
+        self.run_installer(route=route, token="e" * 64)
+        self.assertFalse((self.home / "invite").exists())
         self.assertIn("Already configured", self.run_installer(route="auto", code=1))
         self.assertEqual((self.home / "key").read_bytes(), b"k" * 32)
 

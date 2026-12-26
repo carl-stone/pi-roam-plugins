@@ -15,7 +15,7 @@ The installer creates two locked local system accounts. `pi-hydra-link` holds th
 
 ## Retry enrolment
 
-If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Run a fresh command from Pi Roam for the same parent, route and slot if the invitation has expired or been replaced. A successful rerun leaves the identity and binaries in place. The installer refuses a different parent, route or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
+If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Run a fresh command from Pi Roam for the same parent, route and slot if the invitation has expired or been replaced. Reusing an acknowledged command does not test the current link. After an owner revokes the pairing, use a fresh command for the same machine, route and parent. A new invitation restarts the link and requires a new acknowledgement. Both cases preserve the identity and binaries. The installer refuses a different parent, route or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
 
 ## Upgrade, roll back or uninstall
 
