@@ -13,6 +13,7 @@ export const messages = editorPlugin.messages({
 		shareDraft: "This selection may include unsaved edits.",
 		missingFile: "File not found.",
 		discardBeforeOpen: "Save or revert your changes before opening another file in this view.",
+		finishSaveBeforeOpen: "Wait for the save to finish before opening the linked file.",
 		sectionTitle: "Editor",
 		sectionLead:
 			"CodeMirror 6 + Shiki code editor integrated into File tabs and the Editor pane, with conflict detection and machine RBAC.",

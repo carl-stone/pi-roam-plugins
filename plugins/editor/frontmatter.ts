@@ -7,6 +7,7 @@ import {
 	hasImplicitYamlType,
 	ISO_DATE,
 	ISO_DATETIME,
+	isYamlBoolean,
 	parseYamlProperties,
 	splitFrontmatterLines,
 	type YamlProperty,
@@ -138,7 +139,7 @@ export function inferFrontmatterFieldKind(key: string, value: string | readonly 
 	if (iso) return iso[4] !== undefined ? "datetime" : "date";
 	if (SLASH_DATE_RE.test(v)) return /\d:\d{2}/.test(v) ? "datetime" : "date";
 	if (DATE_FIELD_KEYS.has(lowerKey)) return "date";
-	if (/^(?:true|false)$/i.test(v)) return "checkbox";
+	if (isYamlBoolean(v)) return "checkbox";
 	if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(v)) return "number";
 	if (/^https?:\/\/\S+$/i.test(v)) return "link";
 	return "text";
@@ -334,10 +335,10 @@ export function describeYamlProperty(entry: YamlProperty): FrontmatterEntry & { 
 	let valueEditable = !/[\r\n]/.test(value);
 	if (calendarDate(value)) kind = "date";
 	else if (datetimeParts(value)) kind = "datetime";
-	else if (!quote && /^(?:true|false)$/i.test(value)) kind = "checkbox";
+	else if (!quote && isYamlBoolean(value)) kind = "checkbox";
 	else if (!quote && editableDecimal(value)) kind = "number";
 	else if (/^https?:\/\/\S+$/i.test(value)) kind = "link";
-	else if (!quote && hasImplicitYamlType(value)) valueEditable = false;
+	else if (!quote && (value === "" || hasImplicitYamlType(value))) valueEditable = false;
 	return { key, value, kind, valueEditable };
 }
 

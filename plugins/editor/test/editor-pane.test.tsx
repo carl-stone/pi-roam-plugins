@@ -7,9 +7,10 @@ import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { FileViewers, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
+import { FilePane, FileViewers, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
+import { type SessionSide, SessionSideProvider } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { assertSourceStyle } from "../../../shared/markdown-source/test/source-style.ts";
 import { sidePaneId, TestSessionTabsProvider, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
@@ -1148,7 +1149,7 @@ it("closes exact Editor paths once per area for each event ID and timestamp", as
 	assert.deepEqual(page.errors, []);
 });
 
-async function openMarkdownEditor(initial: string, writable = true) {
+async function openMarkdownEditor(initial: string, writable = true, filesNavigation = false) {
 	const part = EditorPane.part;
 	const spot = { machine: testMachine, path: "/workspace/note.md" };
 	const note = sidePaneId(part, editorPaneRoute.format(spot));
@@ -1159,6 +1160,16 @@ async function openMarkdownEditor(initial: string, writable = true) {
 	let mtime = 1000;
 	let saves = 0;
 	let waitToSave: Promise<void> | undefined;
+	let waitToResolve: Promise<void> | undefined;
+	const resolutions: string[] = [];
+	const opened: unknown[][] = [];
+	const side: SessionSide = {
+		area: "editor-files-fixture",
+		open: (entry: unknown, data?: unknown, options?: unknown) => {
+			const part = entry && typeof entry === "object" && "part" in entry ? entry.part : entry;
+			opened.push([part, data, options]);
+		},
+	};
 	let diskContent = initial;
 	let diskSha = "sha256_frontmatter_1000";
 	let status: ViewerStatus = { kind: "loading" };
@@ -1204,11 +1215,11 @@ async function openMarkdownEditor(initial: string, writable = true) {
 									sha256: diskSha,
 									writable,
 								}),
-								resolveMarkdownTarget: async ({ path }) => ({
-									machine: testMachine,
-									resolvedPath: path,
-									kind: "file" as const,
-								}),
+								resolveMarkdownTarget: async ({ path }) => {
+									resolutions.push(path);
+									await waitToResolve;
+									return { machine: testMachine, resolvedPath: path, kind: "file" as const };
+								},
 								readMarkdownAsset: async ({ path }) => ({
 									machine: testMachine,
 									path,
@@ -1264,7 +1275,9 @@ async function openMarkdownEditor(initial: string, writable = true) {
 	};
 	page.render(
 		<TestSessionTabsProvider value={tabs}>
-			<ViewerTestHarness closeKey={editorPaneKey(spot)} name="note.md" onStatus={onStatus} path={spot.path} />
+			<SessionSideProvider value={filesNavigation ? side : undefined}>
+				<ViewerTestHarness closeKey={editorPaneKey(spot)} name="note.md" onStatus={onStatus} path={spot.path} />
+			</SessionSideProvider>
 			<EditorPaneCloseWatcher session={testSession} />
 		</TestSessionTabsProvider>,
 	);
@@ -1277,6 +1290,11 @@ async function openMarkdownEditor(initial: string, writable = true) {
 	return {
 		disk: () => diskContent,
 		saves: () => saves,
+		resolutions,
+		opened,
+		pauseResolutionUntil: (promise: Promise<void>) => {
+			waitToResolve = promise;
+		},
 		remote: (content: string) => {
 			diskContent = content;
 			mtime++;
@@ -1430,6 +1448,68 @@ it("protects unfinished edits in a background pane; Save, keyboard Save and View
 	await waitFor(() => assert.equal(editorStatus(), "clean"));
 	assert.equal(disk(), initial.replace("title: Note", "title: New note"));
 	await requestClose(true);
+	assert.deepEqual(page!.errors, []);
+});
+
+it("does not replace a Files tab on relative-link navigation while a property, draft, or save is unfinished", async () => {
+	const initial = "---\ntitle: Note\n---\n\nRead the [guide](./guide.md).\n";
+	const { disk, saves, resolutions, opened, pauseResolutionUntil, pauseSaveUntil } = await openMarkdownEditor(
+		initial,
+		true,
+		true,
+	);
+	const { user, screen } = page!;
+	const path = "/workspace/guide.md";
+	const link = screen.getByRole("link", { name: "guide" });
+
+	const resolve = Promise.withResolvers<void>();
+	pauseResolutionUntil(resolve.promise);
+	let input: HTMLInputElement;
+	try {
+		await user.click(link);
+		await waitFor(() => assert.deepEqual(resolutions, [path]));
+		await user.click(propertyAction("title"));
+		input = propertyInput('[data-editor-frontmatter-input="scalar"]');
+		await user.type(input, " draft");
+	} finally {
+		resolve.resolve();
+	}
+	await waitFor(() => assert.match(propertyForm().textContent ?? "", /Apply or cancel the open property edit/));
+	assert.equal(input.value, "Note draft");
+	assert.equal(document.activeElement === input, true);
+	assert.deepEqual(opened, []);
+
+	await user.click(link);
+	assert.equal(input.value, "Note draft");
+	assert.equal(document.activeElement === input, true);
+	assert.deepEqual(resolutions, [path]);
+	await user.keyboard("{Enter}");
+	await waitFor(() => assert.equal(editorStatus(), "dirty"));
+	await user.click(link);
+	assert.match(screen.getByRole("alert").textContent ?? "", /Save or revert your changes/);
+	assert.deepEqual(resolutions, [path]);
+	assert.deepEqual(opened, []);
+	assert.equal(disk(), initial);
+
+	const save = Promise.withResolvers<void>();
+	pauseSaveUntil(save.promise);
+	try {
+		await user.click(saveButton());
+		await waitFor(() => assert.equal(saves(), 1));
+		await user.click(link);
+		assert.match(screen.getByRole("alert").textContent ?? "", /Wait for the save to finish/);
+		assert.deepEqual(resolutions, [path]);
+		assert.deepEqual(opened, []);
+	} finally {
+		save.resolve();
+	}
+	await waitFor(() => assert.equal(editorStatus(), "clean"));
+	await user.click(link);
+	await waitFor(() => assert.equal(opened.length, 1));
+	assert.deepEqual(opened, [[FilePane.part, { machine: testMachine, path }, { pending: true }]]);
+	assert.deepEqual(resolutions, [path, path]);
+	assert.deepEqual(resolutions, [path, path]);
+	assert.equal(disk(), initial.replace("title: Note", "title: Note draft"));
 	assert.deepEqual(page!.errors, []);
 });
 

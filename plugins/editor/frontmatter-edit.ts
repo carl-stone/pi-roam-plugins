@@ -11,6 +11,7 @@ import {
 	frontmatterFence,
 	hasImplicitYamlType,
 	isValidFrontmatterKey,
+	isYamlBoolean,
 	parseYamlProperties,
 	type SourceLine,
 	splitFrontmatterLines,
@@ -139,7 +140,7 @@ function valueToken(value: string, kind: FrontmatterFieldKind, quote?: '"' | "'"
 		case "number":
 			return editableDecimal(value) ? value : null;
 		case "checkbox":
-			return /^(true|false)$/i.test(value) ? value.toLowerCase() : null;
+			return isYamlBoolean(value) ? value.toLowerCase() : null;
 		case "date":
 			return calendarDate(value) ? (quote ? textToken(value, false, quote) : value) : null;
 		case "datetime":

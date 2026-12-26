@@ -359,7 +359,7 @@ export function EditorFileViewer({
 	const [pending, setPending] = useState<PendingProperty | null>(null);
 	const [propertyError, setPropertyError] = useState<string>();
 	const [propertyBoundary, setPropertyBoundary] = useState<string>();
-	const draftProtected = useRef(false);
+	const draftProtection = useRef<"property" | "dirty" | "saving" | null>(null);
 	const [docEpoch, setDocEpoch] = useState(1);
 	const [cursor, setCursor] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
 	const [conflict, setConflict] = useState<RemoteConflictState | null>(null);
@@ -385,6 +385,34 @@ export function EditorFileViewer({
 		[effectiveFilePath],
 	);
 
+	const warnPending = useCallback(() => {
+		setPropertyBoundary(t("frontmatterFinishFirst"));
+		const form = rootRef.current?.querySelector("[data-editor-frontmatter-pending]");
+		if (!form?.contains(document.activeElement)) {
+			form
+				?.querySelector<HTMLElement>(
+					"input:not([type=hidden]), [data-editor-frontmatter-check], [data-editor-frontmatter-cancel]",
+				)
+				?.focus();
+		}
+	}, [t]);
+
+	const refuseReplacingFile = useCallback(() => {
+		switch (draftProtection.current) {
+			case "property":
+				warnPending();
+				return true;
+			case "saving":
+				setError(t("finishSaveBeforeOpen"));
+				return true;
+			case "dirty":
+				setError(t("discardBeforeOpen"));
+				return true;
+			default:
+				return false;
+		}
+	}, [t, warnPending]);
+
 	const navigateRelativeLink = useCallback(
 		(rawHref: string, modKey: boolean, originEl: HTMLElement | null) => {
 			const parsed = parseMarkdownLinkTarget(effectiveFilePath, rawHref);
@@ -403,6 +431,12 @@ export function EditorFileViewer({
 				}
 				return;
 			}
+
+			const root = rootRef.current;
+			if (!root) return;
+			// In Files, a foreground pending tab can replace the current pending tab.
+			const mayReplace = side !== undefined && !modKey && !onNavigateWorkspaceFile && parsed.line === undefined;
+			if (mayReplace && refuseReplacingFile()) return;
 
 			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
 			const fallbackMachine =
@@ -428,6 +462,8 @@ export function EditorFileViewer({
 								kind: "file" as const,
 							};
 
+					if (rootRef.current !== root) return;
+
 					if (resolved.kind === "directory") {
 						side?.open(
 							FilesPane,
@@ -451,6 +487,9 @@ export function EditorFileViewer({
 						return;
 					}
 
+					// Edits or a save may have started while resolving the target.
+					if (mayReplace && refuseReplacingFile()) return;
+					if (mayReplace) setError(undefined);
 					side?.open(
 						FilePane,
 						{ machine: resolved.machine, path: resolved.resolvedPath },
@@ -461,7 +500,16 @@ export function EditorFileViewer({
 				}
 			})();
 		},
-		[client, effectiveFilePath, explicitFolder, explicitMachine, loaded?.machine, onNavigateWorkspaceFile, side],
+		[
+			client,
+			effectiveFilePath,
+			explicitFolder,
+			explicitMachine,
+			loaded?.machine,
+			onNavigateWorkspaceFile,
+			refuseReplacingFile,
+			side,
+		],
 	);
 
 	useEffect(() => {
@@ -506,13 +554,13 @@ export function EditorFileViewer({
 	const blockedTarget =
 		loadedTarget !== undefined && loadedTarget !== target && (pending !== null || busy || draft !== loaded?.content);
 	useEffect(() => {
-		if (blockedTarget || svcHold.kind === "loading" || draftProtected.current) return;
+		if (blockedTarget || svcHold.kind === "loading" || draftProtection.current) return;
 		let cancelled = false;
 		onStatus({ kind: "loading" });
 
 		const canLoad = () => {
 			if (cancelled) return false;
-			if (!draftProtected.current) return true;
+			if (!draftProtection.current) return true;
 			onStatus({ kind: "shown" });
 			return false;
 		};
@@ -604,27 +652,20 @@ export function EditorFileViewer({
 
 	const dirty = loaded !== null && draft !== loaded.content;
 	const shown = usePaneShown();
-	const blocked = dirty || busy || pending !== null;
+	const protection = pending ? "property" : busy ? "saving" : dirty ? "dirty" : null;
+	const blocked = protection !== null;
 	usePaneCloseProtection(EditorPane.part, closeKey, blocked);
 	useLayoutEffect(() => {
-		draftProtected.current = blocked;
+		draftProtection.current = protection;
 		onDraftChange?.(blocked);
 		return () => onDraftChange?.(false);
-	}, [blocked, onDraftChange]);
+	}, [blocked, onDraftChange, protection]);
 
 	const refusePending = useCallback(() => {
 		if (!pending) return false;
-		setPropertyBoundary(t("frontmatterFinishFirst"));
-		const form = rootRef.current?.querySelector("[data-editor-frontmatter-pending]");
-		if (!form?.contains(document.activeElement)) {
-			form
-				?.querySelector<HTMLElement>(
-					"input:not([type=hidden]), [data-editor-frontmatter-check], [data-editor-frontmatter-cancel]",
-				)
-				?.focus();
-		}
+		warnPending();
 		return true;
-	}, [pending, t]);
+	}, [pending, warnPending]);
 
 	const cancelProperty = () => {
 		setPending(null);

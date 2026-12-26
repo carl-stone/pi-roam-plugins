@@ -36,11 +36,20 @@ export const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 export const ISO_DATETIME =
 	/^(\d{4})-(\d{2})-(\d{2})([Tt]| +)(\d{2}):(\d{2})(:\d{2}(?:\.\d+)?)?( ?(?:[Zz]|[+-]\d{2}:?\d{2}))?$/;
 
+const YAML_BOOLEAN = /^(?:true|True|TRUE|false|False|FALSE)$/;
+
+export function isYamlBoolean(value: string): boolean {
+	return YAML_BOOLEAN.test(value);
+}
+
 // Include YAML 1.1 and 1.2 implicit types. Unhandled forms can be displayed but cannot
 // be passed to a text control as though the author had written a string.
 export function hasImplicitYamlType(value: string): boolean {
 	return (
-		/^(?:true|false|null|~|y|n|yes|no|on|off|[-+]?\.(?:inf|nan))$/i.test(value) ||
+		isYamlBoolean(value) ||
+		/^(?:null|Null|NULL|~|y|Y|n|N|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|[-+]?\.(?:inf|Inf|INF|nan|NaN|NAN))$/.test(
+			value,
+		) ||
 		DECIMAL.test(value) ||
 		/^[-+]?(?:0[xob][\da-f_]+|[\d_]+(?::\d+)+(?:\.[\d_]*)?|[\d_]*\d[\d_]*[_.][\d_]*(?:[eE][-+]?\d+)?)$/i.test(
 			value,

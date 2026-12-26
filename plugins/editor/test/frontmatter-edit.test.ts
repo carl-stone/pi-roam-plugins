@@ -62,6 +62,46 @@ it("updates the scalar token, keeps its quote style, and distinguishes quoted bo
 	assert.equal(edited(DOC, { type: "set", key: "done", value: "true" }), DOC.replace("done: False", "done: true"));
 });
 
+it("uses exact YAML boolean spellings and keeps mixed-case and quoted strings editable", () => {
+	const tokens = ["true", "True", "TRUE", "false", "False", "FALSE", "tRuE", "FaLsE", '"true"', "'FaLsE'"];
+	const doc = ["---", ...tokens.map((token, index) => `item${index}: ${token}`), "---", ""].join("\n");
+	assert.deepEqual(
+		parseEditableFrontmatter(doc).entries.map(({ kind, valueEditable }) => [kind, valueEditable]),
+		[...tokens.slice(0, 6).map(() => ["checkbox", true]), ...tokens.slice(6).map(() => ["text", true])],
+	);
+	assert.equal(edited(doc, { type: "set", key: "item1", value: "True" }), doc);
+	assert.equal(edited(doc, { type: "set", key: "item7", value: "TrUe" }), doc.replace("item7: FaLsE", "item7: TrUe"));
+	assert.equal(
+		edited(doc, { type: "set", key: "item7", value: "True" }),
+		doc.replace("item7: FaLsE", 'item7: "True"'),
+	);
+	assert.equal(
+		edited(doc, { type: "set", key: "item9", value: "True" }),
+		doc.replace("item9: 'FaLsE'", "item9: 'True'"),
+	);
+	refused(doc, { type: "set", key: "item1", value: "tRuE" }, "invalid-value");
+});
+
+it("treats omitted values as null and leaves quoted empty strings editable", () => {
+	const doc = `---\nmissing:\ncommented:  # no value\nexplicit: null\nshorthand: ~\nempty: ''\nblank: ""\n---\n`;
+	assert.deepEqual(
+		parseEditableFrontmatter(doc).entries.map(({ kind, valueEditable }) => [kind, valueEditable]),
+		[
+			["text", false],
+			["text", false],
+			["text", false],
+			["text", false],
+			["text", true],
+			["text", true],
+		],
+	);
+	for (const key of ["missing", "commented", "explicit", "shorthand"]) {
+		refused(doc, { type: "set", key, value: "Note" }, "invalid-value");
+	}
+	assert.equal(edited(doc, { type: "set", key: "empty", value: "Note" }), doc.replace("empty: ''", "empty: 'Note'"));
+	assert.equal(edited(doc, { type: "set", key: "blank", value: "Note" }), doc.replace('blank: ""', 'blank: "Note"'));
+});
+
 it("quotes strings that would be parsed as YAML syntax or implicit types", () => {
 	const doc = "---\ntitle: old\n---\nBody\n";
 	for (const value of [
