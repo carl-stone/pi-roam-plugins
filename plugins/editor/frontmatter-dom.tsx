@@ -1,4 +1,4 @@
-// Shared Obsidian-style frontmatter renderer (both React `<FrontmatterProperties>` for `rcarmo.editor` View
+// Shared Obsidian-style frontmatter renderer (both React `<FrontmatterProperties>` for read-only Live preview
 // and imperative `buildFrontmatterElement` for `pi.files.markdown`), with property-type icons, bold field names,
 // formatted dates, rounded tag pills, and Elanor horizontal lines (no outer box).
 

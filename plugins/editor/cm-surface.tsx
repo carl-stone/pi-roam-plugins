@@ -5,7 +5,7 @@
 // - Native browser caret in normal mode (`user-select: text` + `caret-color`) and `@replit/codemirror-vim` (`:w` to save).
 
 import { indentWithTab } from "@codemirror/commands";
-import { bracketMatching, indentOnInput, indentUnit } from "@codemirror/language";
+import { bracketMatching, ensureSyntaxTree, indentOnInput, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, type Extension, type Text } from "@codemirror/state";
 import {
@@ -18,9 +18,9 @@ import {
 	keymap,
 	lineNumbers,
 } from "@codemirror/view";
-import { type ShownLines, useCodeColors, useWarmCodeColors } from "@earendil-works/pi-roam/v1/web";
+import { type ShownLines, useCodeColors, useMessages, useWarmCodeColors } from "@earendil-works/pi-roam/v1/web";
 import { CodeMirror, Vim, vim } from "@replit/codemirror-vim";
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CodeMirrorSource } from "../../shared/markdown-source/code-mirror-source.tsx";
 import { markdownSource } from "../../shared/markdown-source/markdown-source.ts";
 import {
@@ -29,8 +29,10 @@ import {
 	type EditorTabSize,
 	isMarkdownLanguage,
 	parseMarkdownFrontmatter,
+	slugifyMarkdownHeading,
 } from "./contract.ts";
-import { createMarkdownLivePreviewExtension } from "./live-preview.ts";
+import { createMarkdownLivePreviewExtension, type LoadImage } from "./live-preview.ts";
+import { messages } from "./messages.ts";
 import { selectedExcerpt } from "./share-context.ts";
 import {
 	askedLineField,
@@ -42,9 +44,12 @@ import {
 	setShikiDecorations,
 	shikiDecorationsField,
 } from "./shiki-decorations.ts";
+import { editableTables } from "./table-editor.ts";
 
 export interface CodeMirrorHandle {
 	openFind(): void;
+	documentText(): string | undefined;
+	jumpToHeading(fragment: string): void;
 	selectedExcerpt(): ReturnType<typeof selectedExcerpt>;
 	replaceDocument(nextText: string): void;
 	focus(): void;
@@ -58,6 +63,7 @@ export interface CodeMirrorSurfaceProps {
 	readonly writable: boolean;
 	readonly vimMode: boolean;
 	readonly livePreview: boolean;
+	readonly loadImage: LoadImage;
 	readonly propertyLines: number;
 	readonly proseFont: EditorProseFont;
 	readonly fontSize: EditorFontSize;
@@ -115,10 +121,12 @@ function languageSyntaxExtension(language: string | undefined): Extension {
 function livePreviewCompartmentExtension(
 	language: string | undefined,
 	livePreview: boolean,
+	loadImage: LoadImage,
+	tables: Extension,
 	proseFont: EditorProseFont,
 ): Extension {
 	if (!isMarkdownLanguage(language) || !livePreview) return [];
-	return createMarkdownLivePreviewExtension(proseFont);
+	return [createMarkdownLivePreviewExtension(proseFont, loadImage), tables];
 }
 
 // Keep the full document, line numbers and undo history in one CodeMirror instance.
@@ -172,6 +180,7 @@ export function CodeMirrorShikiSurface({
 	writable,
 	vimMode,
 	livePreview,
+	loadImage,
 	propertyLines,
 	proseFont,
 	fontSize,
@@ -186,6 +195,8 @@ export function CodeMirrorShikiSurface({
 	className,
 }: CodeMirrorSurfaceProps) {
 	useWarmCodeColors();
+	const { t } = useMessages(messages);
+	const tables = useMemo(() => editableTables(t), [t]);
 
 	const isMarkdown = isMarkdownLanguage(language);
 	const viewRef = useRef<EditorView | null>(null);
@@ -227,12 +238,36 @@ export function CodeMirrorShikiSurface({
 	useImperativeHandle(
 		handleRef,
 		() => ({
+			documentText: () => viewRef.current?.state.doc.toString(),
 			openFind: () => {
 				const v = viewRef.current;
 				if (v) {
 					v.focus();
 					openSearchPanel(v);
 				}
+			},
+			jumpToHeading: (fragment) => {
+				const view = viewRef.current;
+				const slug = slugifyMarkdownHeading(fragment);
+				if (!view || !slug) return;
+				const { state } = view;
+				let target: number | undefined;
+				ensureSyntaxTree(state, state.doc.length, 50)?.iterate({
+					enter(node) {
+						if (target !== undefined) return false;
+						if (
+							/^(ATX|Setext)Heading/.test(node.name) &&
+							slugifyMarkdownHeading(
+								state.doc
+									.lineAt(node.from)
+									.text.replace(/^#+\s*/, "")
+									.replace(/\s+#+\s*$/, ""),
+							) === slug
+						)
+							target = node.from;
+					},
+				});
+				if (target !== undefined) view.dispatch({ selection: { anchor: target }, scrollIntoView: true });
 			},
 			selectedExcerpt: () => {
 				const state = viewRef.current?.state;
@@ -286,7 +321,7 @@ export function CodeMirrorShikiSurface({
 			c.fontSize.of(fontSizeExtension(fontSize)),
 			c.whitespace.of(whitespaceExtension(showWhitespace, isMarkdownLanguage(language) && livePreview)),
 			c.languageSyntax.of(languageSyntaxExtension(language)),
-			c.livePreview.of(livePreviewCompartmentExtension(language, livePreview, proseFont)),
+			c.livePreview.of(livePreviewCompartmentExtension(language, livePreview, loadImage, tables, proseFont)),
 			c.properties.of(propertyPrefix(propertyLines)),
 			lineNumbers(),
 			highlightActiveLineGutter(),
@@ -385,10 +420,10 @@ export function CodeMirrorShikiSurface({
 	useLayoutEffect(() => {
 		viewRef.current?.dispatch({
 			effects: compartments.current.livePreview.reconfigure(
-				livePreviewCompartmentExtension(language, livePreview, proseFont),
+				livePreviewCompartmentExtension(language, livePreview, loadImage, tables, proseFont),
 			),
 		});
-	}, [language, livePreview, proseFont]);
+	}, [language, livePreview, loadImage, tables, proseFont]);
 
 	useLayoutEffect(() => {
 		const v = viewRef.current;

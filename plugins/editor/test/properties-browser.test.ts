@@ -24,7 +24,7 @@ import { editorPaneRoute } from "../contract.web.ts";
 const path = "/workspace/example.md";
 const machine = ids.thing("editor-fixture", Machine);
 const content =
-	"---\ntitle: 'Design review'\nrating: +4.50\nupdated: 2026-12-26T14:30:45Z\ntags: [editor, draft]\nlink: https://example.com/note\n---\n\n# Design review\n\nCompare **source** and live preview.\n\n- [ ] Review metadata\n";
+	"---\ntitle: 'Design review'\nrating: +4.50\nupdated: 2026-12-26T14:30:45Z\ntags: [editor, draft]\nlink: https://example.com/note\n---\n\n# Design review\n\n| Section | Owner | Status |\n| --- | --- | --- |\n| Properties | Alex | Ready |\n| Tables | Sam | Draft |\n";
 const fixture = `
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
@@ -50,7 +50,7 @@ const nativeInput = '[data-editor-frontmatter-native="number"]';
 const select = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
 
 it(
-	"keeps property controls inside wide and narrow panes and preserves input and focus across live scheme changes",
+	"edits properties and tables in phone and desktop panes and preserves focus across theme changes",
 	{ skip: BROWSER_SKIP, timeout: 80_000 },
 	async (test) => {
 		const dir = await mkdtemp(join(tmpdir(), "editor-properties-browser-"));
@@ -90,6 +90,12 @@ it(
 						await browser.drag(divider, box.x - 180, box.y + box.height / 2);
 					}
 					// A mode change keeps the mounted editor and swaps raw YAML for the property rows.
+					assert.deepEqual(
+						await browser.evaluate(
+							`Array.from(document.querySelectorAll('[data-editor-mode]'),item=>item.dataset.editorMode)`,
+						),
+						["source", "live"],
+					);
 					await browser.click('[data-editor-mode="source"]');
 					const editor = select("[data-editor-cm]");
 					await browser.wait(
@@ -115,6 +121,18 @@ it(
 					const trigger = select(triggerSelector);
 					await browser.wait(`document.activeElement === ${name}`);
 					await browser.call("Input.insertText", { text: "aliases" });
+					assert.equal(
+						await browser.evaluate(`(() => {
+						const field=${name};
+						const row=field.closest('[data-editor-frontmatter-row]');
+						const value=row.querySelector('[data-editor-frontmatter-input="add"]');
+						const existing=document.querySelector('[data-editor-frontmatter-rename="title"]').closest('[data-editor-frontmatter-row]');
+						const box=field.getBoundingClientRect();
+						return box.width>52 && box.right<=value.getBoundingClientRect().left &&
+							row.scrollWidth <= row.clientWidth && getComputedStyle(row).gridTemplateColumns === getComputedStyle(existing).gridTemplateColumns;
+					})()`),
+						true,
+					);
 					await browser.click(triggerSelector);
 					await browser.wait(`${trigger}?.getAttribute('aria-expanded') === 'true'`);
 					await browser.escape();
@@ -124,6 +142,12 @@ it(
 					await browser.wait(`document.activeElement === ${trigger}`);
 					await browser.escape();
 					await browser.wait(`!${name} && document.activeElement === ${select("[data-editor-frontmatter-add]")}`);
+					await browser.click('[data-editor-frontmatter-rename="title"]');
+					const key = select('[data-editor-frontmatter-input="rename"]');
+					await browser.wait(
+						`${key} && document.activeElement === ${key} && !!${key}.closest('[data-editor-frontmatter-key]')`,
+					);
+					await browser.escape();
 					await browser.click('[data-editor-frontmatter-edit="title"]');
 					const input = select(textInput);
 					await browser.wait(`document.activeElement === ${input}`);
@@ -146,7 +170,7 @@ it(
 								return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
 							});
 							const bar = document.querySelector('[data-editor-bar]');
-                            return fits && bar.scrollWidth <= bar.clientWidth && row.scrollWidth <= row.clientWidth &&
+							return fits && bar.scrollWidth <= bar.clientWidth && row.scrollWidth <= row.clientWidth &&
 								document.activeElement === input && input.value === 'Unapplied note' && input.selectionStart === 2 && input.selectionEnd === 5;
 						})()`),
 							true,
@@ -176,6 +200,42 @@ it(
 						`${select("[data-editor-frontmatter-error]")}?.textContent.includes('complete, valid value') && document.activeElement === ${native}`,
 					);
 					await browser.escape();
+					const shadow = `${editor}.shadowRoot`;
+					const ownerCell = `${shadow}.querySelector('[data-table-editor] input[data-row="1"][data-col="1"]')`;
+					await browser.wait(`!!${ownerCell}`);
+					await browser.evaluate(`${ownerCell}.closest('td').click()`);
+					await browser.wait(`${shadow}.activeElement===${ownerCell}`);
+					await browser.call("Input.insertText", { text: "Jess|Lee" });
+					await browser.wait(`${ownerCell}.value === 'Jess|Lee' && ${shadow}.activeElement===${ownerCell}`);
+					await browser.colorScheme("light");
+					await browser.wait(
+						`matchMedia('(prefers-color-scheme: light)').matches && ${shadow}.activeElement===${ownerCell}`,
+					);
+					await browser.call("Input.dispatchKeyEvent", {
+						type: "keyDown",
+						key: "Tab",
+						code: "Tab",
+						windowsVirtualKeyCode: 9,
+					});
+					await browser.call("Input.dispatchKeyEvent", {
+						type: "keyUp",
+						key: "Tab",
+						code: "Tab",
+						windowsVirtualKeyCode: 9,
+					});
+					await browser.wait(
+						`${shadow}.activeElement?.dataset.col==='2' && ${shadow}.activeElement?.dataset.row==='1'`,
+					);
+					assert.equal(
+						await browser.evaluate(
+							`(()=>{const table=${shadow}.querySelector('[data-table-editor]');return table.scrollWidth<=table.clientWidth+1;})()`,
+						),
+						true,
+					);
+					await browser.click('[data-editor-mode="source"]');
+					await browser.wait(
+						`!${shadow}.querySelector('[data-table-editor]') && ${shadow}.querySelector('.cm-content').textContent.includes('Jess\\\\|Lee')`,
+					);
 				}
 				assert.deepEqual(browser.errors, []);
 			} finally {

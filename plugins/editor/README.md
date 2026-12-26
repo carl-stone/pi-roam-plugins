@@ -25,23 +25,32 @@ A save never creates a replacement for a file that was removed. Editor saves to 
 
 ## Edit and preview Markdown
 
-Choose a mode at the top of the pane. All three use the same local draft.
+Use the switch at the top of the pane. Both modes edit the same draft and share undo history.
 
-- **Source** shows the complete file with syntax highlighting, including YAML or TOML frontmatter. Opening a file at a specific line starts here.
-- **Live preview** shows properties above the editable body. The current line shows Markdown syntax. Other lines show formatting, task checkboxes, callouts and foldable headings. Ticking a task changes the draft.
-- **Reading** renders the draft with links and images. To start here, choose **Show as → Rich Markdown** in **Files**.
+- **Source** shows line numbers, Markdown punctuation and the full YAML or TOML header. Opening a file at a specific line starts here.
+- **Live preview** formats the text around the cursor. Edit properties above the body, fold headings and tick tasks in place. Move the cursor to a line to see its Markdown syntax.
 
-In **Reading**, follow `./SPEC.md` to open another file, `../src/app.ts#L42` to jump to a line or `#heading` to move within the file. `Mod+Click` opens a separate tab without moving focus. Folder links open **Files**. Relative images resolve from the document’s folder, up to 16 MiB per image. An image title becomes its caption unless the image is a link.
+Follow `./SPEC.md` to open another file, `../src/app.ts#L42` to jump to a line or `#heading` to move within the file. `Mod+Click` opens a separate tab without moving focus. Folder links open **Files**. Relative images resolve from the document’s folder, up to 16 MiB per image.
 
-## Edit Markdown properties
+## Edit properties in Live preview
 
-In **Live preview** or **Reading**, select a property’s type icon to edit its value. Dates and times open a native date or time field. Select a property name to rename it. For lists, use **+** to add items or the cross on a specific item to remove it. Select **Add property** to create a field and choose its type. This adds a YAML block if the file has none.
+Click a name to rename it. Click a value, type icon or tag to edit it in place. Dates and times use the browser’s picker. `Mod+Click` opens a property link instead of editing it.
 
-[![Live preview with a date and time field open for the updated property above the Markdown body.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)
+Select **+** beside **Properties** to insert a row. Type a name, press `Tab` or `Enter`, then type the value. The icon on the left selects the field type. For lists, **+** beside the items appends another item.
 
-**Apply** updates the draft. **Cancel** or `Escape` discards the pending edit. Finish the edit before switching modes, editing the body, reverting or saving. **Save** writes both properties and body to disk with the usual conflict checks.
+[![Live preview with a new property in the name and value columns above a Markdown table.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-properties.png)
 
-Use **Clear value**, then **Apply**, to empty a number or date. Editing a timestamp preserves its original precision and offset. For nested maps, multiline values, anchors, duplicate keys, TOML or a change of YAML type, use **Source**.
+Press `Enter` or select the tick to apply the change to your draft. `Escape` or the cross cancels it. Clear a name or value and press `Enter` to remove the property. Clearing a list item removes just that item unless it was the last one. **Save** writes the draft to disk.
+
+Use **Source** for nested maps, multiline values, anchors, duplicate keys, TOML or a change of YAML type. Editing a timestamp preserves its original precision and offset.
+
+## Edit a Markdown table
+
+In **Live preview**, click a cell to edit it. Use `Tab` or `Enter` to move forward and `Shift+Tab` to move back. Moving forward from the last cell adds a row. Press `Escape` to return to the document.
+
+Select a cell and use the controls above the table to insert or delete a row or column, or change the column alignment. Right-click a cell to focus those controls. Changes update the draft in standard Markdown table syntax. Pasted lines become one line and literal pipes are escaped. Use **Source** to edit the pipes and delimiter row directly.
+
+The table editor adapts [PiClaw’s Markdown table editor](https://github.com/rcarmo/piclaw/blob/95f16013cdc39c86ba20a7af0ed96a3c189eaa7c/runtime/extensions/viewers/editor/markdown/table-editor.ts). Tables inside lists or quotes and tables over 4,096 cells stay in source form.
 
 ## Send a file reference or excerpt
 
@@ -51,7 +60,7 @@ In the session’s **Editor** pane, choose **Send to Agent** to preview a file r
 
 For Markdown, **Wrap**, **Vim** and **Find** sit beside the cursor position at the bottom of the pane. **Wrap** and **Vim** change your personal preferences. Soft wrapping is on by default. It fits long lines to the pane without inserting line breaks. Vim keybindings are off by default.
 
-In **Your preferences → Editor**, turn off **Open Markdown in Live preview** to start in **Source**. You can also show whitespace markers or set the tab width to 2, 4 or 8 spaces (default 2). Choose a font size from 12 to 16 pixels or 18 pixels. All three modes default to 14 pixels (`0.875rem`). For rendered prose, choose **Sans-serif** (Niphra Sans, the default) or **Serif**.
+In **Your preferences → Editor**, turn off **Open Markdown in Live preview** to start in **Source**. You can also show whitespace markers or set the tab width to 2, 4 or 8 spaces (default 2). Choose a font size from 12 to 16 pixels or 18 pixels. Both modes default to 14 pixels (`0.875rem`). For rendered prose, choose **Sans-serif** (Niphra Sans, the default) or **Serif**.
 
 ## Open a file at a line in Code Mode
 
@@ -77,7 +86,7 @@ Check access and revision`"]
   Server <--> Disk["File on disk"]
 ```
 
-The plugin registers **Edit** (`rcarmo.editor.edit`) and **Rich Markdown** (`rcarmo.editor.markdown`) with `pi.files` through `FileViewers`. The **Editor** pane (`~side/rcarmo.editor.pane`) shares Viewer’s file finder. It waits 140 ms after typing, caches recent searches and uses `openFileSearch` when available.
+The plugin registers **Edit** (`rcarmo.editor.edit`) with `pi.files` through `FileViewers`. The **Editor** pane (`~side/rcarmo.editor.pane`) shares Viewer’s file finder. It waits 140 ms after typing, caches recent searches and uses `openFileSearch` when available.
 
 CodeMirror 6 runs in a `ShadowRoot` with `adoptedStyleSheets`. `@replit/codemirror-vim` provides Vim mode. The browser displays local images through temporary `Blob` URLs.
 

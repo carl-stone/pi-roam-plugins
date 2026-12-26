@@ -125,32 +125,6 @@
 	min-inline-size: 0;
 }
 
-.previewScroller {
-	flex: 1 1 0;
-	min-block-size: 0;
-	overflow: auto;
-	padding-block: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-xx-large);
-	padding-inline: var(--semantic-dimension-space-padding-large);
-}
-
-.previewContent {
-	-webkit-user-select: text;
-	user-select: text;
-}
-
-.captionedImageWrap {
-	display: inline-flex;
-	flex-direction: column;
-	max-inline-size: 100%;
-}
-
-.localMarkdownLink {
-	color: var(--semantic-color-text-link);
-	text-decoration: underline;
-	text-underline-offset: 2px;
-	cursor: pointer;
-}
-
 /* Frontmatter property editing: Elanor Input fills the value cell; date/datetime/number
  * use the native picker below (Elanor has no date picker and Input is text-only), styled
  * with the same semantic tokens as telemetry's Field.Control number pattern. */
@@ -160,7 +134,7 @@
 }
 
 .frontmatterInput {
-	flex: 1 1 8rem;
+	flex: 1 1 0;
 	min-inline-size: 0;
 }
 
@@ -223,6 +197,7 @@
 
 .propertyHeader {
 	display: flex;
+	justify-content: space-between;
 	align-items: center;
 }
 .propertyValue {
@@ -234,7 +209,7 @@
 	overflow-wrap: anywhere;
 }
 
-.buffer:not([hidden]) {
+.buffer {
 	display: flex;
 	flex: 1 1 0;
 	min-block-size: 0;
@@ -255,9 +230,16 @@
 	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
 	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 }
-.footer:has(.stateText:empty):not(:has(button, [data-editor-cursor])) {
-	display: none;
+.bar [data-editor-mode] {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
 }
+.bar [data-editor-mode][aria-pressed="true"] {
+	font-weight: 600;
+	color: var(--semantic-color-text-link);
+}
+
 .preference[aria-pressed="false"],
 .propertyHeader button {
 	color: var(--semantic-color-text-secondary);

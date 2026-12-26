@@ -1,9 +1,9 @@
-// Live preview and Reading property controls. EditorFileViewer owns the pending transaction and document.
+// Live preview property controls. EditorFileViewer owns the pending transaction and document.
 import { Button, Checkbox, Dropdown, Field, IconButton, Input } from "@earendil-works/elanor-react";
 import {
 	AddIcon,
+	CheckIcon,
 	CloseSmallIcon,
-	DeleteIcon,
 	ExpandLessIcon,
 	ExpandMoreIcon,
 	useMessages,
@@ -35,15 +35,14 @@ const LABELS = {
 } as const;
 
 export type PropertyInput =
-	| { readonly mode: "scalar"; readonly key: string; readonly value: string; readonly clear?: boolean }
-	| { readonly mode: "rename" | "append"; readonly key: string; readonly value: string }
+	| { readonly mode: "item"; readonly key: string; readonly index: number; readonly value: string }
+	| { readonly mode: "scalar" | "rename" | "append"; readonly key: string; readonly value: string }
 	| {
 			readonly mode: "add";
 			readonly name: string;
 			readonly kind: AddableKind;
 			readonly values: Partial<Record<AddableKind, string>>;
-	  }
-	| { readonly mode: "remove"; readonly key: string; readonly index?: number };
+	  };
 
 function nativeType(kind: FrontmatterFieldKind) {
 	return kind === "datetime" ? "datetime-local" : kind === "date" || kind === "number" ? kind : null;
@@ -94,6 +93,7 @@ function PendingForm({
 	const { t } = useMessages(messages);
 	const formRef = useRef<HTMLFormElement>(null);
 	const controlRef = useRef<HTMLInputElement>(null);
+	const [invalidNative, setInvalidNative] = useState(false);
 	const typeOpen = useRef(false);
 	const typeEscape = useRef<Event | null>(null);
 	useLayoutEffect(() => {
@@ -103,84 +103,112 @@ function PendingForm({
 	const isAdd = input.mode === "add";
 	const kind = input.mode === "scalar" ? entry!.kind : isAdd ? input.kind : "text";
 	const type = nativeType(kind);
-	const value = isAdd
-		? (input.values[input.kind] ?? (kind === "checkbox" ? "false" : ""))
-		: input.mode === "remove"
-			? ""
-			: input.value;
-	const stagedClear = input.mode === "scalar" && input.clear;
+	const value = isAdd ? (input.values[input.kind] ?? (kind === "checkbox" ? "false" : "")) : input.value;
+	// Never infer removal from an unchanged empty string or a partially typed native control.
+	const removing =
+		!isAdd &&
+		!invalidNative &&
+		input.mode !== "append" &&
+		value === "" &&
+		(input.mode === "item"
+			? entry!.value[input.index] !== ""
+			: input.mode === "rename" || scalarInput(entry!) !== "");
 	const label = isAdd
 		? t("frontmatterPropertyValue")
 		: input.mode === "rename"
 			? t("frontmatterRenameProperty", input.key)
 			: input.mode === "append"
 				? t("frontmatterAddItem", input.key)
-				: t("frontmatterEditValue", entry!.key);
+				: input.mode === "item"
+					? t("frontmatterEditItem", input.index + 1, input.key)
+					: t("frontmatterEditValue", entry!.key);
 
 	const setValue = (next: string) => {
 		if (input.mode === "add") onInput({ ...input, values: { ...input.values, [input.kind]: next } });
-		else if (input.mode === "scalar") onInput({ ...input, value: next, clear: false });
-		else if (input.mode !== "remove") onInput({ ...input, value: next });
+		else onInput({ ...input, value: next });
 	};
 
 	function apply() {
 		const native = type ? controlRef.current : null;
 		const current = native?.value ?? value;
-		const clear = stagedClear && current === "";
-		// A native input can report an empty value while its segmented editor still contains
-		// an invalid or partial value. Only the explicit Clear action is allowed to write empty.
-		if (native && (!native.validity.valid || (!current && !clear))) {
+		// A partially filled native control can report an empty string but is not a deletion.
+		if (native && (!native.validity.valid || (!current && !removing))) {
 			onInvalid();
 			native.focus();
 			return;
 		}
 		let edit: FrontmatterEdit | null;
-		switch (input.mode) {
-			case "add":
-				edit = {
-					type: "add",
-					key: input.name.trim(),
-					kind: input.kind,
-					value:
-						input.kind === "tags" || input.kind === "list"
-							? itemsFromInput(current, input.kind === "tags")
-							: current,
-				};
-				break;
-			case "remove":
-				edit =
-					input.index === undefined
-						? { type: "remove", key: input.key }
-						: { type: "remove-item", key: input.key, index: input.index };
-				break;
-			case "rename":
-				edit = { type: "rename", key: input.key, newKey: current.trim() };
-				break;
-			case "append":
-				edit = { type: "append-items", key: input.key, items: itemsFromInput(current, entry!.kind === "tags") };
-				break;
-			case "scalar":
-				edit = clear
-					? { type: "clear", key: input.key }
-					: current === scalarInput(entry!)
-						? null
-						: {
-								type: "set",
-								key: input.key,
-								value:
-									kind === "datetime" ? mergeFrontmatterDatetimeInput(String(entry!.value), current) : current,
-							};
-				break;
+		if (removing && current === "") {
+			edit =
+				input.mode === "item" && entry!.value.length > 1
+					? { type: "remove-item", key: input.key, index: input.index }
+					: { type: "remove", key: input.key };
+		} else {
+			switch (input.mode) {
+				case "add":
+					edit = {
+						type: "add",
+						key: input.name.trim(),
+						kind: input.kind,
+						value:
+							input.kind === "tags" || input.kind === "list"
+								? itemsFromInput(current, input.kind === "tags")
+								: current,
+					};
+					break;
+				case "item":
+					edit = { type: "set-item", key: input.key, index: input.index, value: current };
+					break;
+				case "rename":
+					edit = { type: "rename", key: input.key, newKey: current.trim() };
+					break;
+				case "append":
+					edit = { type: "append-items", key: input.key, items: itemsFromInput(current, entry!.kind === "tags") };
+					break;
+				case "scalar":
+					edit =
+						current === scalarInput(entry!)
+							? null
+							: {
+									type: "set",
+									key: input.key,
+									value:
+										kind === "datetime"
+											? mergeFrontmatterDatetimeInput(String(entry!.value), current)
+											: current,
+								};
+					break;
+			}
 		}
 		if (!onApply(edit)) (native ?? formRef.current?.querySelector<HTMLElement>(FORM_FOCUS))?.focus();
 	}
 
+	const submitLabel = isAdd
+		? t("frontmatterConfirmAdd")
+		: removing
+			? t("frontmatterConfirmRemoveButton")
+			: t("frontmatterApply");
 	return (
 		<form
 			data-editor-frontmatter-pending=""
 			data-editor-frontmatter-add-form={isAdd ? "" : undefined}
+			data-editor-frontmatter-row={isAdd ? "" : undefined}
 			noValidate
 			onKeyDown={(event) => {
+				if (
+					isAdd &&
+					event.key === "Enter" &&
+					!event.nativeEvent.isComposing &&
+					(event.target as HTMLElement).hasAttribute("data-editor-frontmatter-add-name")
+				) {
+					event.preventDefault();
+					formRef.current
+						?.querySelector<HTMLElement>(
+							"[data-editor-frontmatter-controls] :is([data-editor-frontmatter-input], [data-editor-frontmatter-native], [data-editor-frontmatter-check])",
+						)
+						?.focus();
+					return;
+				}
 				if (event.key !== "Escape" || event.defaultPrevented || event.isPropagationStopped()) return;
 				// The dropdown owns Escape while open. Its close callback may
 				// already have run for this event before it reaches the form.
@@ -200,17 +228,7 @@ function PendingForm({
 			ref={formRef}
 		>
 			{isAdd ? (
-				<>
-					<Input
-						aria-label={t("frontmatterPropertyName")}
-						autoComplete="off"
-						className={styles.frontmatterInput}
-						data-editor-frontmatter-add-name=""
-						data-editor-frontmatter-input=""
-						onValueChange={(name) => onInput({ ...input, name })}
-						placeholder={t("frontmatterPropertyName")}
-						value={input.name}
-					/>
+				<div data-editor-frontmatter-key="">
 					<Dropdown.Root<AddableKind>
 						items={KINDS.map((value) => ({ value, label: t(LABELS[value]) }))}
 						onOpenChange={(open, details) => {
@@ -222,8 +240,6 @@ function PendingForm({
 					>
 						<Dropdown.Trigger aria-label={t("frontmatterPropertyType")} density="compact">
 							<FrontmatterFieldIcon kind={input.kind} />
-							<Dropdown.Value />
-							<Dropdown.Icon />
 						</Dropdown.Trigger>
 						<Dropdown.Portal>
 							<Dropdown.Positioner>
@@ -241,78 +257,84 @@ function PendingForm({
 							</Dropdown.Positioner>
 						</Dropdown.Portal>
 					</Dropdown.Root>
-				</>
-			) : null}
-			{input.mode === "remove" ? (
-				<p data-editor-frontmatter-confirm="">
-					{input.index === undefined
-						? t("frontmatterConfirmRemove", input.key)
-						: t("frontmatterConfirmRemoveItem", input.index + 1, input.key)}
-				</p>
-			) : kind === "checkbox" ? (
-				<Checkbox.Root
-					aria-label={label}
-					checked={value === "true"}
-					data-editor-frontmatter-check=""
-					onCheckedChange={(checked) => setValue(String(checked))}
-				>
-					<Checkbox.Indicator />
-				</Checkbox.Root>
-			) : type ? (
-				<Field.Root className={styles.frontmatterField}>
-					<Field.Control
-						aria-label={label}
-						className={styles.frontmatterNative}
-						data-editor-frontmatter-native={type}
-						defaultValue={value}
-						key={type}
-						onInput={(event) => setValue(event.currentTarget.value)}
-						ref={controlRef}
-						step={type === "number" ? "any" : undefined}
-						type={type}
+					<Input
+						aria-label={t("frontmatterPropertyName")}
+						autoComplete="off"
+						className={styles.frontmatterInput}
+						data-editor-frontmatter-add-name=""
+						data-editor-frontmatter-input=""
+						onValueChange={(name) => onInput({ ...input, name })}
+						placeholder={t("frontmatterPropertyName")}
+						value={input.name}
 					/>
-				</Field.Root>
-			) : (
-				<Input
-					aria-label={label}
-					autoComplete="off"
-					className={styles.frontmatterInput}
-					data-editor-frontmatter-input={input.mode}
-					onValueChange={setValue}
-					placeholder={input.mode === "append" ? t("frontmatterAddItemPlaceholder") : undefined}
-					type="text"
-					value={value}
-				/>
-			)}
-			{input.mode === "scalar" && type ? (
-				<Button
+				</div>
+			) : null}
+			<div data-editor-frontmatter-controls="">
+				{kind === "checkbox" ? (
+					<Checkbox.Root
+						aria-label={label}
+						checked={value === "true"}
+						data-editor-frontmatter-check=""
+						onCheckedChange={(checked) => setValue(String(checked))}
+					>
+						<Checkbox.Indicator />
+					</Checkbox.Root>
+				) : type ? (
+					<Field.Root className={styles.frontmatterField}>
+						<Field.Control
+							aria-label={label}
+							className={styles.frontmatterNative}
+							data-editor-frontmatter-native={type}
+							defaultValue={value}
+							key={type}
+							onInput={(event) => {
+								setInvalidNative(!event.currentTarget.validity.valid);
+								setValue(event.currentTarget.value);
+							}}
+							ref={controlRef}
+							step={type === "number" ? "any" : undefined}
+							type={type}
+						/>
+					</Field.Root>
+				) : (
+					<Input
+						aria-label={label}
+						autoComplete="off"
+						className={styles.frontmatterInput}
+						data-editor-frontmatter-input={input.mode}
+						onValueChange={setValue}
+						placeholder={
+							isAdd
+								? t("frontmatterPropertyValue")
+								: input.mode === "append"
+									? t("frontmatterAddItemPlaceholder")
+									: undefined
+						}
+						type="text"
+						value={value}
+					/>
+				)}
+				<IconButton
+					aria-label={submitLabel}
+					title={submitLabel}
 					density="compact"
 					hierarchy="tertiary"
-					onClick={() => {
-						if (controlRef.current) controlRef.current.value = "";
-						onInput({ ...input, value: "", clear: true });
-					}}
+					type="submit"
+				>
+					<CheckIcon />
+				</IconButton>
+				<IconButton
+					data-editor-frontmatter-cancel=""
+					aria-label={t("frontmatterCancel")}
+					title={t("frontmatterCancel")}
+					density="compact"
+					hierarchy="tertiary"
+					onClick={onCancel}
 					type="button"
 				>
-					{t("frontmatterClearValue")}
-				</Button>
-			) : null}
-			<Button density="compact" hierarchy="secondary" type="submit">
-				{isAdd
-					? t("frontmatterConfirmAdd")
-					: input.mode === "remove"
-						? t("frontmatterConfirmRemoveButton")
-						: t("frontmatterApply")}
-			</Button>
-			<Button
-				data-editor-frontmatter-cancel=""
-				density="compact"
-				hierarchy="tertiary"
-				onClick={onCancel}
-				type="button"
-			>
-				{t("frontmatterCancel")}
-			</Button>
+					<CloseSmallIcon />
+				</IconButton>
+			</div>
 			{errors.map((error) => (
 				<p data-editor-frontmatter-error="" key={error} role="alert">
 					{error}
@@ -371,8 +393,8 @@ export function EditableFrontmatterProperties({
 			data-editor-frontmatter-structured=""
 			ref={rootRef}
 		>
-			{model.entries.length > 0 && (
-				<div className={styles.propertyHeader}>
+			<div className={styles.propertyHeader}>
+				{model.entries.length > 0 && (
 					<Button
 						aria-expanded={!collapsed}
 						data-editor-property-toggle=""
@@ -384,8 +406,23 @@ export function EditableFrontmatterProperties({
 						{collapsed ? <ExpandMoreIcon /> : <ExpandLessIcon />}
 						{t("frontmatterLabel")}
 					</Button>
-				</div>
-			)}
+				)}
+				<IconButton
+					data-editor-frontmatter-add=""
+					aria-label={t("frontmatterAddProperty")}
+					title={t("frontmatterAddProperty")}
+					density="compact"
+					disabled={blocked}
+					hierarchy="tertiary"
+					onClick={(event) => {
+						setCollapsed(false);
+						begin(event.currentTarget, { mode: "add", name: "", kind: "text", values: {} });
+					}}
+					type="button"
+				>
+					<AddIcon />
+				</IconButton>
+			</div>
 			{(!collapsed || model.entries.length === 0) && (
 				<>
 					{model.entries.length ? (
@@ -405,7 +442,10 @@ export function EditableFrontmatterProperties({
 									pending && pending.mode !== "add" && pending.key === entry.key ? pending : null;
 								return (
 									<div data-editor-frontmatter-row="" key={entry.key}>
-										<dt data-editor-frontmatter-key="">
+										<dt
+											data-editor-frontmatter-key=""
+											data-editing-key={rowPending?.mode === "rename" ? "" : undefined}
+										>
 											{entry.valueEditable ? (
 												<IconButton
 													title={editLabel}
@@ -415,7 +455,6 @@ export function EditableFrontmatterProperties({
 														entry.kind === "link" ? t("frontmatterTypeLink") : t(LABELS[entry.kind]),
 													)}
 													data-editor-frontmatter-icon={entry.key}
-													data-editor-frontmatter-edit={entry.kind === "link" ? entry.key : undefined}
 													density="compact"
 													hierarchy="tertiary"
 													disabled={blocked}
@@ -444,34 +483,53 @@ export function EditableFrontmatterProperties({
 											>
 												{entry.key}
 											</Button>
+											{rowPending?.mode === "rename" && (
+												<PendingForm {...actions} entry={entry} input={rowPending} />
+											)}
 										</dt>
 										<dd
 											data-editor-frontmatter-value=""
 											data-editing-value={rowPending?.mode === "scalar" ? "" : undefined}
 										>
 											{Array.isArray(entry.value) && entry.valueEditable && entry.value.length ? (
-												<span data-editor-frontmatter-pills="">
-													{entry.value.map((item, index) => (
-														<span data-editor-frontmatter-pill="" key={`${index}-${item}`}>
-															<span data-editor-frontmatter-item-text="">
-																{item || t("frontmatterEmptyItem")}
-															</span>
-															<IconButton
-																aria-label={t("frontmatterRemoveItem", index + 1, entry.key, item)}
-																data-editor-frontmatter-remove-item={index}
-																density="compact"
-																disabled={blocked}
-																hierarchy="tertiary"
-																onClick={(event) =>
-																	begin(event.currentTarget, { mode: "remove", key: entry.key, index })
-																}
-																type="button"
+												<div data-editor-frontmatter-pills="">
+													{entry.value.map((item, index) => {
+														const editing = rowPending?.mode === "item" && rowPending.index === index;
+														return (
+															<div
+																key={`${index}-${item}`}
+																data-editor-frontmatter-item=""
+																data-editing-item={editing ? "" : undefined}
 															>
-																<CloseSmallIcon />
-															</IconButton>
-														</span>
-													))}
-												</span>
+																<Button
+																	aria-label={t("frontmatterEditItem", index + 1, entry.key)}
+																	data-editor-frontmatter-item-text=""
+																	data-editor-frontmatter-item-index={index}
+																	className={styles.propertyValue}
+																	density="compact"
+																	disabled={blocked || /[\r\n]/.test(item)}
+																	hierarchy="tertiary"
+																	onClick={(event) =>
+																		begin(event.currentTarget, {
+																			mode: "item",
+																			key: entry.key,
+																			index,
+																			value: item,
+																		})
+																	}
+																	type="button"
+																>
+																	<span data-editor-frontmatter-pill="">
+																		{item || t("frontmatterEmptyItem")}
+																	</span>
+																</Button>
+																{editing && (
+																	<PendingForm {...actions} entry={entry} input={rowPending} />
+																)}
+															</div>
+														);
+													})}
+												</div>
 											) : null}
 											{Array.isArray(entry.value) && entry.valueEditable ? (
 												<IconButton
@@ -485,13 +543,32 @@ export function EditableFrontmatterProperties({
 												>
 													<AddIcon />
 												</IconButton>
-											) : entry.kind === "link" || !entry.valueEditable ? (
+											) : !entry.valueEditable ? (
 												<>
 													{renderFrontmatterEntryValue(entry)}
-													{!entry.valueEditable && (
-														<span data-editor-frontmatter-notice="">{t("frontmatterRawValue")}</span>
-													)}
+													<span data-editor-frontmatter-notice="">{t("frontmatterRawValue")}</span>
 												</>
+											) : entry.kind === "link" ? (
+												<a
+													data-editor-frontmatter-edit={entry.key}
+													data-editor-frontmatter-link=""
+													href={String(entry.value)}
+													rel="noopener noreferrer"
+													target="_blank"
+													title={t("frontmatterLinkHint")}
+													aria-disabled={blocked}
+													onClick={(event) => {
+														if (
+															!blocked &&
+															(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+														)
+															return;
+														event.preventDefault();
+														if (!blocked) editValue(event.currentTarget);
+													}}
+												>
+													{entry.value}
+												</a>
 											) : (
 												<Button
 													aria-label={editLabel}
@@ -510,44 +587,16 @@ export function EditableFrontmatterProperties({
 														: renderFrontmatterEntryValue(entry)}
 												</Button>
 											)}
-											<IconButton
-												aria-label={t("frontmatterRemoveProperty", entry.key)}
-												title={t("frontmatterRemoveProperty", entry.key)}
-												data-editor-frontmatter-remove={entry.key}
-												density="compact"
-												disabled={blocked}
-												hierarchy="tertiary"
-												onClick={(event) => begin(event.currentTarget, { mode: "remove", key: entry.key })}
-												type="button"
-											>
-												<DeleteIcon />
-											</IconButton>
-											{rowPending ? <PendingForm {...actions} entry={entry} input={rowPending} /> : null}
+											{rowPending && (rowPending.mode === "append" || rowPending.mode === "scalar") ? (
+												<PendingForm {...actions} entry={entry} input={rowPending} />
+											) : null}
 										</dd>
 									</div>
 								);
 							})}
 						</dl>
 					) : null}
-					{pending?.mode === "add" ? (
-						<PendingForm {...actions} input={pending} />
-					) : (
-						<div data-editor-frontmatter-add-row="">
-							<Button
-								data-editor-frontmatter-add=""
-								density="compact"
-								disabled={blocked}
-								hierarchy="tertiary"
-								onClick={(event) =>
-									begin(event.currentTarget, { mode: "add", name: "", kind: "text", values: {} })
-								}
-								type="button"
-							>
-								<AddIcon />
-								{t("frontmatterAddProperty")}
-							</Button>
-						</div>
-					)}
+					{pending?.mode === "add" && <PendingForm {...actions} input={pending} />}
 				</>
 			)}
 		</section>
