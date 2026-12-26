@@ -83,7 +83,9 @@ export async function stageTestPreferences(root: string, slug: string): Promise<
 
 	// Refuse any existing path, in particular the checkout or a staged production catalogue.
 	await mkdir(root);
-	const folder = await stagePlugin(root, slug);
+	// Plan exports its preferences from a contract that also imports its Markdown parser.
+	const dependencies = slug === "plan" ? ["@lezer/markdown", "@lezer/common", "@lezer/highlight"] : [];
+	const folder = await stagePlugin(root, slug, dependencies);
 	for (const dir of [folder, join(folder, "src")]) {
 		for (const facet of ["server", "web", "worker", "tui"]) {
 			for (const ext of ["ts", "tsx", "js", "mjs"]) await rm(join(dir, `${facet}.${ext}`), { force: true });
