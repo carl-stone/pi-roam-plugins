@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.9] - 2026-12-26
+
+- Owner-only configure/rebuild/consolidate; workers record only their own session signals with server timestamps, and the notes directory is confined inside the plugin data folder. Concurrent consolidations coalesce, manual runs are capped per day, index rebuilds skip oversized/unreadable files, stale search hits are filtered, and the dead schedule-cron setting is removed (nightly 03:00 is fixed).
+
 ## [0.2.8] - 2026-12-26
 
 - Show progress while loading the pane, settings or consolidation history.

@@ -428,7 +428,6 @@ export function DreamConnectedSettings({
 	const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
 	const [notesDir, setNotesDir] = useState("");
-	const [autoCron, setAutoCron] = useState("0 3 * * *");
 	const [storageEdited, setStorageEdited] = useState(false);
 
 	const [dreamPrompt, setDreamPrompt] = useState(DEFAULT_DREAM_PROMPT);
@@ -445,7 +444,6 @@ export function DreamConnectedSettings({
 			setStatus(next);
 			if (!storageEdited) {
 				setNotesDir(next.notesDir);
-				setAutoCron(next.autoDreamCron);
 			}
 			setDreamPrompt((prev) => (promptEdited ? prev : next.synthesizer.prompt));
 		} catch (err) {
@@ -509,7 +507,7 @@ export function DreamConnectedSettings({
 
 	const handleSaveStorage = async (e: FormEvent) => {
 		e.preventDefault();
-		if (!notesDir.trim() || !autoCron.trim()) return;
+		if (!notesDir.trim()) return;
 		setBusy(true);
 		setError(undefined);
 		setActionFeedback(null);
@@ -517,13 +515,11 @@ export function DreamConnectedSettings({
 			const updated = await client.configure(
 				{
 					notesDir: notesDir.trim(),
-					autoDreamCron: autoCron.trim(),
 				},
 				BACKGROUND_CONTEXT,
 			);
 			setStatus(updated);
 			setNotesDir(updated.notesDir);
-			setAutoCron(updated.autoDreamCron);
 			setStorageEdited(false);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -553,8 +549,7 @@ export function DreamConnectedSettings({
 		}
 	};
 
-	const storageDirty =
-		status !== null && (notesDir.trim() !== status.notesDir || autoCron.trim() !== status.autoDreamCron);
+	const storageDirty = status !== null && notesDir.trim() !== status.notesDir;
 	const promptDirty = status !== null && dreamPrompt.trim() !== status.synthesizer.prompt;
 	const promptDiffersFromDefault = dreamPrompt.trim() !== DEFAULT_DREAM_PROMPT;
 
@@ -713,26 +708,13 @@ export function DreamConnectedSettings({
 									value={notesDir}
 								/>
 							</Field.Root>
-							<Field.Root disabled={busy}>
-								<Field.Label>{t("autoCronLabel")}</Field.Label>
-								<Input
-									className={styles.codeInput}
-									data-dream-input="auto-cron"
-									onValueChange={(next) => {
-										setAutoCron(next);
-										setStorageEdited(true);
-									}}
-									placeholder="0 3 * * *"
-									value={autoCron}
-								/>
-							</Field.Root>
 						</div>
 						{storageDirty ? (
 							<div className={styles.rowActions}>
 								<span data-dream-save-config="" style={{ display: "contents" }}>
 									<Button
 										density="compact"
-										disabled={busy || !notesDir.trim() || !autoCron.trim()}
+										disabled={busy || !notesDir.trim()}
 										hierarchy="secondary"
 										type="submit"
 									>

@@ -8,6 +8,7 @@ import {
 	contribute,
 	defineFacet,
 	deny,
+	forbidden,
 	type Host,
 	invalid,
 	type KindName,
@@ -88,6 +89,7 @@ export default defineFacet((host, self) => {
 			store?.close();
 			activeDataDir = dataDir;
 			store = new DreamIndexStore(join(dataDir, "dream", "index.sqlite"), join(dataDir, "dream", "notes"), {
+				notesRoot: join(dataDir, "dream"),
 				synthesize: async (args) => {
 					if (!sharedServerHost || !sharedHoldProvider) {
 						return { synthesizedMarkdown: null, spend: null };
@@ -137,6 +139,12 @@ export default defineFacet((host, self) => {
 			const synthPref = isPerson ? svcSelf.get(MyPreferences, { key: DreamSynthesizerPreference.name }) : undefined;
 
 			const openStore = () => ensureStore(runtime.value.dataDir, runtime.value.host);
+			// Persons reach this service only via admitOwner; workers/servers get read + own-signal access.
+			const requireOwner = (ctx: { principal?: PiRoamPrincipal }) => {
+				if (ctx.principal?.kind !== "person") {
+					throw forbidden("rcarmo.dream: only the machine owner can configure, rebuild, or run Dream");
+				}
+			};
 
 			if (autoPref) {
 				let seenAuto = false;
@@ -199,6 +207,7 @@ export default defineFacet((host, self) => {
 				revision: svcSelf.derive([revCell], ([r]) => r),
 				status: async (_args, ctx) => readServiceStatus(ctx),
 				configure: async (opts, ctx) => {
+					requireOwner(ctx);
 					const s = openStore();
 					try {
 						s.configure(opts);
@@ -219,6 +228,7 @@ export default defineFacet((host, self) => {
 					}
 				},
 				rebuildIndex: async (_args, ctx) => {
+					requireOwner(ctx);
 					openStore().rebuildIndex();
 					bumpRevision();
 					return readServiceStatus(ctx);
@@ -245,11 +255,16 @@ export default defineFacet((host, self) => {
 						throw err;
 					}
 				},
-				recordSignal: async ({ session, excerpt, timestampMs }) => {
-					openStore().recordSignal(session, excerpt, timestampMs);
+				recordSignal: async ({ session, excerpt }, ctx) => {
+					if (ctx.principal?.kind === "worker" && ctx.principal.session !== session) {
+						throw forbidden("rcarmo.dream: a worker can only record signals for its own session");
+					}
+					// Server timestamp: caller-supplied times are ignored (no future-dated/spoofed signals).
+					openStore().recordSignal(session, excerpt, Date.now());
 					return { recorded: true as const };
 				},
 				runDream: async ({ days, force, trigger }, ctx) => {
+					requireOwner(ctx);
 					const s = openStore();
 					const out = await s.runDream({
 						...(days !== undefined ? { days } : {}),

@@ -100,7 +100,6 @@ export const DreamStatusSchema = obj({
 	piWorkspace: opt(WorkspaceId),
 	notesDir: str(),
 	autoDreamEnabled: bool(),
-	autoDreamCron: str(),
 	synthesizer: DreamSynthesizerConfigSchema,
 	synthesizerUsage: DreamModelUsageSchema,
 	filesIndexed: int({ min: 0 }),
@@ -155,7 +154,6 @@ export const DreamService = dreamPlugin.remote("service", {
 			obj({
 				notesDir: opt(str({ min: 1, max: 512 })),
 				autoDreamEnabled: opt(bool()),
-				autoDreamCron: opt(str({ min: 1, max: 120 })),
 				synthesizer: opt(DreamSynthesizerConfigSchema),
 			}),
 			DreamStatusSchema,
@@ -179,7 +177,7 @@ export const DreamService = dreamPlugin.remote("service", {
 			obj({
 				session: SessionId,
 				excerpt: str({ max: 2000 }),
-				timestampMs: int({ min: 0 }),
+				timestampMs: opt(int({ min: 0 })),
 			}),
 			obj({ recorded: lit(true) }),
 		),

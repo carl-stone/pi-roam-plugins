@@ -182,7 +182,6 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 						{
 							session: ids.session("signal-src"),
 							excerpt: "Implemented quorum lease handoff.",
-							timestampMs: Date.now(),
 						},
 						ctx,
 					);
@@ -191,13 +190,29 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 				}
 			}, context);
 
+			// Consolidation is owner-only: run via the service as the owner, agents only query.
+			await server.host.root(
+				async (ctx) => {
+					const svc = await ctx.get(DreamService, {});
+					try {
+						const ran = await svc.runDream({ days: 1, force: true, trigger: "manual" }, ctx);
+						assert.equal(ran.run.status, "consolidated");
+						assert.equal(ran.run.synthesized, true);
+						assert.equal(ran.status.synthesizerUsage.calls, 1);
+					} finally {
+						svc.release();
+					}
+				},
+				context,
+				{ principal: user },
+			);
+
 			let toolOutput = "";
 			harness.respond([
 				() =>
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {
 							code: `
-								const ran = await tools.rcarmo__dream__run({ days: 1, force: true });
 								const queried = await tools.rcarmo__dream__notes__query({ query: "Synthesized quorum" });
 								const chunk = await tools.rcarmo__dream__notes__get({
 									chunkId: queried.results[0].chunkId,
@@ -206,9 +221,6 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 								await tools.rcarmo__dream__pane__open({});
 								await tools.rcarmo__dream__pane__close({});
 								return {
-									status: ran.run.status,
-									synthesized: ran.run.synthesized ?? false,
-									calls: ran.status.synthesizerUsage.calls,
 									hits: queried.results.length,
 									startLine: chunk.startLine
 								};
@@ -224,9 +236,6 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 
 			const turn = await harness.ask("Run Dream and query notes", context);
 			assert.equal(turn.status, "done");
-			assert.match(toolOutput, /\\"status\\":\\"consolidated\\"/);
-			assert.match(toolOutput, /\\"synthesized\\":true/);
-			assert.match(toolOutput, /\\"calls\\":1/);
 			assert.match(toolOutput, /\\"hits\\":1/);
 
 			// Confirm Dream synthesis token spend was recorded in `rcarmo.usage`!
@@ -251,5 +260,53 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 	} finally {
 		await server.close(context);
 		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("confines notesDir, filters stale query hits, coalesces concurrent runs, and caps rebuild input", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "dream-guard-"));
+	const notesDir = join(dir, "notes");
+	let synthCalls = 0;
+	const store = new DreamIndexStore(join(dir, "index.sqlite"), notesDir, {
+		notesRoot: dir,
+		synthesize: async () => {
+			synthCalls += 1;
+			await new Promise((r) => setTimeout(r, 30));
+			return { synthesizedMarkdown: "- Guarded consolidation.", spend: null };
+		},
+	});
+	try {
+		assert.throws(() => store.configure({ notesDir: "/etc" }), /must stay inside/);
+		assert.throws(() => store.configure({ notesDir: join(dir, "..", "escape") }), /must stay inside/);
+
+		await writeFile(join(notesDir, "a.md"), "# A\nQuorum alpha notes.\n", "utf8");
+		await writeFile(join(notesDir, "b.md"), "# B\nQuorum beta notes.\n", "utf8");
+		await writeFile(join(notesDir, "big.md"), `# Big\n${"x".repeat(3 * 1024 * 1024)}\n`, "utf8");
+		const st = store.rebuildIndex();
+		assert.equal(st.filesIndexed, 2, "oversized file skipped, not fatal");
+
+		// One stale file must not fail the whole query.
+		await writeFile(join(notesDir, "a.md"), "# A\nChanged underneath.\n", "utf8");
+		const hits = store.queryNotes("quorum");
+		assert.deepEqual(
+			hits.map((h) => h.path),
+			["b.md"],
+		);
+
+		store.setSynthesizer({
+			enabled: true,
+			model: { provider: ids.thing("openai") as never, model: "gpt-6.2-sol" as ModelId, thinking: "off" },
+			prompt: "Summarize.",
+		});
+		store.recordSignal("sess-1", "Guarded signal.", Date.now() + 86_400_000);
+		const [r1, r2] = await Promise.all([
+			store.runDream({ days: 1, force: true, trigger: "manual" }),
+			store.runDream({ days: 1, force: true, trigger: "manual" }),
+		]);
+		assert.equal(r1.run.runId, r2.run.runId, "concurrent runs coalesce");
+		assert.equal(synthCalls, 1);
+	} finally {
+		store.close();
+		await rm(dir, { recursive: true, force: true });
 	}
 });
