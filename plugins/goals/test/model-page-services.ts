@@ -6,12 +6,12 @@ import {
 	type ProviderRows,
 	SessionModels,
 } from "@earendil-works/pi-roam/v1/providers";
-import type { StandIn } from "@earendil-works/pi-roam/v1/testing/page";
+import type { StandIn } from "../../../shared/test/component.ts";
 
 // useSessionModels follows the provider list and then each provider's model rows.
-// This descriptor mirrors the SDK's private model-row read for page stand-ins.
+// This descriptor mirrors the SDK's private model-row read for the browser fixture.
 const ModelProviderModels = plugin("pi.providers").remote("model-provider-models", {
-	version: 1,
+	version: 2,
 	params: { provider: ProviderId },
 	hostAddress: () => Server(),
 	admission: obj({}),
