@@ -1,0 +1,208 @@
+use super::*;
+use std::{
+    fs::{DirBuilder, OpenOptions},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+pub(crate) const SLOT: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const TICKET: &[u8; TICKET_LEN] = &[b'a'; TICKET_LEN];
+pub(crate) const NEXT: &[u8; TICKET_LEN] = &[b'b'; TICKET_LEN];
+
+pub(crate) fn mkdir_private(dir: &Path) {
+    DirBuilder::new().mode(0o700).create(dir).unwrap();
+}
+
+pub(crate) struct TestDir(pub PathBuf);
+
+impl TestDir {
+    pub(crate) fn new() -> Self {
+        let dir = env::temp_dir().join(format!("hydra-test-{:032x}", rand::random::<u128>()));
+        mkdir_private(&dir);
+        Self(dir)
+    }
+
+    pub(crate) fn slot(&self, ticket: &[u8]) -> PathBuf {
+        let folder = self.0.join(SLOT);
+        mkdir_private(&folder);
+        fs::write(folder.join("invite"), ticket).unwrap();
+        folder
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn expired_future_and_wrong_claims_do_not_change_state() {
+    let tmp = TestDir::new();
+    let folder = tmp.slot(TICKET);
+    let root = State::open(&tmp.0).unwrap();
+    let txn = root.transaction().unwrap();
+    let invite = OpenOptions::new()
+        .write(true)
+        .open(folder.join("invite"))
+        .unwrap();
+    let peer = SecretKey::generate().public().to_string();
+    assert!(txn.admit(SLOT, &peer, NEXT).is_err());
+    assert!(txn.admit(SLOT, &peer, &state::RESUME).is_err());
+    for modified in [
+        SystemTime::UNIX_EPOCH,
+        SystemTime::now() + Duration::from_secs(60),
+    ] {
+        invite.set_modified(modified).unwrap();
+        assert!(txn.admit(SLOT, &peer, TICKET).is_err());
+    }
+    assert_eq!(fs::read(folder.join("invite")).unwrap(), TICKET);
+    assert!(!folder.join("peer").exists());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn persistent_identity_does_not_replace_invalid_key_and_keeps_a_single_daemon() {
+    let tmp = TestDir::new();
+    let root = State::open(&tmp.0).unwrap();
+    let (key, guard) = root.transaction().unwrap().identity().unwrap();
+    assert!(root.transaction().unwrap().identity().is_err());
+    drop(guard);
+    let (again, guard) = root.transaction().unwrap().identity().unwrap();
+    assert_eq!(key.public(), again.public());
+    assert_eq!(fs::read(tmp.0.join("key")).unwrap(), key.to_bytes());
+    drop(guard);
+    fs::write(tmp.0.join("key"), b"broken").unwrap();
+    assert!(root.transaction().unwrap().identity().is_err());
+    assert_eq!(fs::read(tmp.0.join("key")).unwrap(), b"broken");
+}
+
+#[test]
+fn retry_delay_is_bounded_and_grows_to_cap() {
+    assert_eq!(retry_bounds(0), (500, 1_000));
+    assert_eq!(retry_bounds(1), (1_000, 2_000));
+    assert_eq!(retry_bounds(5), (16_000, 32_000));
+    assert_eq!(retry_bounds(u32::MAX), retry_bounds(5));
+}
+
+async fn login(endpoint: &Endpoint, addr: &EndpointAddr, ticket: &[u8]) -> Result<Connection> {
+    timeout(WAIT, dial(endpoint, addr.clone(), SLOT, ticket)).await?
+}
+
+async fn local(path: &Path, payload: &[u8]) -> UnixStream {
+    let mut socket = UnixStream::connect(path).await.unwrap();
+    socket.write_all(SLOT.as_bytes()).await.unwrap();
+    // QUIC creates the stream remotely only once it carries data.
+    socket.write_all(payload).await.unwrap();
+    socket
+}
+
+async fn closed(socket: &mut UnixStream) {
+    let mut buf = [0; 1];
+    match timeout(Duration::from_secs(3), socket.read(&mut buf))
+        .await
+        .unwrap()
+    {
+        Ok(0) => {}
+        Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("expected a closed channel, got {other:?}"),
+    }
+}
+
+#[test]
+fn acknowledged_offer_does_not_remove_a_newer_offer() -> Result<()> {
+    let tmp = TestDir::new();
+    let state = State::open(&tmp.0)?;
+    fs::write(tmp.0.join("invite"), TICKET)?;
+    let offer = state.offer()?;
+    fs::write(tmp.0.join("next"), NEXT)?;
+    fs::rename(tmp.0.join("next"), tmp.0.join("invite"))?;
+    state.acknowledge(offer)?;
+    assert_eq!(fs::read(tmp.0.join("invite"))?, NEXT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn loopback_reconnect_does_not_replay_and_revoke_closes_active_channels() -> Result<()> {
+    timeout(Duration::from_secs(15), loopback()).await?
+}
+
+async fn loopback() -> Result<()> {
+    let tmp = TestDir::new();
+    let folder = tmp.slot(TICKET);
+    let local = |parent| Route::Direct(None).builder("127.0.0.1:0", parent);
+    let server = bind(SecretKey::generate(), local(true)?, true).await?;
+    let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
+    let loc = tmp.0.join("connect");
+    let socket = UnixListener::bind(&loc)?;
+    let parent = Arc::new(Parent::new(State::open(&tmp.0)?));
+    let parent_task = tokio::spawn(run_parent(server.clone(), socket, parent.clone()));
+
+    let service_path = tmp.0.join("service");
+    let service = UnixListener::bind(&service_path)?;
+    let service_path: Arc<str> = Arc::from(service_path.to_str().unwrap());
+    let agent = bind(SecretKey::generate(), local(false)?, false).await?;
+    let conn = login(&agent, &addr, TICKET).await?;
+    assert!(!folder.join("invite").exists());
+    let first = tokio::spawn(run_agent(conn, service_path.clone()));
+
+    let mut old = local(&loc, b"old").await;
+    let (mut old_service, _) = timeout(WAIT, service.accept()).await??;
+    let mut bytes = [0; 3];
+    old_service.read_exact(&mut bytes).await?;
+    assert_eq!(&bytes, b"old");
+    // EOF on client input must not discard output produced afterwards.
+    old.shutdown().await?;
+    assert_eq!(old_service.read(&mut bytes).await?, 0);
+    old_service.write_all(b"eof").await?;
+    old.read_exact(&mut bytes).await?;
+    assert_eq!(&bytes, b"eof");
+
+    let other = bind(SecretKey::generate(), local(false)?, false).await?;
+    assert!(
+        login(&other, &addr, TICKET).await.is_err(),
+        "different identity replayed a spent ticket"
+    );
+    // Same key can recover from a lost acknowledgement with the spent ticket.
+    // The superseded link and its local channel both die, without moving input.
+    let conn = login(&agent, &addr, TICKET).await?;
+    let second = tokio::spawn(run_agent(conn.clone(), service_path));
+    closed(&mut old).await;
+    closed(&mut old_service).await;
+    timeout(WAIT, first).await???;
+
+    let mut fresh = local(&loc, b"new").await;
+    let (mut fresh_service, _) = timeout(WAIT, service.accept()).await??;
+    fresh_service.read_exact(&mut bytes).await?;
+    assert_eq!(&bytes, b"new");
+    fresh_service.write_all(b"ack").await?;
+    fresh.read_exact(&mut bytes).await?;
+    assert_eq!(&bytes, b"ack");
+
+    {
+        let _guard = parent.state.transaction()?;
+        fs::remove_dir_all(folder)?;
+    }
+    // No new local open triggers this check. Both ends of the active tunnel
+    // must close via the parent watchdog, even while the channel is idle.
+    closed(&mut fresh).await;
+    closed(&mut fresh_service).await;
+    timeout(WAIT, second).await???;
+    assert!(conn.close_reason().is_some());
+    assert!(login(&agent, &addr, &state::RESUME).await.is_err());
+    tmp.slot(NEXT);
+    assert!(
+        login(&agent, &addr, TICKET).await.is_err(),
+        "spent ticket used after revocation"
+    );
+    login(&agent, &addr, NEXT)
+        .await?
+        .close(0u32.into(), b"done");
+
+    agent.close().await;
+    other.close().await;
+    server.close().await;
+    parent_task.abort();
+    Ok(())
+}

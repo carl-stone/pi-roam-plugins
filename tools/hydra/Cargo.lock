@@ -2270,6 +2270,9 @@ dependencies = [
  "anyhow",
  "iroh",
  "iroh-relay",
+ "rand",
+ "rustix",
+ "subtle",
  "tokio",
 ]
 

@@ -1,268 +1,407 @@
 //! One authenticated Iroh connection per machine. Each QUIC stream carries
 //! exactly one pi-env session; a replacement link never replays input.
 mod route;
-use anyhow::{Result, bail, ensure};
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::Connection};
+mod state;
 use route::Route;
+
+use anyhow::{Context, Result, bail, ensure};
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, SecretKey,
+    endpoint::{Builder, Connection, Incoming, QuicTransportConfig, RecvStream, SendStream},
+};
+use state::{Pin, State, TICKET_LEN, slot};
 use std::{
     collections::HashMap,
     env, fs,
-    io::{ErrorKind, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    path::Path,
-    sync::Arc,
+    io::ErrorKind,
+    os::unix::fs::FileTypeExt,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::{self, AsyncReadExt},
+    io::{self, AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::{Mutex, Semaphore},
-    time::{sleep, timeout},
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::{JoinSet, spawn_blocking},
+    time::{Instant, MissedTickBehavior, sleep, timeout},
 };
 
 const ALPN: &[u8] = b"rcarmo.hydra/1";
 const WAIT: Duration = Duration::from_secs(10);
-type Links = Arc<Mutex<HashMap<String, Connection>>>;
+const CHECK: Duration = Duration::from_millis(250);
+const MAX_LINKS: usize = 128;
+const MAX_HANDSHAKES: usize = 32;
+const MAX_LOCAL: usize = 256;
+const MAX_STREAMS: usize = 32;
 
-fn save(path: &str, data: &[u8]) -> Result<()> {
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    Ok(())
+struct Link {
+    conn: Connection,
+    pin: Pin,
+    streams: Arc<Semaphore>,
 }
 
-fn identity() -> Result<SecretKey> {
-    match fs::read("key") {
-        Ok(data) => Ok(SecretKey::from_bytes(data.as_slice().try_into()?)),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            let key = SecretKey::generate();
-            save("key", &key.to_bytes())?;
-            Ok(key)
+struct Parent {
+    state: State,
+    links: Mutex<HashMap<String, Arc<Link>>>,
+}
+
+impl Parent {
+    fn new(state: State) -> Self {
+        Self {
+            state,
+            links: Mutex::default(),
         }
-        Err(e) => Err(e.into()),
+    }
+
+    fn insert(&self, id: String, conn: Connection, ticket: &[u8]) -> Result<()> {
+        // Serialize admission through link installation, not across network I/O.
+        let txn = self.state.transaction()?;
+        {
+            let links = self.links.lock().unwrap();
+            ensure!(
+                links.contains_key(&id) || links.len() < MAX_LINKS,
+                "too many links"
+            );
+        }
+        ensure!(conn.close_reason().is_none(), "link closed");
+        let pin = txn.admit(&id, &conn.remote_id().to_string(), ticket)?;
+        ensure!(conn.close_reason().is_none(), "link closed");
+        let link = Arc::new(Link {
+            conn,
+            pin,
+            streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+        });
+        // Close before publishing the replacement, so a new stream cannot
+        // start while the old link is still authorized for this slot.
+        let mut links = self.links.lock().unwrap();
+        if let Some(old) = links.insert(id, link) {
+            old.conn.close(0u32.into(), b"replaced");
+        }
+        Ok(())
+    }
+
+    fn check(&self, id: &str, link: &Arc<Link>) -> bool {
+        if link.conn.close_reason().is_none() {
+            if link.pin.check(&self.state, id).is_ok() {
+                return true;
+            }
+            link.conn.close(0u32.into(), b"revoked");
+        }
+        let mut links = self.links.lock().unwrap();
+        if links
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, link))
+        {
+            links.remove(id);
+        }
+        false
+    }
+
+    fn open(&self, id: &str) -> Result<(Arc<Link>, OwnedSemaphorePermit)> {
+        let link = self
+            .links
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .context("offline")?;
+        ensure!(self.check(id, &link), "link unavailable");
+        let permit = link.streams.clone().try_acquire_owned()?;
+        Ok((link, permit))
+    }
+
+    fn sweep(&self) {
+        let snapshot = self.links.lock().unwrap().clone();
+        for (id, link) in snapshot {
+            self.check(&id, &link);
+        }
     }
 }
 
-fn slot(buf: &[u8]) -> Result<&str> {
-    ensure!(
-        buf.len() == 32 && buf.iter().all(u8::is_ascii_hexdigit),
-        "bad slot"
-    );
-    Ok(std::str::from_utf8(buf)?)
-}
-
-// Authorise under the links lock. An invite can only bind a vacant slot.
-// A lost ack may present the same invite again, but never a different key.
-fn admit(id: &str, peer: &str, ticket: &[u8]) -> Result<()> {
-    let pin = format!("{id}/peer");
-    let grant = format!("{id}/invite");
-    if Path::new(&pin).exists() {
-        ensure!(fs::read_to_string(pin)? == peer, "wrong peer");
-    } else {
-        let file = fs::File::open(&grant)?;
-        ensure!(
-            file.metadata()?.modified()?.elapsed()? < Duration::from_secs(600),
-            "expired"
-        );
-        ensure!(
-            std::io::read_to_string(file)?.as_bytes() == ticket,
-            "bad invitation"
-        );
-        save(&pin, peer.as_bytes())?;
-        fs::remove_file(grant)?;
-    }
-    Ok(())
-}
-
-async fn register(conn: Connection, links: Links) -> Result<()> {
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let hello = recv.read_to_end(96).await?;
-    ensure!(hello.len() == 96, "bad hello");
+async fn register(conn: &Connection, parent: Arc<Parent>) -> Result<()> {
+    let (mut send, hello) = timeout(WAIT, async {
+        let (send, mut recv) = conn.accept_bi().await?;
+        let hello = recv.read_to_end(32 + TICKET_LEN).await?;
+        Ok::<_, anyhow::Error>((send, hello))
+    })
+    .await??;
+    ensure!(hello.len() == 32 + TICKET_LEN, "bad hello");
     let id = slot(&hello[..32])?.to_owned();
-    let peer = conn.remote_id().to_string();
-    {
-        let mut map = links.lock().await;
-        admit(&id, &peer, &hello[32..])?;
-        if let Some(old) = map.insert(id.clone(), conn.clone()) {
-            old.close(0u32.into(), b"replaced");
-        }
-    }
-    send.write_all(b"ok").await?;
+    conn.set_max_concurrent_bi_streams(0u32.into()); // No agent-initiated sessions.
+    let link = conn.clone();
+    spawn_blocking(move || parent.insert(id, link, &hello[32..])).await??;
+    timeout(WAIT, send.write_all(b"ok")).await??;
     send.finish()?;
     Ok(())
 }
 
-async fn bridge(mut local: UnixStream, conn: &Connection) -> Result<()> {
-    let (mut send, mut recv) = timeout(WAIT, conn.open_bi()).await??;
-    let (mut input, mut output) = local.split();
-    tokio::select! {
-        r = io::copy(&mut input, &mut send) => { r?; send.finish()?; },
-        r = io::copy(&mut recv, &mut output) => { r?; },
+async fn accept(incoming: Incoming, parent: Arc<Parent>) {
+    // Full authenticated handshake only; no admission in replayable 0-RTT.
+    if let Ok(Ok(conn)) = timeout(WAIT, incoming).await
+        && register(&conn, parent).await.is_err()
+    {
+        conn.close(1u32.into(), b"not admitted");
     }
-    Ok(())
 }
 
-async fn open(mut local: UnixStream, links: Links) -> Result<()> {
+async fn tunnel(
+    mut local: UnixStream,
+    conn: &Connection,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<()> {
+    let (mut input, mut output) = local.split();
+    let result = tokio::select! {
+        biased;
+        _ = conn.closed() => Err(anyhow::anyhow!("link closed")),
+        r = async {
+            // Propagate half-close without dropping the remaining output. Both
+            // directions stop immediately when this specific link closes.
+            tokio::try_join!(
+                async {
+                    io::copy(&mut input, &mut send).await?;
+                    send.finish()?;
+                    Ok::<_, anyhow::Error>(())
+                },
+                async {
+                    io::copy(&mut recv, &mut output).await?;
+                    output.shutdown().await?;
+                    Ok::<_, anyhow::Error>(())
+                },
+            )?;
+            Ok(())
+        } => r,
+    };
+    if result.is_err() {
+        let _ = recv.stop(1u32.into());
+        let _ = send.reset(1u32.into());
+    }
+    result
+}
+
+async fn open(mut local: UnixStream, parent: Arc<Parent>) -> Result<()> {
     let mut buf = [0; 32];
     timeout(WAIT, local.read_exact(&mut buf)).await??;
-    let id = slot(&buf)?;
-    let conn = links
-        .lock()
-        .await
-        .get(id)
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("offline"))?;
-    ensure!(
-        fs::read_to_string(format!("{id}/peer"))? == conn.remote_id().to_string(),
-        "revoked"
-    );
-    bridge(local, &conn).await
+    let id = slot(&buf)?.to_owned();
+    let (link, _permit) = spawn_blocking(move || parent.open(&id)).await??;
+    let (send, recv) = timeout(WAIT, link.conn.open_bi()).await??;
+    tunnel(local, &link.conn, send, recv).await
 }
 
-async fn parent(endpoint: Endpoint) -> Result<()> {
-    // Do not unlink another running parent's listener.
-    if Path::new("connect").exists() {
-        match UnixStream::connect("connect").await {
-            Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file("connect")?,
-            _ => bail!("parent socket in use"),
-        }
+async fn watch(parent: Arc<Parent>) -> Result<()> {
+    let mut check = tokio::time::interval(CHECK);
+    check.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        check.tick().await;
+        let parent = parent.clone();
+        spawn_blocking(move || parent.sweep()).await?;
     }
-    let socket = UnixListener::bind("connect")?;
-    fs::write("public", endpoint.id().to_string())?;
-    let links = Links::default();
-    let pending = Arc::new(Semaphore::new(32));
-    let mut check = tokio::time::interval(Duration::from_secs(1));
+}
+
+async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent>) -> Result<()> {
+    let pending = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+    let channels = Arc::new(Semaphore::new(MAX_LOCAL));
+    let check = watch(parent.clone());
+    tokio::pin!(check);
     loop {
         tokio::select! {
-            Some(incoming) = endpoint.accept() => {
+            incoming = endpoint.accept() => {
+                let incoming = incoming.context("endpoint closed")?;
                 let Ok(permit) = pending.clone().try_acquire_owned() else {
                     incoming.refuse();
                     continue;
                 };
-                let links = links.clone();
+                if !incoming.remote_addr_validated() {
+                    let _ = incoming.retry();
+                    continue;
+                }
+                let parent = parent.clone();
                 tokio::spawn(async move {
-                    let _guard = permit;
-                    let _ = timeout(WAIT, async { register(incoming.await?, links).await }).await;
+                    let _permit = permit;
+                    accept(incoming, parent).await;
                 });
             }
             result = socket.accept() => {
                 let (local, _) = result?;
-                let links = links.clone();
-                tokio::spawn(async move { let _ = open(local, links).await; });
+                let Ok(permit) = channels.clone().try_acquire_owned() else { continue };
+                let parent = parent.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let _ = open(local, parent).await;
+                });
             }
-            _ = check.tick() => links.lock().await.retain(|id, conn| {
-                if conn.close_reason().is_some() {
-                    return false;
-                }
-                let pin = fs::read_to_string(format!("{id}/peer"));
-                if !pin.is_ok_and(|key| key == conn.remote_id().to_string()) {
-                    conn.close(0u32.into(), b"revoked");
-                    return false;
-                }
-                true
-            }),
+            result = &mut check => return result,
         }
     }
 }
 
-async fn serve(endpoint: &Endpoint, addr: EndpointAddr, id: &str, socket: &str) -> Result<()> {
-    let conn = timeout(WAIT, async {
-        let conn = endpoint.connect(addr, ALPN).await?;
-        let (mut send, mut recv) = conn.open_bi().await?;
-        send.write_all(id.as_bytes()).await?;
-        match fs::read("invite") {
-            Ok(ticket) => send.write_all(&ticket).await?,
-            Err(e) if e.kind() == ErrorKind::NotFound => send.write_all(&[0; 64]).await?,
-            Err(e) => return Err(e.into()),
+async fn parent(endpoint: Endpoint, state: State) -> Result<()> {
+    // The identity flock covers duplicate starts; also check for a listener
+    // from a legacy daemon that doesn't hold that lock.
+    match fs::symlink_metadata("connect") {
+        Ok(meta) => {
+            ensure!(meta.file_type().is_socket(), "connect is not a socket");
+            match timeout(WAIT, UnixStream::connect("connect")).await? {
+                Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file("connect")?,
+                _ => bail!("parent socket in use"),
+            }
         }
-        send.finish()?;
-        ensure!(recv.read_to_end(2).await? == b"ok", "not admitted");
-        if Path::new("invite").exists() {
-            fs::remove_file("invite")?;
-        }
-        Ok::<_, anyhow::Error>(conn)
-    })
-    .await??;
-    let mut sessions = tokio::task::JoinSet::new();
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let socket = UnixListener::bind("connect")?;
+    state
+        .transaction()?
+        .publish_id(&endpoint.id().to_string())?;
+    run_parent(endpoint, socket, Arc::new(Parent::new(state))).await
+}
+
+async fn dial(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    id: &str,
+    offer: &[u8],
+) -> Result<Connection> {
+    let conn = endpoint.connect(addr, ALPN).await?;
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(id.as_bytes()).await?;
+    send.write_all(offer).await?;
+    send.finish()?;
+    ensure!(recv.read_to_end(2).await? == b"ok", "not admitted");
+    Ok(conn)
+}
+
+async fn run_agent(conn: Connection, socket: Arc<str>) -> Result<()> {
+    let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
-            streams = conn.accept_bi() => {
-                let (mut send, mut recv) = streams?;
-                let service = UnixStream::connect(socket).await?;
+            biased;
+            _ = conn.closed() => return Ok(()),
+            Some(_) = sessions.join_next() => {},
+            streams = conn.accept_bi(), if sessions.len() < MAX_STREAMS => {
+                let (mut send, mut recv) = match streams {
+                    Err(_) if conn.close_reason().is_some() => return Ok(()),
+                    result => result?,
+                };
+                let socket = socket.clone();
+                let conn = conn.clone();
                 sessions.spawn(async move {
-                    let (mut input, mut output) = service.into_split();
+                    // A broken or overloaded local service fails this stream
+                    // alone. Do not retry the stream (it may have run work).
                     tokio::select! {
-                        _ = io::copy(&mut recv, &mut output) => {},
-                        _ = io::copy(&mut input, &mut send) => { let _ = send.finish(); },
+                        _ = conn.closed() => {},
+                        result = timeout(WAIT, UnixStream::connect(&*socket)) => {
+                            match result {
+                                Ok(Ok(service)) => { let _ = tunnel(service, &conn, send, recv).await; },
+                                _ => {
+                                    let _ = recv.stop(1u32.into());
+                                    let _ = send.reset(1u32.into());
+                                }
+                            }
+                        }
                     }
                 });
             }
-            Some(_) = sessions.join_next() => {},
         }
     }
 }
-#[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    if args == ["--version"] {
-        println!("pi-roam-hydra {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+
+async fn agent(key: SecretKey, local: &str, state: Arc<State>, socket: Arc<str>) -> Result<()> {
+    let config = state.config()?;
+    let mut fields = config.split_whitespace();
+    let peer = fields
+        .next()
+        .context("missing parent ID")?
+        .parse::<EndpointId>()?;
+    let route = Route::parse(fields.next().context("missing parent route")?)?;
+    let id = slot(fields.next().context("missing slot")?.as_bytes())?;
+    ensure!(fields.next().is_none(), "invalid parent file");
+    let addr = route.destination(peer);
+    let endpoint = bind(key, route.builder(local, false)?, false).await?;
+    let mut step = 0;
+    loop {
+        let healthy = async {
+            let state_io = state.clone();
+            let offer = spawn_blocking(move || state_io.offer()).await??;
+            let conn = timeout(WAIT, dial(&endpoint, addr.clone(), id, offer.bytes())).await??;
+            let state_io = state.clone();
+            spawn_blocking(move || state_io.acknowledge(offer)).await??;
+            let uptime = Instant::now();
+            let _ = run_agent(conn, socket.clone()).await;
+            Ok::<_, anyhow::Error>(uptime.elapsed() >= Duration::from_secs(60))
+        }
+        .await;
+        if matches!(healthy, Ok(true)) {
+            step = 0;
+        }
+        let (min, max) = retry_bounds(step);
+        let delay = rand::random_range(min..=max);
+        step = (step + 1).min(MAX_BACKOFF_STEP);
+        eprintln!("Hydra: parent unavailable or link closed; retrying");
+        sleep(Duration::from_millis(delay)).await;
     }
-    let [role, dir, bind, tail @ ..] = args.as_slice() else {
-        bail!("pi-roam-hydra parent DIR BIND | agent DIR BIND SOCKET")
-    };
-    env::set_current_dir(dir)?;
-    ensure!(
-        fs::metadata(".")?.permissions().mode() & 0o077 == 0,
-        "state directory must be private"
-    );
-    let route = if role == "parent" {
-        let distribution = match fs::read_to_string("distribution") {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        Route::parent(distribution.as_deref())?
-    } else {
-        let config = fs::read_to_string("parent")?;
-        Route::parse(
-            config
-                .split_whitespace()
-                .nth(1)
-                .ok_or_else(|| anyhow::anyhow!("missing route"))?,
-        )?
-    };
-    let endpoint = route
-        .builder(bind, role == "parent")?
-        .secret_key(identity()?)
-        .alpns(if role == "parent" {
+}
+
+const MAX_BACKOFF_STEP: u32 = 5;
+
+fn retry_bounds(step: u32) -> (u64, u64) {
+    let max = 1_000 << step.min(MAX_BACKOFF_STEP);
+    (max / 2, max)
+}
+
+async fn bind(key: SecretKey, builder: Builder, is_parent: bool) -> Result<Endpoint> {
+    let config = QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams((if is_parent { 1 } else { MAX_STREAMS as u32 }).into())
+        .max_concurrent_uni_streams(0u32.into())
+        .stream_receive_window((256 * 1024u32).into())
+        .receive_window((2 * 1024 * 1024u32).into())
+        .send_window(2 * 1024 * 1024)
+        .keep_alive_interval(Duration::from_secs(5))
+        .build();
+    Ok(builder
+        .secret_key(key)
+        .transport_config(config)
+        .alpns(if is_parent {
             vec![ALPN.to_vec()]
         } else {
             vec![]
         })
         .bind()
-        .await?;
-    match (role.as_str(), tail) {
-        ("parent", []) => parent(endpoint).await,
-        ("agent", [socket]) => {
-            let config = fs::read_to_string("parent")?;
-            let fields: Vec<_> = config.split_whitespace().collect();
-            let [peer, _address, id] = fields.as_slice() else {
-                bail!("invalid parent file")
-            };
-            let addr = route.destination(peer.parse::<EndpointId>()?);
-            let id = slot(id.as_bytes())?;
-            loop {
-                if serve(&endpoint, addr.clone(), id, socket).await.is_err() {
-                    eprintln!("Hydra: parent disconnected or refused connection; retrying");
-                }
-                sleep(Duration::from_secs(3)).await;
-            }
+        .await?)
+}
+
+async fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["--version"] {
+        println!("pi-roam-hydra {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let (dir, addr, socket) = match args.as_slice() {
+        [role, dir, addr] if role == "parent" => (dir, addr, None),
+        [role, dir, addr, socket] if role == "agent" => (dir, addr, Some(socket)),
+        _ => bail!("pi-roam-hydra parent DIR BIND | agent DIR BIND SOCKET"),
+    };
+    env::set_current_dir(dir)?;
+    let state = State::open(".")?;
+    let (key, _identity_guard) = state.transaction()?.identity()?;
+    match socket {
+        None => {
+            let route = Route::parent(state.distribution()?.as_deref())?;
+            let endpoint = bind(key, route.builder(addr, true)?, true).await?;
+            parent(endpoint, state).await
         }
-        _ => bail!("invalid arguments"),
+        Some(socket) => agent(key, addr, Arc::new(state), Arc::from(socket.as_str())).await,
     }
 }
+
+fn main() -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+#[cfg(test)]
+mod tests;
