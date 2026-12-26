@@ -26,7 +26,7 @@ With any relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct pa
 
 For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. The corresponding tag for plugin 0.2.0 is `pi-roam-hydra-v0.2.0`. If the release is unavailable, wait for it or use a verified build and distribution mirror you operate. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
-Do not overwrite a running installation. First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the directory if Pi runs in a container. Give Pi and the parent the same local directory inode, owned by the unprivileged Pi account, mode 0700, with Linux file locking. Do not mount it into remote machines.
+Do not overwrite a running installation. Download both archives, both `.spdx.json` files and `SHA256SUMS` from the official release. Run the following in that directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the directory if Pi runs in a container. Give Pi and the parent the same local directory inode, owned by the unprivileged Pi account, mode 0700, with Linux file locking. Do not mount it into remote machines.
 
 Set `PI_HYDRA_DIR` in the Pi server’s service environment and in the shell below. If you cannot change the service environment, use the `hydra` subdirectory of this Pi’s data directory as the shell variable. That is where the plugin looks when the variable is absent. Run as the Pi service user.
 
@@ -41,7 +41,7 @@ case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) exit 1;; e
 sha256sum --strict -c SHA256SUMS
 archive=pi-roam-hydra-linux-$arch.tar.gz
 tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$PI_HYDRA_DIR" pi-roam-hydra
-printf '%s %s %s %s\n' "$route" "$base" "$(awk '/linux-x64/ {print $1}' SHA256SUMS)" "$(awk '/linux-arm64/ {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
+printf '%s %s %s %s\n' "$route" "$base" "$(awk '$2 == "pi-roam-hydra-linux-x64.tar.gz" {print $1}' SHA256SUMS)" "$(awk '$2 == "pi-roam-hydra-linux-arm64.tar.gz" {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
 ```
 
 If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Pick one of the following ways to run the parent.
