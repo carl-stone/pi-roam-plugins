@@ -23,6 +23,10 @@ Relay choice and rendezvous are independent. `auto` selects public relays and si
 
 ## Let the owner enrol the machine
 
+For an unpaired Hydra machine with a trusted native root transport already configured, use `rcarmo__hydra__provision__request({ machine, transport })`. Pass the two Thing IDs, not an address or shell command. Both machines need to be available to the session. Ask the Pi owner to verify the two names in **Inbox** and approve. Automated installation uses the parent's route with rendezvous lookup off and requires an HTTPS release URL. Use `rcarmo__hydra__provision__status({ operation })` in the same session, then check **Link status**. On a failed or unknown result, inspect the target before asking for another review. The invitation never appears in the tool result.
+
+If there is no suitable transport, pair manually:
+
 Ask the Pi owner to create a named **Hydra machine** in the agreed workspace, keep the default relay unless a custom relay is required, then choose **Create installation command** and **Copy installation command**. Leave **Rendezvous discovery** off unless the parent uses `auto` or `auto+` and the owner approves lookup. Set this before creating the command. Have the owner run that command directly in a private root shell on the remote host with history and tracing disabled. It detects the architecture, checks the archive, installs the services and pairs automatically.
 
 Never ask for the command, ticket or keys in chat. Do not retrieve, reconstruct, print or save them, including in tool arguments, screenshots, environment captures or logs. An unused command expires after ten minutes. Issuing another replaces the previous invitation. A successful pairing pins the machine identity.

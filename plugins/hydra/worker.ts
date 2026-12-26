@@ -23,6 +23,7 @@ import { Hydra, type HydraId } from "./contract.ts";
 import { Targets } from "./own.ts";
 import { serveHydraPane } from "./pane-worker.ts";
 import { hydraPlugin } from "./plugin.ts";
+import { contributeProvisionTools } from "./provision.worker.ts";
 import { stream } from "./transport.ts";
 
 const AUTHORITY_MS = 5_000;
@@ -126,6 +127,7 @@ function sessions(host: WorkerRuntime["host"], lifetime: Context) {
 
 export default defineFacet((host, self) => {
 	serveHydraPane(host);
+	contributeProvisionTools(host);
 	thingHarness(self, Hydra);
 	contribute(host, hydraPlugin.id("envs"), (part) => {
 		const runtime = part.registry(WorkerRuntime);

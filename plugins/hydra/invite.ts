@@ -60,44 +60,71 @@ function clientRoute(parent: string, options?: Options) {
 	return relay ? `${route},${relay}` : route;
 }
 
+async function distribution(dir: string, options?: Options) {
+	const peer = await readFile(join(dir, "public"), "utf8");
+	const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8")).trim().split(/\s+/);
+	if (
+		extra !== undefined ||
+		!address ||
+		!validRoute(address) ||
+		!base ||
+		!/^https?:\/\/[a-zA-Z0-9.:_/-]+$/.test(base) ||
+		!x64 ||
+		!arm64 ||
+		![peer, x64, arm64].every((v) => /^[a-f0-9]{64}$/.test(v))
+	)
+		throw new Error("Invalid Hydra distribution settings.");
+	return { peer, route: clientRoute(address, options), base, x64, arm64 };
+}
+
+async function unpairedSlot(dir: string, machine: string) {
+	const folder = join(dir, slotOf(machine));
+	const info = await lstat(folder);
+	if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+		throw new Error("Invalid Hydra machine directory.");
+	try {
+		await lstat(join(folder, "peer"));
+		throw new Error("Already paired.");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	return folder;
+}
+
+const TTL_MS = 600_000;
+
+async function fresh(path: string) {
+	try {
+		return Date.now() - (await lstat(path)).mtimeMs < TTL_MS;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return false;
+	}
+}
+
+async function writeTicket(folder: string, publish: "exclusive" | "replace") {
+	const file = join(folder, "invite");
+	const ticket = randomBytes(32).toString("hex");
+	const pending = join(folder, `pending-${randomBytes(8).toString("hex")}`);
+	if (publish === "exclusive" && (await fresh(file))) throw new Error("An invitation is already pending.");
+	if (publish === "replace" && (await fresh(join(folder, ".provisioning"))))
+		throw new Error("An approved Hydra installation is in progress.");
+	await writeFile(pending, ticket, { mode: 0o600, flag: "wx" });
+	try {
+		await rename(pending, file);
+	} finally {
+		await rm(pending, { force: true });
+	}
+	return ticket;
+}
+
 // The sidecar and Pi run under the same trusted account. Never derive paths or
 // shell syntax from machine names. No invitation travels to the download site.
 export async function invite(dir: string, machine: string, options?: Options) {
 	return locked(dir, async () => {
-		const slot = slotOf(machine);
-		const folder = join(dir, slot);
-		const peer = await readFile(join(dir, "public"), "utf8");
-		const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8"))
-			.trim()
-			.split(/\s+/);
-		if (
-			extra !== undefined ||
-			!address ||
-			!validRoute(address) ||
-			!base ||
-			!/^https?:\/\/[a-zA-Z0-9.:_/-]+$/.test(base) ||
-			![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
-		)
-			throw new Error("Invalid Hydra distribution settings.");
-		const route = clientRoute(address, options);
-		// A stale request after deletion must never recreate an authorised slot.
-		const info = await lstat(folder);
-		if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-			throw new Error("Invalid Hydra machine directory.");
-		try {
-			await lstat(join(folder, "peer"));
-			throw new Error("Already paired.");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		const ticket = randomBytes(32).toString("hex");
-		const pending = join(folder, `pending-${randomBytes(8).toString("hex")}`);
-		await writeFile(pending, ticket, { mode: 0o600, flag: "wx" });
-		try {
-			await rename(pending, join(folder, "invite"));
-		} finally {
-			await rm(pending, { force: true });
-		}
+		const { peer, route, base, x64, arm64 } = await distribution(dir, options);
+		const folder = await unpairedSlot(dir, machine);
+		const ticket = await writeTicket(folder, "replace");
 		return [
 			`(set -eu`,
 			`umask 077`,
@@ -109,7 +136,50 @@ export async function invite(dir: string, machine: string, options?: Options) {
 			`if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle; else wget -qO bundle "$url"; fi`,
 			`echo "$h  bundle" | sha256sum -c -`,
 			`tar --no-same-owner --no-same-permissions -xzf bundle`,
-			`printf '%s\\n' '${peer} ${route} ${slot} ${ticket}' | sh install.sh)`,
+			`printf '%s\\n' '${peer} ${route} ${slotOf(machine)} ${ticket}' | sh install.sh)`,
 		].join("; ");
 	});
+}
+
+export async function provisionDistribution(dir: string, machine: string) {
+	await unpairedSlot(dir, machine);
+	if (!(await lstat(join(dir, "connect"))).isSocket()) throw new Error("The Hydra parent needs to be running.");
+	const setup = await distribution(dir, { mode: await setupMode(dir), rendezvous: false, relay: "" });
+	if (!setup.base.startsWith("https://")) throw new Error("Automated provisioning requires an HTTPS release URL.");
+	return setup;
+}
+export type ProvisionDistribution = Awaited<ReturnType<typeof provisionDistribution>>;
+
+export async function provisionInvitation(dir: string, machine: string, expected: ProvisionDistribution) {
+	return locked(dir, async () => {
+		if (JSON.stringify(await provisionDistribution(dir, machine)) !== JSON.stringify(expected))
+			throw new Error("The Hydra parent distribution changed after review.");
+		const folder = await unpairedSlot(dir, machine);
+		const lease = join(folder, ".provisioning");
+		if (await fresh(lease)) throw new Error("An approved Hydra installation is in progress.");
+		await rm(lease, { force: true });
+		const attempt = randomBytes(16).toString("hex");
+		await writeFile(lease, attempt, { mode: 0o600, flag: "wx" });
+		const ticket = await writeTicket(folder, "exclusive").catch(async (error) => {
+			await rm(lease, { force: true });
+			throw error;
+		});
+		return {
+			record: `${expected.peer} ${expected.route} ${slotOf(machine)} ${ticket}\n`,
+			retire: () =>
+				locked(dir, async () => {
+					const file = join(folder, "invite");
+					await removeIfEqual(file, ticket);
+					await removeIfEqual(lease, attempt);
+				}),
+		};
+	});
+}
+
+async function removeIfEqual(file: string, expected: string) {
+	try {
+		if ((await readFile(file, "utf8")) === expected) await rm(file, { force: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
 }

@@ -9,6 +9,7 @@ import {
 	RowHeading,
 	RowList,
 	RowNote,
+	requestForm,
 	type ThingSettingsProps,
 	thingPage,
 	useAction,
@@ -21,6 +22,7 @@ import { Hydra } from "./contract.ts";
 import { HydraIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import { contributeHydraPane } from "./pane-web.tsx";
+import { ProvisionReview } from "./provision-contract.ts";
 import { validOrigin } from "./relay.ts";
 
 function Status({ held }: ThingSettingsProps<typeof Hydra, readonly ["linkPath"]>) {
@@ -154,6 +156,7 @@ function Pairing({ mode, pair }: { mode: string; pair: NonNullable<SetupProps["h
 }
 export default defineFacet((host, self) => {
 	contributeHydraPane(host, self);
+	requestForm(self, ProvisionReview);
 	thingPage(self, Hydra, {
 		title: messages.message("title"),
 		icon: HydraIcon,

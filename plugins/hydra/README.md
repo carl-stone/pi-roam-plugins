@@ -32,7 +32,9 @@ The `pi-hydra-link` account holds the remote identity. Give `pi-hydra` access on
 
 ## Provision with an agent
 
-Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection before you grant wider access. The owner handles the private installation command.
+To automate pairing, give the agent the unpaired Hydra machine and the existing, trusted remote machine to use for installation. The transport must already have root access to the intended Linux systemd host through Pi Roam’s native machine connection, for example an SSH host. Approve the named pair of machines in the Pi owner’s **Inbox**. The installer uses the default relay route with rendezvous lookup off. The invitation stays between the server and the installer.
+
+This path does not create a root login, elevate privileges, or run through Proxmox guest-agent or Portainer exec. Use the private installation command above if there is no suitable machine connection. Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool for prerequisites and recovery.
 
 For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 

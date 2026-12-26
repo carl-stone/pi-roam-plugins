@@ -15,8 +15,13 @@ Check the selected machine and working folder in the tool you intend to use. Com
 
 The pane shows link status and Iroh history for machines the viewer can read. The tools do not return chart data, grant access, or start or stop a remote process.
 
-## Leave pairing to the owner
+## Request owner-approved provisioning
 
-Hydra has no agent pairing tool. Read `rcarmo.hydra:hydra-provision` in Pi Docs for prerequisites and recovery. A Pi owner uses **Create installation command** in the machine’s settings and runs it privately as root on the intended host. Never request or post the command: it grants a single claim for ten minutes. A replacement invalidates the unused command.
+1. Read `rcarmo.hydra:hydra-provision` in Pi Docs. Find the unpaired Hydra machine and the existing remote machine for installation. Confirm these are the two machines the person wants. The session needs **Work** on both. The owner needs **Pair** on the Hydra machine and **Use** on the transport in this session. Do not grant either permission yourself.
+2. Call `rcarmo__hydra__provision__request({ machine, transport })` with their Thing IDs. The transport must already be a trusted native root connection to a remote Linux systemd host with pi-env process support. An SSH Machine can provide this. Do not use This device, a Proxmox cluster or Portainer endpoint ID. Do not change the root account, install a guest agent, or escalate privileges.
+3. Ask the Pi owner to check the two named machines and approve once in **Inbox**. The server verifies the release and sends the invitation on the installer’s stdin. The request returns only an `operation` ID; it does not install before approval.
+4. Check `rcarmo__hydra__provision__status({ operation })` in the same session. For `paired`, check the link and verify ordinary Work as `pi-hydra`. For `failed` or `unknown`, have the owner inspect the approved host and Hydra link before any new request. An in-flight operation is never replayed after a disconnect or server restart.
+
+If no suitable transport is available, a Pi owner can still use **Create installation command** in the machine’s settings and run it privately as root on the intended host. Never request or post that command. It authorises a single claim for ten minutes.
 
 The owner can revoke pairing without removing the machine or changing its workspace permissions. Removing the machine also revokes pairing. Both leave the remote service and files in place.
