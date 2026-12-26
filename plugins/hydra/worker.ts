@@ -13,6 +13,7 @@ import { MachineEnvs } from "@earendil-works/pi-roam/v1/worker/environments";
 import { thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { Hydra, type HydraId } from "./contract.ts";
 import { Targets } from "./own.ts";
+import { serveHydraPane } from "./pane-worker.ts";
 import { hydraPlugin } from "./plugin.ts";
 import { stream } from "./transport.ts";
 
@@ -48,6 +49,7 @@ function sessions() {
 	};
 }
 export default defineFacet((host, self) => {
+	serveHydraPane(host);
 	thingHarness(self, Hydra);
 	contribute(host, hydraPlugin.id("envs"), (part) => {
 		const pool = part.open(

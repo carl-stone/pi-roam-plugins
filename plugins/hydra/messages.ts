@@ -60,5 +60,15 @@ export const messages = hydraPlugin.messages({
 		copied: "Copied",
 		instructions:
 			"Run as root on a Linux x64 or ARM64 host with systemd. The command expires in 10 minutes. Keep it private.",
+		paneTitle: "Hydra",
+		openPane: "Open Hydra dashboard",
+		openPreferences: "Open Hydra preferences",
+		enablePane: "Show Hydra in session menus",
+		enablePaneDescription:
+			"Show the dashboard in the session’s add menu and command palette. Open tabs stay available.",
+		timeframe: "Initial timeframe",
+		hour: "Hour",
+		day: "Day",
+		week: "Week",
 	},
 });

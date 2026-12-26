@@ -6,7 +6,8 @@
 	"license": "MIT",
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/hydra/",
 	"exports": {
-		"./contract": "./contract.ts"
+		"./contract": "./contract.ts",
+		"./contract.web": "./contract.web.ts"
 	},
 	"engines": {
 		"node": ">=26.15.1"

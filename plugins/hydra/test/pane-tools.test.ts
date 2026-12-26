@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { ShownThings } from "@earendil-works/pi-roam/v1/harness";
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
+import { ids, TEST_MODEL_PROVIDER, TEST_PLACES, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
+import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { HydraPaneClose, HydraPanePreference, HydraTimeframePreference } from "../pane-contract.ts";
+
+it("publishes the Hydra pane tools and preferences without needing a paired machine", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "hydra-pane-tools-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const plugin = await stagePlugin(root, "hydra");
+	const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	try {
+		const preferences = (await server.host.registry(Preferences, context)).value;
+		assert.equal(preferences.get(HydraPanePreference.name)?.value.default, true);
+		assert.equal(preferences.get(HydraTimeframePreference.name)?.value.default, "day");
+
+		const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES] }, context);
+		try {
+			await assert.rejects(() =>
+				harness.host.root((ctx) => ctx.get(HydraPaneClose, { session: harness.session }), context, {
+					principal: { kind: "worker", session: ids.session("another-session") },
+				}),
+			);
+			harness.respond([
+				() =>
+					fauxAssistantMessage(
+						fauxToolCall(CODEMODE_TOOL_NAME, {
+							code: `return {
+								open: await tools.rcarmo__hydra__pane__open({}),
+								close: await tools.rcarmo__hydra__pane__close({})
+							};`,
+						}),
+						{ stopReason: "toolUse" },
+					),
+				() => fauxAssistantMessage("Done."),
+			]);
+			await harness.host.root(async (ctx) => {
+				const { shownPart } = await ctx.get(ShownThings, { session: harness.session });
+				const { requested } = await ctx.get(HydraPaneClose, { session: harness.session });
+				assert.ok(shownPart && requested);
+				const shown = Promise.withResolvers<{ part: string; value: string }>();
+				const closed = Promise.withResolvers<{ id: number }>();
+				const showing = await shownPart.on(({ value }) => shown.resolve(value), ctx);
+				const closing = await requested.on(({ value }) => closed.resolve(value), ctx);
+				try {
+					assert.equal((await harness.ask("Show and close the Hydra pane", context)).status, "done");
+					using _timer = setTimeout(() => {
+						shown.reject(new Error("No Hydra pane open event"));
+						closed.reject(new Error("No Hydra pane close event"));
+					}, 2_000);
+					const [open, close] = await Promise.all([shown.promise, closed.promise]);
+					assert.deepEqual(open, { part: "rcarmo.hydra.pane", value: "" });
+					assert.deepEqual(close, { id: 1 });
+				} finally {
+					await Promise.all([showing.stop(), closing.stop()]);
+				}
+			}, context);
+			const [result] = harness.results();
+			assert.ok(result && !result.isError, result?.text);
+			assert.deepEqual(JSON.parse(result.text.slice(result.text.indexOf("{")).trim()), {
+				open: { opened: true },
+				close: { requested: true },
+			});
+		} finally {
+			await harness.close(context);
+		}
+	} finally {
+		await server.close(context);
+	}
+});
