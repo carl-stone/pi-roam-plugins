@@ -6,7 +6,7 @@ import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type ModelId, ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
-import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import {
 	type PageStandIns,
 	type PageStandInsOptions,
@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../contract.ts";
 import subscriptionsWeb, { SubscriptionsSidePane, selectFeaturedAccount } from "../web.tsx";
@@ -85,6 +85,7 @@ async function startPage(
 		session: ReturnType<typeof ids.session>;
 		model: ReturnType<typeof standInValue<ModelChoice | null>>;
 	},
+	colorScheme?: PageStandInsOptions["colorScheme"],
 ) {
 	servedAccounts = accounts;
 	listCalls = 0;
@@ -168,6 +169,7 @@ async function startPage(
 			facets: [{ name: "rcarmo.subscriptions", facet: subscriptionsWeb }],
 			address,
 			viewport,
+			colorScheme,
 		},
 		context,
 	);
@@ -349,6 +351,91 @@ it("docks in the phone drawer and keeps its portal targets when the host drawer 
 	});
 	assert.deepEqual(activePage.errors, []);
 });
+
+for (const [width, viewport, scheme] of [
+	["desktop", DESKTOP, "light"],
+	["phone", PHONE, "dark"],
+] as const) {
+	it(`names the exhausted weekly allowance and keeps the ${width} popover open across a theme change`, async () => {
+		assert.ok(COPILOT_ACCOUNT.usage);
+		const end = new Date(Date.now() + 3600000).toISOString();
+		const account: SubscriptionAccount = {
+			...COPILOT_ACCOUNT,
+			provider: "opencode-go",
+			thingKind: "pi.providers.opencode-go" as KindName,
+			accountName: "OpenCode Go",
+			stale: true,
+			error: "Temporary provider failure",
+			usage: {
+				...COPILOT_ACCOUNT.usage,
+				windows: [
+					{
+						limitName: "Rolling",
+						meteredFeature: null,
+						kind: "primary",
+						usedPercent: 10,
+						durationSeconds: 18000,
+						resetsAt: end,
+					},
+					{
+						limitName: "Weekly",
+						meteredFeature: null,
+						kind: "secondary",
+						usedPercent: 100,
+						durationSeconds: 604800,
+						resetsAt: end,
+						limitReached: true,
+					},
+				],
+			},
+		};
+		const activePage = await startPage([account], "/", viewport, undefined, scheme);
+		if (width === "phone") {
+			const openRail = await waitFor(() => {
+				const trigger = document.querySelector<HTMLElement>("[data-coding-rail-open]");
+				assert.ok(trigger);
+				return trigger;
+			});
+			await activePage.user.click(openRail);
+		}
+		const composer = document.createElement("div");
+		composer.setAttribute("data-focused", "");
+		composer.innerHTML = `<div data-composer-root><span><span data-providers-name>Model</span><span>(OpenCode Go)</span></span></div>`;
+		document.body.append(composer);
+		try {
+			const gauge = await activePage.screen.findByRole("button", { name: /Weekly · 7d · Limit reached.*Stale/ });
+			gauge.focus();
+			await activePage.user.keyboard("{Enter}");
+			const popup = await waitFor(() => {
+				const element = document.querySelector<HTMLElement>("[data-subscriptions-popover]");
+				assert.ok(element?.textContent?.includes("Weekly · 7d"));
+				return element;
+			});
+			assert.ok(popup);
+			assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Limit reached");
+			assert.match(popup.textContent ?? "", /Stale · last checked/);
+			const focus = document.activeElement;
+			activePage.behavior.setViewport(viewport, scheme === "dark" ? "light" : "dark");
+			await waitFor(() => {
+				assert.equal(document.querySelector("[data-subscriptions-popover]") === popup, true);
+				assert.equal(document.activeElement === focus, true);
+			});
+			assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Limit reached");
+
+			servedAccounts = [{ ...account, usage: null, stale: false, error: "Usage access refused" }];
+			await activePage.user.click(within(popup).getByRole("button", { name: "Refresh subscriptions" }));
+			await waitFor(() =>
+				assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Unavailable"),
+			);
+			assert.doesNotMatch(popup.textContent ?? "", /Weekly|Stale|100%/);
+			await activePage.user.keyboard("{Escape}");
+			await waitFor(() => assert.equal(document.activeElement === gauge, true));
+			assert.deepEqual(activePage.errors, []);
+		} finally {
+			composer.remove();
+		}
+	});
+}
 
 it("links ChatGPT sign-in to usage settings in the sidebar and footer without a false error", async () => {
 	const providerId = ids.thing("openai", ModelProvider);

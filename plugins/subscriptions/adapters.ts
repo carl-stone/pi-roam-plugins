@@ -19,7 +19,12 @@ import {
 	unknown,
 } from "@earendil-works/pi-roam/v1";
 import type { ReportedAllowance, SubscriptionUsage, UsageWindow } from "./contract.ts";
-import { monthlyDurationSeconds, parseSubscriptionUsageDate, SubscriptionUsageError } from "./window-math.ts";
+import {
+	monthlyDurationSeconds,
+	parseSubscriptionUsageDate,
+	SubscriptionAccessError,
+	SubscriptionUsageError,
+} from "./window-math.ts";
 
 const openSchemaCache = new WeakMap<object, Schema<unknown>>();
 
@@ -139,7 +144,7 @@ async function fetchSubscriptionUsageJson<S extends Schema<unknown>>(
 	fetcher: Fetcher,
 ): Promise<Static<S>> {
 	const response = await requestSubscriptionUsage(url, init, msgs.unreachable, fetcher);
-	if (response.status === 401) throw new SubscriptionUsageError(msgs.rejected);
+	if (response.status === 401) throw new SubscriptionAccessError(msgs.rejected, usageRetryAfter(response));
 	if (!response.ok) throw new SubscriptionUsageError(msgs.unavailable(response.status), usageRetryAfter(response));
 	return readSubscriptionUsageJson(response, schema, msgs);
 }
@@ -198,11 +203,15 @@ export async function fetchAnthropicSubscriptionUsage(
 		fetcher,
 	);
 	if (response.status === 401) {
-		throw new SubscriptionUsageError("Anthropic rejected the credentials. Reconnect Anthropic.");
+		throw new SubscriptionAccessError(
+			"Anthropic rejected the credentials. Reconnect Anthropic.",
+			usageRetryAfter(response),
+		);
 	}
 	if (response.status === 403) {
-		throw new SubscriptionUsageError(
+		throw new SubscriptionAccessError(
 			"Anthropic denied subscription usage access (HTTP 403). Reconnect Anthropic with subscription OAuth sign-in.",
+			usageRetryAfter(response),
 		);
 	}
 	if (!response.ok) {
@@ -472,10 +481,10 @@ export async function fetchCodexSubscriptionUsage(
 	try {
 		if (!storedAccountId || accessToken.split(".").length === 3) claim = extractCodexAccountId(accessToken);
 	} catch {
-		throw new SubscriptionUsageError("OpenAI credentials are invalid. Reconnect OpenAI Codex.");
+		throw new SubscriptionAccessError("OpenAI credentials are invalid. Reconnect OpenAI Codex.");
 	}
 	if (claim && storedAccountId && claim !== storedAccountId) {
-		throw new SubscriptionUsageError("OpenAI Codex account changed. Reconnect OpenAI Codex.");
+		throw new SubscriptionAccessError("OpenAI Codex account changed. Reconnect OpenAI Codex.");
 	}
 	const accountId = claim ?? storedAccountId;
 	const headers = new Headers({ Authorization: `Bearer ${accessToken}`, Accept: "application/json" });
@@ -852,7 +861,7 @@ export async function fetchGitHubCopilotSubscriptionUsage(
 }
 
 // ---------------------------------------------------------------------------
-// 4. OpenCode Go (`https://opencode.ai/zen/go/v1/usage`)
+// 4. OpenCode Go (`https://opencode.ai/inference/go/v1/usage`)
 // ---------------------------------------------------------------------------
 
 const openCodeWindowSchema = obj({
@@ -874,15 +883,16 @@ export async function fetchOpenCodeGoSubscriptionUsage(
 ): Promise<SubscriptionUsage> {
 	const msgs = subscriptionUsageMessages("OpenCode Go");
 	const response = await requestSubscriptionUsage(
-		"https://opencode.ai/zen/go/v1/usage",
+		"https://opencode.ai/inference/go/v1/usage",
 		{ headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" } },
 		msgs.unreachable,
 		fetcher,
 	);
-	if (response.status === 401) throw new SubscriptionUsageError(msgs.rejected);
+	if (response.status === 401) throw new SubscriptionAccessError(msgs.rejected, usageRetryAfter(response));
 	if (response.status === 403) {
-		throw new SubscriptionUsageError(
+		throw new SubscriptionAccessError(
 			"This API key does not have an OpenCode Go subscription. Check your subscription in OpenCode Console.",
+			usageRetryAfter(response),
 		);
 	}
 	if (!response.ok) throw new SubscriptionUsageError(msgs.unavailable(response.status), usageRetryAfter(response));
@@ -1214,6 +1224,74 @@ export async function fetchMoonshotUsage(
 		limitReached: data.available_balance <= 0,
 		windows: [],
 		balance: { currency, available: data.available_balance, monthSpend: null },
+		...(details.length > 0 ? { details } : {}),
+	};
+}
+
+// ---------------------------------------------------------------------------
+// 10. Mistral API allowance (beta; separate from Vibe and prepaid credits)
+// ---------------------------------------------------------------------------
+
+const mistralDecimal = union([num({ min: 0 }), str({ pattern: "^\\d+(?:\\.\\d+)?$" })]);
+const mistralBudgetSchema = obj({
+	api_budget: obj({
+		usage_percentage: mistralDecimal,
+		reset_at: union([str(), nul()]),
+		initial_budget: opt(union([mistralDecimal, nul()])),
+		currency: opt(union([str({ pattern: "^[A-Z]{3}$" }), nul()])),
+	}),
+});
+
+export async function fetchMistralSubscriptionUsage(
+	apiKey: string,
+	fetcher: Fetcher = fetch,
+): Promise<SubscriptionUsage> {
+	const msgs = subscriptionUsageMessages("Mistral");
+	const response = await requestSubscriptionUsage(
+		"https://api.mistral.ai/v1/billing/budget",
+		{ headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" } },
+		msgs.unreachable,
+		fetcher,
+	);
+	if (response.status === 401) throw new SubscriptionAccessError(msgs.rejected, usageRetryAfter(response));
+	if (response.status === 403) {
+		throw new SubscriptionAccessError(
+			"Mistral did not grant this API key access to its beta billing budget.",
+			usageRetryAfter(response),
+		);
+	}
+	if (!response.ok) throw new SubscriptionUsageError(msgs.unavailable(response.status), usageRetryAfter(response));
+	const { api_budget: budget } = await readSubscriptionUsageJson(response, mistralBudgetSchema, msgs);
+	const usedPercent = Number(budget.usage_percentage);
+	if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) {
+		throw new SubscriptionUsageError(msgs.unrecognized);
+	}
+	const reset = parseSubscriptionUsageDate(budget.reset_at, msgs.unrecognized);
+	const cap = Number(budget.initial_budget ?? 0);
+	const details = [];
+	if (Number.isFinite(cap) && cap > 0 && budget.currency) {
+		const money = new Intl.NumberFormat(undefined, { style: "currency", currency: budget.currency });
+		details.push(
+			{ label: "API allowance", value: money.format(cap) },
+			{ label: "Estimated API allowance used", value: money.format(cap * (usedPercent / 100)) },
+		);
+	}
+	return {
+		plan: null,
+		checkedAt: new Date().toISOString(),
+		allowed: null,
+		limitReached: usedPercent >= 100,
+		windows: [
+			{
+				limitName: "API month",
+				meteredFeature: null,
+				kind: "primary",
+				usedPercent,
+				durationSeconds: monthlyDurationSeconds(reset),
+				resetsAt: reset?.toISOString() ?? null,
+				...(reset !== null ? { periodBasis: "calendar-month-estimate" as const } : {}),
+			},
+		],
 		...(details.length > 0 ? { details } : {}),
 	};
 }

@@ -45,6 +45,7 @@ export const SUBSCRIPTION_PROVIDERS = [
 	"deepseek",
 	"moonshotai",
 	"moonshotai-cn",
+	"mistral",
 ] as const;
 
 export const SubscriptionProvider = oneOf(...SUBSCRIPTION_PROVIDERS);
