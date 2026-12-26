@@ -13,6 +13,27 @@ export interface OutboundHttpRequest {
 	readonly draftPin?: DraftAddressPin;
 }
 
+const TRANSIENT_NETWORK_CODES = new Set([
+	"EAI_AGAIN",
+	"ECONNREFUSED",
+	"ECONNRESET",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+	"EPIPE",
+	"ERR_SOCKET_CONNECTION_TIMEOUT",
+	"ETIMEDOUT",
+]);
+
+/** Retry only recognised temporary resolver and socket failures. */
+export function isTransientNetworkError(error: unknown): boolean {
+	const hasTransientCode = (cause: unknown) =>
+		cause instanceof Error && TRANSIENT_NETWORK_CODES.has((cause as NodeJS.ErrnoException).code ?? "");
+	// Node may report one error per address when trying more than one address family.
+	return error instanceof AggregateError
+		? error.errors.length > 0 && error.errors.every(hasTransientCode)
+		: hasTransientCode(error);
+}
+
 /** Keeps the original URL for HTTP Host and TLS checks. Node makes one request and follows no redirects. */
 export async function sendNodeHttp(
 	req: OutboundHttpRequest,

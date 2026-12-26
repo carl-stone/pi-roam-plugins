@@ -44,13 +44,15 @@ it("aborts a saved operation after a committed edit and does not start another a
 	const read = async () => record;
 	const starts: string[] = [];
 	const job = gate.run("cluster", undefined, read, read, async (_snapshot, guard) => {
-		await guard.beforeRequest();
-		starts.push("first");
-		entered.resolve();
-		await resume.promise;
+		await guard.dispatch(async () => {
+			starts.push("first");
+			entered.resolve();
+			await resume.promise;
+		});
 		assert.equal(guard.signal.aborted, true);
-		await guard.beforeRequest();
-		starts.push("next");
+		await guard.dispatch(async () => {
+			starts.push("next");
+		});
 	});
 	const refused = assert.rejects(job, { message: changed.message });
 	try {
@@ -78,12 +80,12 @@ it("checks the stored revision before publishing a late reply even without a loc
 		undefined,
 		read,
 		read,
-		async (_snapshot, guard) => {
-			await guard.beforeRequest();
-			entered.resolve();
-			await resume.promise;
-			return "obsolete result";
-		},
+		(_snapshot, guard) =>
+			guard.dispatch(async () => {
+				entered.resolve();
+				await resume.promise;
+				return "obsolete result";
+			}),
 		(result) => {
 			published.push(result);
 		},
@@ -115,11 +117,11 @@ it("rechecks cancellation after a pending read and does not start transport or p
 			await resume.promise;
 			return record;
 		},
-		async (_snapshot, guard) => {
-			await guard.beforeRequest();
-			effects.push("start");
-			return "response";
-		},
+		(_snapshot, guard) =>
+			guard.dispatch(async () => {
+				effects.push("start");
+				return "response";
+			}),
 		() => {
 			effects.push("publish");
 		},
@@ -133,4 +135,75 @@ it("rechecks cancellation after a pending read and does not start transport or p
 		await refused;
 	}
 	assert.deepEqual(effects, []);
+});
+
+it("runs a saved dispatch before a queued edit and releases the queue before the reply", async () => {
+	const gate = newGate();
+	const checking = Promise.withResolvers<void>();
+	const approve = Promise.withResolvers<void>();
+	const response = Promise.withResolvers<string>();
+	let record = { revision: "initial" };
+	const order: string[] = [];
+	const job = gate.run(
+		"cluster",
+		undefined,
+		async () => record,
+		async () => {
+			checking.resolve();
+			await approve.promise;
+			return record;
+		},
+		(_snapshot, guard) =>
+			guard.dispatch(() => {
+				order.push("dispatch");
+				return response.promise;
+			}),
+	);
+	const refused = assert.rejects(job, { message: changed.message });
+	await checking.promise;
+	const edit = gate.edit("cluster", undefined, async () => {
+		order.push("edit");
+		record = { revision: "replacement" };
+		gate.invalidate("cluster");
+	});
+	try {
+		approve.resolve();
+		await edit;
+		assert.deepEqual(order, ["dispatch", "edit"]);
+	} finally {
+		response.resolve("late reply");
+		await refused;
+	}
+});
+
+it("aborts an in-flight sibling when a required saved read fails", async () => {
+	const gate = newGate();
+	const siblingEntered = Promise.withResolvers<void>();
+	const siblingAborted = Promise.withResolvers<void>();
+	const record = { revision: "initial" };
+	const read = async () => record;
+	const unavailable = new Error("Required report unavailable");
+	const job = gate.run("cluster", undefined, read, read, async (_snapshot, guard) => {
+		const sibling = guard.dispatch(
+			() =>
+				new Promise((_resolve, reject) => {
+					guard.signal.addEventListener(
+						"abort",
+						() => {
+							siblingAborted.resolve();
+							reject(guard.signal.reason);
+						},
+						{ once: true },
+					);
+					siblingEntered.resolve();
+				}),
+		);
+		const required = guard.dispatch(async () => {
+			await siblingEntered.promise;
+			throw unavailable;
+		});
+		return Promise.all([required, sibling]);
+	});
+	await assert.rejects(job, (error) => error === unavailable);
+	await siblingAborted.promise;
 });

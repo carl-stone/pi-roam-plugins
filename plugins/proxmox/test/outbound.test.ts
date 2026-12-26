@@ -72,8 +72,9 @@ test("checks actual form bytes for the whole batch before preparing to dispatch"
 				...config,
 				readOnly: false,
 				allowDestructive: true,
-				beforeRequest: async () => {
+				dispatch: async (start) => {
 					checks += 1;
+					return start();
 				},
 			},
 			{
@@ -94,4 +95,30 @@ test("checks actual form bytes for the whole batch before preparing to dispatch"
 	);
 	assert.equal(checks, 0);
 	assert.equal(sends, 0);
+});
+
+test("does not retry unknown transport failures or expose their message", async () => {
+	let sends = 0;
+	const reply = await executeProxmoxRequestCall(
+		config,
+		{
+			requests: [{ path: "/version" }],
+			retries: 2,
+			retry_delay_ms: 0,
+			throttle_ms: 0,
+		},
+		{
+			transport: async () => {
+				sends += 1;
+				throw new Error("Synthetic internal transport detail");
+			},
+		},
+	);
+	assert.equal(reply.mode, "batch");
+	assert.equal(sends, 1);
+	assert.equal(reply.results[0]?.attemptCount, 1);
+	assert.deepEqual(reply.results[0]?.error, {
+		message: "Proxmox HTTP request failed before a response was received.",
+		retriable: false,
+	});
 });

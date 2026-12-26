@@ -98,9 +98,10 @@ test("rechecks before each raw dispatch and stops on synthetic revocation", asyn
 	const reply = executePortainerRequestCall(
 		{
 			...config,
-			beforeRequest: async () => {
+			dispatch: async (start) => {
 				calls.push("check");
 				if (++checks === 2) controller.abort(reason);
+				return start();
 			},
 		},
 		{
@@ -131,4 +132,37 @@ test("keeps Docker's already-started response for an authorised container start"
 	);
 	assert.equal(reply.mode, "single");
 	assert.equal(reply.response.status, 304);
+});
+
+test("a transient reset permits a new approval, whose refusal escapes the batch", async () => {
+	let approvals = 0;
+	let sends = 0;
+	const refused = new Error("Saved connection changed");
+	const reply = executePortainerRequestCall(
+		{
+			...config,
+			dispatch: async (start) => {
+				if (++approvals === 2) throw refused;
+				const request = start();
+				assert.equal(sends, 1, "transport started in the approval callback");
+				return request;
+			},
+		},
+		{
+			requests: [{ path: "/api/status" }, { path: "/api/endpoints" }],
+			retries: 1,
+			retry_delay_ms: 0,
+			throttle_ms: 0,
+			fail_fast: false,
+		},
+		{
+			transport: async () => {
+				sends += 1;
+				throw Object.assign(new Error("Synthetic connection reset"), { code: "ECONNRESET" });
+			},
+		},
+	);
+	await assert.rejects(reply, (error) => error === refused);
+	assert.equal(approvals, 2);
+	assert.equal(sends, 1);
 });

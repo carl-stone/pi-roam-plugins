@@ -105,9 +105,10 @@ export async function runOutboundBatch<
 						lifetime.check();
 					} catch (error) {
 						lifetime.check(); // parent cancellation or the batch deadline takes priority
-						if (attemptCount === 0) throw new Error(`${service} API request could not be dispatched.`);
+						// An authority refusal is not an outcome of an earlier dispatch.
+						if (attemptCount === priorAttempts) throw error;
 						const info = args.describeError(error);
-						const retriable = attemptCount > priorAttempts && item.method === "GET" && info?.retriable === true;
+						const retriable = item.method === "GET" && info?.retriable === true;
 						if (retriable && attemptCount <= args.retries) {
 							retryWait = Math.min(
 								limits.maxWaitMs,
