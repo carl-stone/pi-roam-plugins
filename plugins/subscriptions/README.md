@@ -16,7 +16,7 @@ In the session pane, **Send to Agent** previews the active provider’s quota pe
 
 ## Check the active account in the sidebar
 
-Open the ring beside **Inbox** to see how much of the current allowance remains. The ring stays visible when you collapse the sidebar or hide its account list.
+Open the ring beside **Inbox** to see how much of the current allowance remains. The ring stays visible when you collapse the sidebar or hide its account list. Its popover names the allowance shown. It normally shows the primary window, switching if another window has reached its limit or is forecast to run out sooner. After a scheduled reset, the last reading remains until the provider confirms the new one.
 
 [![Dark-mode sidebar with the footer gauge expanded beside Inbox. The popover shows 36% of Kiteforge AI’s current allowance left and $48.60 in Mint Lantern credit.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/subscriptions-footer.png)
 
@@ -29,13 +29,14 @@ Choose **Show in sidebar** or **Hide in sidebar** in the footer, or change **Sho
 Pi Roam finds configured model providers (`ModelProvider` things) in Global and other workspaces. It uses their `ProviderMark` icons to identify accounts.
 
 - GitHub Copilot and OpenCode Go report subscription limits. Anthropic and xAI require a subscription OAuth sign-in.
+- Mistral reports the monthly API allowance, separate from Vibe and prepaid credits. Its billing endpoint is in beta and may refuse your API key.
 - Radius, OpenRouter, DeepSeek, Moonshot AI and Moonshot AI CN report balances. Radius supports both the Global account and custom HTTPS gateways.
 - For **OpenAI** with **Sign in with ChatGPT**, select [ChatGPT usage](https://chatgpt.com/settings/usage). This opens the account signed in to ChatGPT in your browser, which may differ from the one in Pi Roam. This sign-in does not grant access to the Codex usage endpoint.
 - **OpenAI Codex** shows its own usage windows in Pi Roam. Subscriptions skips OpenAI and OpenAI Codex accounts that use API keys, including keys that override stored sign-ins.
 
 ## Refresh readings and check access
 
-The server queries providers and caches the results. Choose **Refresh subscriptions** to request an update. If a check fails, **Stale** marks the last successful reading and **Unavailable** means there is no reading to show.
+The server queries providers and caches the results. Choose **Refresh subscriptions** to request an update. If a check fails temporarily, **Stale** marks the last successful reading. An explicit refusal to read usage clears the old numbers and shows **Unavailable**.
 
 API keys and OAuth tokens stay on the server. In Code Mode, `rcarmo__subscriptions__status` returns details only for providers the session has permission to **Use**. Agents can open or close the session pane with `rcarmo__subscriptions__pane__open` and `rcarmo__subscriptions__pane__close`.
 

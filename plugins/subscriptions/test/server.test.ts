@@ -20,6 +20,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
 	fetchOpenRouterUsage,
@@ -28,6 +29,7 @@ import {
 } from "../adapters.ts";
 import { estimatedTimeToHitLimitSeconds, RailPanelPreference, usageWindowTiming } from "../contract.ts";
 import { createSubscriptionService } from "../service.ts";
+import { SubscriptionAccessError, selectSummaryWindow } from "../window-math.ts";
 
 const preferencesStub = defineFacet((host) => {
 	host.serve(Preferences, {
@@ -122,16 +124,27 @@ it("normalises payloads across all eleven Pi Roam subscription and credit usage 
 	assert.equal(copilot.plan, "enterprise");
 	assert.equal(copilot.windows[0]?.usedPercent, 71.5);
 
-	const opencode = await fetchOpenCodeGoSubscriptionUsage("oc_123", async () =>
-		jsonResponse({
+	const opencode = await fetchOpenCodeGoSubscriptionUsage("oc_123", async (url, init) => {
+		assert.equal(url, "https://opencode.ai/inference/go/v1/usage");
+		assert.equal(new Headers(init.headers).get("Authorization"), "Bearer oc_123");
+		assert.equal(init.redirect, "error");
+		return jsonResponse({
 			usage: {
-				rolling: { status: "ok", percent: 25, resetsAt: "2026-12-23T21:00:00Z" },
-				weekly: { status: "ok", percent: 12, resetsAt: "2026-12-28T00:00:00Z" },
-				monthly: { status: "ok", percent: 8, resetsAt: "2027-01-01T00:00:00Z" },
+				rolling: { status: "ok", percent: 30, resetsAt: "2026-11-21T15:00:00.000Z" },
+				weekly: { status: "rate-limited", percent: 100, resetsAt: "2026-11-23T00:00:00.000Z" },
+				monthly: { status: "ok", percent: 50, resetsAt: "2026-12-01T00:00:00.000Z" },
 			},
-		}),
+		});
+	});
+	assert.deepEqual(
+		opencode.windows.map((w) => [w.usedPercent, w.limitReached]),
+		[
+			[30, false],
+			[100, true],
+			[50, false],
+		],
 	);
-	assert.equal(opencode.windows.length, 3);
+	assert.equal(opencode.allowed, false);
 
 	const radius = await fetchRadiusUsage("rad_123", async () =>
 		jsonResponse({
@@ -199,6 +212,118 @@ it("normalises payloads across all eleven Pi Roam subscription and credit usage 
 	);
 	assert.equal(moonshotCn.balance?.currency, "CNY");
 	assert.equal(moonshotCn.balance?.available, 88);
+});
+
+it("reads only Mistral's beta API allowance, with no Vibe usage or credit balance", async () => {
+	const api = { usage_percentage: "42.5", initial_budget: "300", reset_at: "2026-08-01T00:00:00Z", currency: "EUR" };
+	const usage = await fetchMistralSubscriptionUsage("fixture-key", async (url, init) => {
+		assert.equal(url, "https://api.mistral.ai/v1/billing/budget");
+		assert.equal(init.redirect, "error");
+		const headers = new Headers(init.headers);
+		assert.equal(headers.get("Authorization"), "Bearer fixture-key");
+		assert.equal(headers.has("DashboardContextAuth"), false);
+		return jsonResponse({ api_budget: api, vibe_budget: { usage_percentage: "100" } });
+	});
+	assert.deepEqual(usage.windows, [
+		{
+			limitName: "API month",
+			meteredFeature: null,
+			kind: "primary",
+			usedPercent: 42.5,
+			durationSeconds: 31 * 86400,
+			resetsAt: "2026-08-01T00:00:00.000Z",
+			periodBasis: "calendar-month-estimate",
+		},
+	]);
+	assert.equal(usage.allowed, null);
+	assert.equal(usage.limitReached, false);
+	assert.equal(usage.balance, undefined);
+	const euro = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
+	assert.deepEqual(
+		usage.details?.map(({ value }) => value),
+		[euro.format(300), euro.format(127.5)],
+	);
+	const missingCurrency = await fetchMistralSubscriptionUsage("fixture-key", async () =>
+		jsonResponse({ api_budget: { ...api, currency: null } }),
+	);
+	assert.equal(missingCurrency.details, undefined);
+	assert.equal(missingCurrency.windows[0]?.usedPercent, 42.5);
+	for (const usage_percentage of ["", false, "101", "NaN", null]) {
+		await assert.rejects(
+			fetchMistralSubscriptionUsage("fixture-key", async () =>
+				jsonResponse({ api_budget: { ...api, usage_percentage } }),
+			),
+			/unrecognized/,
+		);
+	}
+	await assert.rejects(
+		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({ vibe_budget: api })),
+		/unrecognized/,
+	);
+	await assert.rejects(
+		fetchMistralSubscriptionUsage("fixture-key", async () => jsonResponse({}, 403)),
+		SubscriptionAccessError,
+	);
+});
+
+it("selects a confirmed exhausted or sooner forecast window without guessing a reset", () => {
+	const at = new Date("2026-12-26T08:00:00Z");
+	const after = (seconds: number) => new Date(+at + seconds * 1000).toISOString();
+	const rolling = {
+		limitName: "Rolling",
+		meteredFeature: null,
+		kind: "primary",
+		usedPercent: 25,
+		durationSeconds: 5 * 3600,
+		resetsAt: after(4 * 3600),
+	} as const;
+	const weekly = { ...rolling, limitName: "Weekly", kind: "secondary", durationSeconds: 7 * 86400 } as const;
+	const calm = { ...weekly, usedPercent: 50, resetsAt: after(3600) };
+	const forecast = { ...weekly, usedPercent: 45, resetsAt: after(7 * 86400 - 900) };
+	const exhausted = { ...weekly, usedPercent: 85, resetsAt: null, limitReached: true };
+	const due = { ...exhausted, usedPercent: 100, resetsAt: after(0) };
+	assert.equal(selectSummaryWindow([], at), undefined);
+	assert.equal(selectSummaryWindow([calm, rolling], at), rolling);
+	assert.equal(selectSummaryWindow([rolling, forecast], at), forecast);
+	assert.equal(selectSummaryWindow([rolling, forecast, exhausted], at), exhausted);
+	assert.equal(selectSummaryWindow([due, rolling], at), rolling);
+	assert.equal(selectSummaryWindow([due], at)?.usedPercent, 100, "keeps the only reading after reset is due");
+});
+
+it("keeps a reading through transient failures but clears it on revoked usage access", async () => {
+	let now = 0;
+	let status = 200;
+	const window = { status: "ok", percent: 25, resetsAt: "2026-12-23T21:00:00Z" };
+	const poll = createSubscriptionService({
+		now: () => now,
+		listAccounts: async () => [
+			{ providerId: "fixture" as ProviderId, provider: "opencode-go", accountName: "Fixture", token: "fake-token" },
+		],
+		fetcher: async () =>
+			status === 200
+				? jsonResponse({ usage: { rolling: window, weekly: window, monthly: window } })
+				: jsonResponse({ message: "Bearer fake-token" }, status),
+	});
+	const refresh = async (code: number) => {
+		status = code;
+		now += 16000;
+		const [row] = await poll(undefined, true);
+		assert.ok(row);
+		assert.doesNotMatch(JSON.stringify(row), /fake-token/);
+		return row;
+	};
+	for (const denied of [401, 403]) {
+		const fresh = await refresh(200);
+		assert.equal(fresh.usage?.windows[0]?.usedPercent, 25);
+		const stale = await refresh(503);
+		assert.equal(stale.stale, true);
+		assert.deepEqual(stale.usage, fresh.usage);
+		const refused = await refresh(denied);
+		assert.equal(refused.usage, null);
+		assert.equal(refused.stale, false);
+		assert.ok(refused.error);
+		assert.equal((await refresh(503)).usage, null, "a transient failure cannot resurrect a refused reading");
+	}
 });
 
 it("keeps ChatGPT sign-in separate from Codex usage, including on manual refresh", async () => {

@@ -10,6 +10,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
 	fetchOpenRouterUsage,
@@ -17,7 +18,7 @@ import {
 	fetchXaiSubscriptionUsage,
 } from "./adapters.ts";
 import type { SubscriptionAccount, SubscriptionProvider, SubscriptionUsage } from "./contract.ts";
-import { SubscriptionUsageError } from "./window-math.ts";
+import { SubscriptionAccessError, SubscriptionUsageError } from "./window-math.ts";
 
 interface AccountIdentity {
 	readonly providerId: ProviderId;
@@ -92,6 +93,8 @@ async function queryProvider(cred: ResolvedSubscriptionCredential, fetchUsage: F
 			return fetchOpenRouterUsage(cred.token, fetchUsage);
 		case "deepseek":
 			return fetchDeepSeekUsage(cred.token, fetchUsage);
+		case "mistral":
+			return fetchMistralSubscriptionUsage(cred.token, fetchUsage);
 		case "moonshotai":
 			return fetchMoonshotUsage(cred.token, fetchUsage, "global");
 		case "moonshotai-cn":
@@ -153,10 +156,11 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				retryMs = (err.retryAfterSeconds ?? 0) * 1000;
 			}
 			const rawMessage = err instanceof SubscriptionUsageError ? err.message : "Unable to check subscriptions.";
+			const lastReading = err instanceof SubscriptionAccessError ? null : (cached?.account.usage ?? null);
 			account = {
 				...accountIdentity(cred),
-				usage: cached?.account.usage ?? null,
-				stale: cached?.account.usage != null,
+				usage: lastReading,
+				stale: lastReading !== null,
 				error: redact(rawMessage, cred.token),
 			};
 		}

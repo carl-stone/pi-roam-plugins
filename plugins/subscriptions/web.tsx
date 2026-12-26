@@ -79,6 +79,7 @@ import { SubscriptionsPane } from "./contract.web.ts";
 import { SubscriptionsIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import { subscriptionsPlugin } from "./plugin.ts";
+import { isExhaustedWindow, selectSummaryWindow } from "./window-math.ts";
 
 const CURRENT = ["current"] as const;
 const CHOICE_MODEL = ["model"] as const;
@@ -94,6 +95,7 @@ const PROVIDER_META: Readonly<Record<SubscriptionProvider, readonly [string, str
 	openai: ["OpenAI", "ChatGPT OAuth", "pi.providers.openai" as KindName],
 	anthropic: ["Anthropic", "Subscription OAuth", "pi.providers.anthropic" as KindName],
 	xai: ["xAI", "Subscription OAuth", "pi.providers.xai" as KindName],
+	mistral: ["Mistral", "Beta API allowance", "pi.providers.mistral" as KindName],
 	radius: ["Radius", "Prepaid credits", "pi.providers.radius" as KindName],
 	"opencode-go": ["OpenCode Go", "Subscription", "pi.providers.opencode-go" as KindName],
 	openrouter: ["OpenRouter", "API credits", "pi.providers.openrouter" as KindName],
@@ -804,13 +806,16 @@ function AccountPopoverSection({
 	const markKind = account.thingKind ?? fallbackKind;
 	const { usage } = account;
 	const windows = usage?.windows ?? [];
-	const primary = windows.find((w) => w.kind === "primary") ?? windows[0];
+	const at = new Date(now);
+	const selected = selectSummaryWindow(windows, at);
 	const balance = usage?.balance;
 	const planText = usage?.plan ?? subtitle;
 
 	let headline = "–";
-	if (primary !== undefined) {
-		headline = `${fmtPercent(clampPct(100 - primary.usedPercent))} left`;
+	if (selected !== undefined) {
+		headline = isExhaustedWindow(selected, at)
+			? t("limitReachedLabel")
+			: t("allowanceLeft", fmtPercent(clampPct(100 - selected.usedPercent)));
 	} else if (balance !== undefined) {
 		headline = fmtMoney(balance.currency, balance.available);
 	} else if (account.error !== null) {
@@ -825,12 +830,20 @@ function AccountPopoverSection({
 		</>
 	);
 
-	if (primary !== undefined) {
-		const view = buildWindowView(primary, now);
+	const staleReading =
+		account.stale && usage ? (
+			<div>
+				<dt>{t("readingLabel")}</dt>
+				<dd>{t("staleReading", fmtTimestamp(usage.checkedAt))}</dd>
+			</div>
+		) : null;
+
+	if (selected !== undefined) {
+		const view = buildWindowView(selected, now);
 		const sharedPct = Math.min(view.used, view.reference);
 		const gapPct = Math.max(0, Math.max(view.used, view.reference) - sharedPct);
 		const ahead = view.used > view.reference;
-		const matchingQuota = usage?.allowances?.find((q) => q.quotaId === primary.meteredFeature);
+		const matchingQuota = usage?.allowances?.find((q) => q.quotaId === selected.meteredFeature);
 		const usedQty =
 			matchingQuota?.creditsUsed ??
 			(matchingQuota && matchingQuota.entitlement !== null && matchingQuota.remaining !== null
@@ -838,8 +851,8 @@ function AccountPopoverSection({
 				: null);
 		const usedDetail =
 			matchingQuota && matchingQuota.entitlement !== null && usedQty !== null
-				? `${fmtPercent(primary.usedPercent)} (${fmtCountCompact(usedQty)}/${fmtCountCompact(matchingQuota.entitlement)})`
-				: fmtPercent(primary.usedPercent);
+				? `${fmtPercent(selected.usedPercent)} (${fmtCountCompact(usedQty)}/${fmtCountCompact(matchingQuota.entitlement)})`
+				: fmtPercent(selected.usedPercent);
 
 		return (
 			<section className="subscriptions-pop-section" data-subscriptions-pop-account={account.providerId}>
@@ -858,6 +871,11 @@ function AccountPopoverSection({
 					{gapPct > 0 ? <span data-part={ahead ? "ahead" : "behind"} style={{ flexGrow: gapPct / 100 }} /> : null}
 				</span>
 				<dl className="subscriptions-pop-rows">
+					<div>
+						<dt>{t("allowanceLabel")}</dt>
+						<dd>{view.label}</dd>
+					</div>
+					{staleReading}
 					<div data-part="used">
 						<dt>{t("usedLabel")}</dt>
 						<dd>{usedDetail}</dd>
@@ -902,6 +920,7 @@ function AccountPopoverSection({
 				</span>
 			) : null}
 			<dl className="subscriptions-pop-rows">
+				{staleReading}
 				{balance !== undefined ? (
 					<div data-part={balance.available > 0 ? "behind" : "ahead"}>
 						<dt>{t("availableCreditLabel")}</dt>
@@ -950,7 +969,8 @@ function PermanentFootSubscriptionGauge({
 	const popup = usePopup();
 	const meta = featured && PROVIDER_META[featured.provider];
 	const windows = featured?.usage?.windows ?? [];
-	const primary = windows.find((w) => w.kind === "primary") ?? windows[0];
+	const at = new Date(now);
+	const selected = selectSummaryWindow(windows, at);
 	const balance = featured?.usage?.balance;
 
 	let ringStyle: CSSProperties;
@@ -959,11 +979,13 @@ function PermanentFootSubscriptionGauge({
 	if (!featured) {
 		ringStyle = {};
 		summaryLine = t("unmeteredActive");
-	} else if (primary !== undefined) {
-		const view = buildWindowView(primary, now);
+	} else if (selected !== undefined) {
+		const view = buildWindowView(selected, now);
 		ringStyle = view.style;
-		const remPct = clampPct(100 - primary.usedPercent);
-		summaryLine = `${featured.accountName} · ${fmtPercent(remPct)} remaining (${view.resetText})`;
+		const status = isExhaustedWindow(selected, at)
+			? t("limitReachedLabel")
+			: t("allowanceRemaining", fmtPercent(clampPct(100 - selected.usedPercent)));
+		summaryLine = `${featured.accountName} · ${view.label} · ${status} (${view.resetText})`;
 	} else if (balance !== undefined) {
 		const healthy = balance.available > 0;
 		ringStyle = {
@@ -986,6 +1008,10 @@ function PermanentFootSubscriptionGauge({
 			"--sub-gap": "var(--semantic-color-icon-secondary)",
 		} as CSSProperties;
 		summaryLine = `${featured.accountName} · ${meta?.[1]}`;
+	}
+
+	if (featured?.stale && featured.usage) {
+		summaryLine = `${summaryLine} · ${t("staleReading", fmtTimestamp(featured.usage.checkedAt))}`;
 	}
 
 	return (
