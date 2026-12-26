@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.17] - 2026-12-26
+
+- Stop the command menu silently listing every workspace model when none of your allowlisted models are offered there. It now says so, like the model picker, and only shows workspace models after you choose **Show all workspace models**.
+
 ## [0.7.16] - 2026-12-26
 
 - Show progress while loading the Session timing pane, including older entries.

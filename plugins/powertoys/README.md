@@ -30,7 +30,7 @@ The cache survives restarts. Successful entries expire after 30 days and failed 
 
 Under **Active model allowlist**, search **Available models**. Double-click a model to move it to **Allowed models**. To move all the search results, choose **Select visible** and use the arrow. You can save up to 512 models.
 
-With **Filter model picker with active model allowlist** on, the picker shows only matching models when you start a session or change models. Existing sessions and subagents keep their selected models. If none of your choices are available in a workspace, **Show all workspace models** bypasses the filter once. Clear the list or turn the filter off to see all available models again.
+With **Filter model picker with active model allowlist** on, the picker and the **Change model…** command menu show only matching models when you start a session or change models. Existing sessions and subagents keep their selected models. If none of your choices are available in a workspace, both say so instead of listing every model; **Show all workspace models** bypasses the filter once. Clear the list or turn the filter off to see all available models again.
 
 ## Monitor the Pi server
 
