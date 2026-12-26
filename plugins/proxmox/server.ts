@@ -367,12 +367,15 @@ export default defineFacet((host, self) => {
 				update: (current: StoredClusterRecord) => StoredClusterRecord,
 			) => {
 				const revision = randomUUID();
-				const changed: { transition?: { before: StoredClusterRecord; committed: StoredClusterRecord } } = {};
+				const outcome: {
+					transition?: { changed: boolean; oldToken: string | null; committed: StoredClusterRecord };
+				} = {};
 				await record.update((cur) => {
 					ctx.abortSignal?.throwIfAborted();
 					if (!cur.baseUrl) throw changedConnection();
 					const next = update(cur);
-					const committed: StoredClusterRecord = sameConnection(cur, next)
+					const changed = !sameConnection(cur, next);
+					const committed: StoredClusterRecord = !changed
 						? cur
 						: {
 								...next,
@@ -381,14 +384,22 @@ export default defineFacet((host, self) => {
 									? { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" }
 									: EMPTY_PROXMOX_HEALTH_STATUS,
 							};
-					changed.transition = { before: cur, committed };
+					// Chord settles this overlay at commit; nothing read from it may escape the updater.
+					outcome.transition = {
+						changed,
+						oldToken: cur.secretToken,
+						committed: {
+							...committed,
+							status: { ...committed.status },
+							pendingSealed: committed.pendingSealed ? { ...committed.pendingSealed } : null,
+						},
+					};
 					return committed;
 				}, ctx);
-				const transition = changed.transition;
+				const transition = outcome.transition;
 				if (!transition) throw changedConnection();
-				const { before, committed } = transition;
-				if (before !== committed) invalidate();
-				return { committed, oldToken: before.secretToken };
+				if (transition.changed) invalidate();
+				return { committed: transition.committed, oldToken: transition.oldToken };
 			};
 
 			const bindLegacyCredential = async (

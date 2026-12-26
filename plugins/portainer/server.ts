@@ -366,12 +366,15 @@ export default defineFacet((host, self) => {
 				update: (current: StoredEndpointRecord) => StoredEndpointRecord,
 			) => {
 				const revision = randomUUID();
-				const changed: { transition?: { before: StoredEndpointRecord; committed: StoredEndpointRecord } } = {};
+				const outcome: {
+					transition?: { changed: boolean; oldToken: string | null; committed: StoredEndpointRecord };
+				} = {};
 				await record.update((cur) => {
 					ctx.abortSignal?.throwIfAborted();
 					if (!cur.baseUrl) throw changedConnection();
 					const next = update(cur);
-					const committed: StoredEndpointRecord = sameConnection(cur, next)
+					const changed = !sameConnection(cur, next);
+					const committed: StoredEndpointRecord = !changed
 						? cur
 						: {
 								...next,
@@ -380,14 +383,22 @@ export default defineFacet((host, self) => {
 									? { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" }
 									: EMPTY_PORTAINER_HEALTH_STATUS,
 							};
-					changed.transition = { before: cur, committed };
+					// Chord settles this overlay at commit; nothing read from it may escape the updater.
+					outcome.transition = {
+						changed,
+						oldToken: cur.secretToken,
+						committed: {
+							...committed,
+							status: { ...committed.status },
+							pendingSealed: committed.pendingSealed ? { ...committed.pendingSealed } : null,
+						},
+					};
 					return committed;
 				}, ctx);
-				const transition = changed.transition;
+				const transition = outcome.transition;
 				if (!transition) throw changedConnection();
-				const { before, committed } = transition;
-				if (before !== committed) invalidate();
-				return { committed, oldToken: before.secretToken };
+				if (transition.changed) invalidate();
+				return { committed: transition.committed, oldToken: transition.oldToken };
 			};
 
 			const bindLegacyCredential = async (
