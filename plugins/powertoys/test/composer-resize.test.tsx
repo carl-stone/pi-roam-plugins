@@ -1,15 +1,15 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny } from "@earendil-works/pi-roam/v1";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import {
-	COMPOSER_HEIGHT_STORAGE_KEY,
 	ComposerResizePreference,
 	FocusTitlePreference,
 	formatFocusDocumentTitle,
@@ -295,7 +295,7 @@ function Root() {
 		<>
 			<span data-powertoys-timing-opens={timingSide?.slot === "side" ? timingSide.opens : "none"} hidden />
 			<div data-composer-field="">
-				<textarea aria-label="Message" data-message="" />
+				<textarea aria-label="Message" data-message="" style={{ boxSizing: "border-box", height: 34 }} />
 			</div>
 			{Page === undefined ? null : <Page />}
 		</>
@@ -314,18 +314,14 @@ function StandaloneTimingPane() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
 async function mountPowertoysPage(options?: {
 	readonly requests?: string[];
 	readonly renderTimingPane?: boolean;
 	readonly customTimingPage?: TimingPage;
 }) {
-	localStorage.removeItem(COMPOSER_HEIGHT_STORAGE_KEY);
-	delete document.documentElement.dataset.powertoysHideInvite;
 	document.title = "Pi";
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			...(options?.requests ? { as: { person: ids.person("owner"), name: "Alex", owner: true } } : {}),
 			tree: {
@@ -419,21 +415,6 @@ async function mountPowertoysPage(options?: {
 	page.render(options?.renderTimingPane ? <StandaloneTimingPane /> : <Root />);
 	return page;
 }
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	localStorage.removeItem(COMPOSER_HEIGHT_STORAGE_KEY);
-	localStorage.clear();
-	delete document.documentElement.dataset.powertoysHideInvite;
-	document.title = "Pi";
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
 
 it("renders PowerToys preferences, resizes the composer, and tears down cleanly", async () => {
 	const activePage = await mountPowertoysPage();
@@ -670,10 +651,15 @@ it("elides middle rows behind a clickable horizontal sawtooth zigzag band and ex
 	const axis = document.querySelector("[data-timing-axis-svg]")!.parentElement!;
 	const zoomIn = document.querySelector<HTMLButtonElement>("[data-timing-zoom-in]")!;
 	const labelX = () => document.querySelector("[data-timing-elision] text")?.getAttribute("x");
-	// The actual grid column can be narrower than the estimated width (JSDOM has no layout).
-	Object.defineProperty(chart, "clientWidth", { configurable: true, value: 146 });
+	// Make the browser's scrollports narrower than the pane's estimated chart width.
+	chart.style.inlineSize = "146px";
+	axis.style.inlineSize = "146px";
+	assert.equal(chart.clientWidth, 146);
 	fireEvent.click(zoomIn);
-	await waitFor(() => assert.equal(labelX(), "73"));
+	await waitFor(() => {
+		assert.equal(document.querySelector("[data-timing-scale]")?.textContent, "1.5×");
+		assert.equal(labelX(), "73");
+	});
 	chart.scrollLeft = 240;
 	fireEvent.scroll(chart);
 	await waitFor(() => {
@@ -681,7 +667,7 @@ it("elides middle rows behind a clickable horizontal sawtooth zigzag band and ex
 		assert.equal(labelX(), "313");
 	});
 
-	// A zoom commit can be the first time we read a new viewport width, without a scroll event.
+	// Present a new measurement without a ResizeObserver delivery: the zoom commit itself must read it.
 	Object.defineProperty(chart, "clientWidth", { configurable: true, value: 160 });
 	fireEvent.click(zoomIn);
 	await waitFor(() => assert.equal(labelX(), "320"));
@@ -779,7 +765,7 @@ it("keeps local image previews independent of public page, Markdown image and di
  <article data-transcript-answer="final"><section data-transcript-markdown><a href="https://web.site.net/">Website</a></section></article>`;
 	document.body.append(timeline);
 	const original = window.IntersectionObserver;
-	// jsdom has no layout. Explicitly mark the two fixture rows as visible.
+	// Control when the two fixture rows become visible, independently of the modal and viewport layout.
 	window.IntersectionObserver = class extends original {
 		readonly callback: IntersectionObserverCallback;
 		constructor(callback: IntersectionObserverCallback) {

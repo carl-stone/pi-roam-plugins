@@ -1,17 +1,18 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, it } from "node:test";
+import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { CommandMenuButton, useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
 import { openModalRoute, PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { waitFor } from "@testing-library/dom";
+import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
 import { type ModelAllowlistConfig, ModelAllowlistPreference } from "../contract.ts";
 import powertoysWeb from "../web.tsx";
 import { allowlistPageServices } from "./allowlist-page-services.ts";
@@ -73,12 +74,6 @@ function Root({
 	);
 }
 
-let page: PageStandIns | undefined;
-afterEach(async () => {
-	await page?.close(context);
-	page = undefined;
-});
-
 async function mount(options?: {
 	readonly settings?: boolean;
 	readonly pref?: ModelAllowlistConfig;
@@ -87,7 +82,7 @@ async function mount(options?: {
 	readonly value?: ModelChoice;
 	readonly onChange?: (choice: ModelChoice) => void;
 }) {
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			address: options?.settings ? settingsRoute : "/",
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
@@ -143,17 +138,23 @@ const groupIds = (scope: ParentNode) =>
 const modelIds = (scope: ParentNode) =>
 	Array.from(scope.querySelectorAll("[data-providers-model]"), (el) => el.getAttribute("data-providers-model")).sort();
 
-function expectLastWrite(activePage: PageStandIns, value: ModelAllowlistConfig) {
-	const writes = activePage.log.calls.filter((call) => call.contract === MyPreferences.name && call.method === "set");
-	assert.deepEqual(writes.at(-1), {
+const writes = (page: FixturePage) =>
+	page.calls.log.filter((call) => call.contract === MyPreferences.name && call.method === "set");
+const readAllowlist = (page: FixturePage) => page.readPreference(ModelAllowlistPreference);
+
+async function expectLastWrite(page: FixturePage, value: ModelAllowlistConfig) {
+	const stored = { version: ModelAllowlistPreference.version, value };
+	await page.loaded();
+	assert.deepEqual(await readAllowlist(page), stored);
+	assert.deepEqual(writes(page).at(-1), {
 		contract: MyPreferences.name,
 		method: "set",
 		params: { key: ModelAllowlistPreference.name },
-		args: { version: ModelAllowlistPreference.version, value },
+		args: [stored],
 	});
 }
 
-async function openPicker(activePage: PageStandIns) {
+async function openPicker(activePage: FixturePage) {
 	await activePage.user.click(await waitFor(() => required(triggerSelector)));
 	return waitFor(() => required(popupSelector));
 }
@@ -182,19 +183,19 @@ it("searches the catalog in two panes, checks items without clearing the query, 
 	assert.deepEqual(groupIds(allowed), [anthropic, openai]);
 	assert.deepEqual(modelIds(available), []);
 	assert.equal(availableSearch.value, "haiku");
-	expectLastWrite(activePage, { enabled: true, models: [gptItem, haikuItem] });
+	await expectLastWrite(activePage, { enabled: true, models: [gptItem, haikuItem] });
 
 	await activePage.user.type(allowedSearch, "gpt");
 	assert.deepEqual(modelIds(allowed), [gpt.model]);
 	await activePage.user.dblClick(modelItem(allowed, gpt.model));
 	await waitFor(() => assert.deepEqual(modelIds(allowed), []));
-	expectLastWrite(activePage, { enabled: true, models: [haikuItem] });
+	await expectLastWrite(activePage, { enabled: true, models: [haikuItem] });
 	assert.equal(allowedSearch.value, "gpt");
 	await activePage.user.clear(availableSearch);
 	assert.deepEqual(groupIds(available), [anthropic, openai]);
 	await activePage.user.dblClick(modelItem(available, gpt.model));
 	await waitFor(() => assert.deepEqual(groupIds(available), [anthropic]));
-	expectLastWrite(activePage, { enabled: true, models: [haikuItem, gptItem] });
+	await expectLastWrite(activePage, { enabled: true, models: [haikuItem, gptItem] });
 	assert.deepEqual(activePage.errors, []);
 });
 
@@ -218,12 +219,12 @@ it("keeps one transfer action per direction and moves all matching models via Se
 	add.focus();
 	await activePage.user.keyboard("{Enter}");
 	await waitFor(() => assert.deepEqual(modelIds(pane("allowed")), [haiku.model, gpt.model]));
-	expectLastWrite(activePage, { enabled: true, models: [gptItem, haikuItem] });
+	await expectLastWrite(activePage, { enabled: true, models: [gptItem, haikuItem] });
 	const allowed = pane("allowed");
 	await activePage.user.click(required('[data-transfer-select-toggle="allowed"]', allowed));
 	await activePage.user.click(remove);
 	await waitFor(() => assert.deepEqual(modelIds(allowed), []));
-	expectLastWrite(activePage, { enabled: true, models: [] });
+	await expectLastWrite(activePage, { enabled: true, models: [] });
 });
 
 it("filters the shared ModelPicker and preserves the existing non-allowlisted choice while preferences change", async () => {
@@ -253,7 +254,7 @@ it("filters the shared ModelPicker and preserves the existing non-allowlisted ch
 	assert.equal(checkbox.getAttribute("aria-checked"), "true");
 	await activePage.user.click(checkbox);
 	await waitFor(() => assert.equal(checkbox.getAttribute("aria-checked"), "false"));
-	expectLastWrite(activePage, { enabled: false, models: [haikuItem] });
+	await expectLastWrite(activePage, { enabled: false, models: [haikuItem] });
 	await activePage.user.keyboard("{Escape}");
 	await waitFor(() => assert.ok(document.querySelector("[data-powertoys-model-allowlist]") === null));
 	popup = await openPicker(activePage);
@@ -275,7 +276,7 @@ it("filters the shared ModelPicker and preserves the existing non-allowlisted ch
 	await activePage.user.clear(allowedSearch);
 	await activePage.user.click(required('[data-transfer-select-toggle="allowed"]'));
 	await activePage.user.click(required("[data-transfer-remove]"));
-	await waitFor(() => expectLastWrite(activePage, { enabled: true, models: [] }));
+	await expectLastWrite(activePage, { enabled: true, models: [] });
 	await waitFor(() => assert.ok(pane("allowed").querySelector('[data-transfer-empty="allowed"]') !== null));
 	await activePage.user.keyboard("{Escape}");
 	await waitFor(() => assert.ok(document.querySelector("[data-powertoys-model-allowlist]") === null));
@@ -287,6 +288,7 @@ it("filters the shared ModelPicker and preserves the existing non-allowlisted ch
 
 it("offers a one-opening workspace fallback without changing the saved allowlist", async () => {
 	const activePage = await mount({ pref: { enabled: true, models: [haikuItem] }, workspaceModels: [openaiRow] });
+	const baseline = await readAllowlist(activePage);
 	const popup = await openPicker(activePage);
 	await waitFor(() => required("[data-powertoys-allowlist-empty-workspace]", popup));
 	assert.deepEqual(modelIds(popup), []);
@@ -294,7 +296,8 @@ it("offers a one-opening workspace fallback without changing the saved allowlist
 	await waitFor(() => assert.deepEqual(modelIds(popup), [gpt.model]));
 	assert.deepEqual(groupIds(popup), [openai]);
 	assert.ok(popup.querySelector("[data-powertoys-allowlist-empty-workspace]") === null);
-	assert.ok(!activePage.log.calls.some((call) => call.contract === MyPreferences.name && call.method === "set"));
+	assert.deepEqual(writes(activePage), []);
+	assert.deepEqual(await readAllowlist(activePage), baseline);
 	await activePage.user.keyboard("{Escape}");
 	await waitFor(() => assert.ok(document.querySelector(popupSelector) === null));
 	const reopened = await openPicker(activePage);
@@ -310,7 +313,8 @@ function commandChoice(label: string): HTMLElement {
 	return matches[0]!;
 }
 
-async function openModelCommand(activePage: PageStandIns, title = "Change model…") {
+async function openModelCommand(activePage: FixturePage, title = "Change model…") {
+	await activePage.loaded();
 	await activePage.user.click(await activePage.screen.findByRole("button", { name: "Search Pi" }));
 	await activePage.user.click(await waitFor(() => commandChoice(title)));
 }
@@ -322,6 +326,7 @@ it("does not silently bypass the allowlist in the built-in Change model command"
 		commandModels: [openaiRow],
 		onChange: (choice) => picks.push(choice),
 	});
+	const baseline = await readAllowlist(activePage);
 	await openModelCommand(activePage);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /None of your allowlisted models/));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
@@ -336,14 +341,17 @@ it("does not silently bypass the allowlist in the built-in Change model command"
 	await openModelCommand(activePage);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /None of your allowlisted models/));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
-	assert.ok(!activePage.log.calls.some((call) => call.contract === MyPreferences.name && call.method === "set"));
+	assert.deepEqual(writes(activePage), []);
+	assert.deepEqual(await readAllowlist(activePage), baseline);
 	assert.deepEqual(activePage.errors, []);
 });
 
 it("lists only allowlisted models in the built-in Change model command", async () => {
 	const activePage = await mount({ pref: { enabled: true, models: [haikuItem] }, commandModels: modelRows });
 	await openModelCommand(activePage);
-	await waitFor(() => assert.match(document.body.textContent ?? "", new RegExp(haiku.name)));
+	// The chooser first holds the allowlist when it opens; wait for its real preference before checking which rows are absent.
+	await activePage.loaded();
+	assert.match(document.body.textContent ?? "", new RegExp(haiku.name));
 	assert.doesNotMatch(document.body.textContent ?? "", new RegExp(sonnet.name));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
 	assert.doesNotMatch(document.body.textContent ?? "", /None of your allowlisted models/);
@@ -356,7 +364,7 @@ it("also filters a command page that renders ModelChoices directly", async () =>
 	await activePage.screen.findByText(/None of your allowlisted models/);
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
 	await activePage.user.click(commandChoice("Edit model allowlist…"));
-	await waitFor(() => assert.match(activePage.history.url, /modal=pi\.chrome\.me\/powertoys/));
+	await waitFor(() => assert.match(location.href, /modal=pi\.chrome\.me\/powertoys/));
 	assert.deepEqual(activePage.errors, []);
 });
 
@@ -383,7 +391,8 @@ it("uses current workspace offers and callback while the Change model command me
 
 it("keeps Thinking level available on the current model even if it is not allowlisted", async () => {
 	const picks: ModelChoice[] = [];
-	const value: ModelChoice = { provider: openai, model: gpt.model, thinking: "medium" };
+	// Start on an offered level so picking high is a change, not a click on the clamped current level.
+	const value: ModelChoice = { provider: openai, model: gpt.model, thinking: "off" };
 	const activePage = await mount({
 		pref: { enabled: true, models: [haikuItem] },
 		commandModels: modelRows,

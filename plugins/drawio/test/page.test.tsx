@@ -4,7 +4,6 @@ import { allow, constant, BACKGROUND_CONTEXT as ctx, deny, forbidden } from "@ea
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FileViewers, type ViewedFile, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { waitFor, within } from "@testing-library/dom";
@@ -15,6 +14,7 @@ import {
 	tabArea,
 } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import {
 	type DiagramSnapshot,
 	type DiagramTarget,
@@ -95,7 +95,7 @@ function pageFor(
 	writes: { content: string; expected: string }[],
 	standIns: readonly StandIn[] = [],
 ) {
-	return pageStandIns(
+	return fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -133,7 +133,7 @@ function pageFor(
 }
 
 function broadcast(data: string, origin: string, source: Window | null, ports: MessagePort[] = []) {
-	// Use a real Node MessageChannel for the bound protocol; emulate the sandboxed document's initial delivery.
+	// Use a real browser MessageChannel; emulate only the sandboxed document's initial delivery.
 	const event = new Event("message");
 	Object.defineProperties(event, {
 		data: { value: data },
@@ -154,8 +154,26 @@ async function connect(loadDetails?: Record<string, unknown>) {
 	assert.equal(iframe.getAttribute("referrerpolicy"), "no-referrer");
 	const channel = new MessageChannel();
 	const all: Record<string, unknown>[] = [];
-	channel.port1.onmessage = ({ data }) => all.push(JSON.parse(data));
+	channel.port1.onmessage = ({ data }) => {
+		const message = JSON.parse(data);
+		if (message.event !== "test-checkpoint") all.push(message);
+	};
 	const send = (msg: Record<string, unknown>) => channel.port1.postMessage(JSON.stringify(msg));
+	// A round trip through the same FIFO drains preceding messages in both directions.
+	const checkpoint = JSON.stringify({ event: "test-checkpoint" });
+	const flush = () =>
+		new Promise<void>((resolve) => {
+			const answer = ({ data }: MessageEvent) => {
+				if (data !== checkpoint) return;
+				channel.port1.removeEventListener("message", answer);
+				resolve();
+			};
+			channel.port1.addEventListener("message", answer);
+			channel.port1.postMessage(checkpoint);
+		});
+	channel.port2.addEventListener("message", ({ data }) => {
+		if (data === checkpoint) channel.port2.postMessage(checkpoint);
+	});
 	const ack = JSON.stringify({ event: "drawio-connect", token });
 	broadcast(ack, "null", window, [channel.port2]);
 	broadcast(ack, location.origin, iframe.contentWindow, [channel.port2]);
@@ -168,6 +186,7 @@ async function connect(loadDetails?: Record<string, unknown>) {
 	await waitFor(() => assert.ok(document.querySelector('[data-drawio-status="ready"]')));
 	return {
 		send,
+		flush,
 		image: (response: Record<string, unknown>) => channel.port1.postMessage(response),
 		all,
 		close: () => {
@@ -281,7 +300,8 @@ it("binds one opaque iframe, saves, and blocks further writes after a conflict",
 			assert.deepEqual(writes[1], { content: xml, expected: "c".repeat(64) });
 			assert.ok(save.disabled);
 			port.send({ event: "save", xml });
-			await new Promise((resolve) => setTimeout(resolve, 30));
+			await port.flush();
+			await page.loaded();
 			assert.equal(writes.length, 2);
 			const previousFrame = document.querySelector("iframe");
 			const opensBeforeReload = opens;
@@ -304,45 +324,59 @@ it("binds one opaque iframe, saves, and blocks further writes after a conflict",
 	}
 });
 
-it("regenerates native SVG with a correlated export response; read-only frames cannot write", async () => {
-	for (const writable of [true, false]) {
-		const writes: { content: string; expected: string }[] = [];
-		const page = await pageFor(async () => ({ writable, xml, revision, frame }), writes);
+it("regenerates native SVG with a correlated export response and preserves newer edits", async () => {
+	const writes: { content: string; expected: string }[] = [];
+	const page = await pageFor(async () => ({ writable: true, xml, revision, frame }), writes);
+	try {
+		page.render(<Viewer file={fileNamed("test.dio.svg")} />);
+		const port = await connect();
 		try {
-			page.render(<Viewer file={fileNamed("test.dio.svg")} />);
-			const port = await connect();
-			try {
-				port.send({ event: "save", xml });
-				if (writable) {
-					const request = await waitFor(() => {
-						const req = port.all.find(({ action }) => action === "export");
-						assert.ok(req);
-						return req;
-					});
-					assert.equal(request.format, "xmlsvg");
-					assert.ok(page.screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled);
-					port.send({ event: "export", format: "svg", message: { piSaveId: 99 }, data: "ignored" });
-					assert.deepEqual(writes, []);
-					port.send({ event: "autosave", xml }); // A new edit while the SVG snapshot was rendering.
-					port.send({ event: "export", format: "svg", message: request, data: "<svg/>" });
-					await waitFor(() => {
-						assert.deepEqual(writes, [{ content: "<svg/>", expected: revision }]);
-						assert.ok(document.querySelector('[data-drawio-status="unsaved"]'));
-					});
-				} else {
-					assert.match(document.body.textContent ?? "", /Read only/);
-					assert.equal(port.all[0]?.autosave, 0);
-					await new Promise((resolve) => setTimeout(resolve, 30));
-					assert.deepEqual(writes, []);
-					assert.equal(port.all.length, 1);
-				}
-				assert.deepEqual(page.errors, []);
-			} finally {
-				port.close();
-			}
+			port.send({ event: "save", xml });
+			const request = await waitFor(() => {
+				const req = port.all.find(({ action }) => action === "export");
+				assert.ok(req);
+				return req;
+			});
+			assert.equal(request.format, "xmlsvg");
+			assert.ok(page.screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled);
+			port.send({ event: "export", format: "svg", message: { piSaveId: 99 }, data: "ignored" });
+			await port.flush();
+			assert.deepEqual(writes, []);
+			port.send({ event: "autosave", xml }); // A new edit while the SVG snapshot was rendering.
+			port.send({ event: "export", format: "svg", message: request, data: "<svg/>" });
+			await waitFor(() => {
+				assert.deepEqual(writes, [{ content: "<svg/>", expected: revision }]);
+				assert.ok(document.querySelector('[data-drawio-status="unsaved"]'));
+			});
+			assert.deepEqual(page.errors, []);
 		} finally {
-			await page.close(ctx);
+			port.close();
 		}
+	} finally {
+		await page.close(ctx);
+	}
+});
+
+it("does not export or write a native SVG when a read-only frame requests a save", async () => {
+	const writes: { content: string; expected: string }[] = [];
+	const page = await pageFor(async () => ({ writable: false, xml, revision, frame }), writes);
+	try {
+		page.render(<Viewer file={fileNamed("test.dio.svg")} />);
+		const port = await connect();
+		try {
+			assert.match(document.body.textContent ?? "", /Read only/);
+			assert.equal(port.all[0]?.autosave, 0);
+			port.send({ event: "save", xml });
+			await port.flush();
+			await page.loaded();
+			assert.deepEqual(writes, []);
+			assert.equal(port.all.length, 1);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			port.close();
+		}
+	} finally {
+		await page.close(ctx);
 	}
 });
 
@@ -470,18 +504,28 @@ it("keeps Source for ordinary SVG and previews only through an inert image", asy
 	const page = await pageFor(async () => {
 		throw new Error("Plain SVG must not call DrawioService");
 	}, []);
-	const fetch = test.mock.method(
-		globalThis,
-		"fetch",
-		async () => new Response("<svg><script>alert(1)</script></svg>"),
-	);
-	const blob = test.mock.method(URL, "createObjectURL", () => "blob:drawio-test");
-	try {
-		page.render(<Viewer file={fileNamed("plain.svg")} />);
-		await waitFor(() =>
-			assert.equal(document.querySelector("img.drawio-image")?.getAttribute("src"), "blob:drawio-test"),
+	const file = fileNamed("plain.svg");
+	const sourceUrl = await file.url("once", ctx);
+	const fetch = globalThis.fetch;
+	let fetches = 0;
+	test.mock.method(globalThis, "fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+		if (input !== sourceUrl) return fetch(input, init);
+		fetches++;
+		return Promise.resolve(
+			new Response(
+				'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><script>throw new Error("SVG script must not run")</script></svg>',
+			),
 		);
-		assert.equal(fetch.mock.callCount(), 1);
+	});
+	const blob = test.mock.method(URL, "createObjectURL");
+	try {
+		page.render(<Viewer file={file} />);
+		await waitFor(() => {
+			const img = document.querySelector<HTMLImageElement>("img.drawio-image");
+			assert.match(img?.src ?? "", /^blob:/);
+			assert.equal(img?.naturalWidth, 1);
+		});
+		assert.equal(fetches, 1);
 		assert.equal(blob.mock.callCount(), 1);
 		assert.equal(document.querySelector("[data-holds]")?.getAttribute("data-holds"), "text");
 		assert.ok(document.querySelector("iframe, svg script") === null);
@@ -515,7 +559,7 @@ it("closes the exact background Draw.io path carried in one encoded segment", as
 	const { tabs, closed } = tabArea(sidePaneId(part, similar), [selectedId]);
 
 	let emit: ((value: { id: number; target: string }) => void) | undefined;
-	const closePage = await pageStandIns(
+	const closePage = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
