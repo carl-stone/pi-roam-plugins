@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.0] - 2026-12-26
+
+- Edit supported YAML properties in **View** and apply changes to the draft before saving. Add and remove individual list items without rewriting untouched values or comments. Date and time edits keep the original timestamp precision and offset.
+- An open property form blocks agent close requests and must be applied or cancelled before **Save**, switching to source, reverting or reloading. Use source **Edit** for complex YAML and TOML.
+
 ## [0.5.10] - 2026-12-26
 
 - Show progress while opening a file in the Editor pane.
