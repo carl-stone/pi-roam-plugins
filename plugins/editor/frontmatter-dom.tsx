@@ -11,7 +11,7 @@ import {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function FieldTypeIcon({ kind }: { readonly kind: FrontmatterFieldKind }) {
+export function FrontmatterFieldIcon({ kind }: { readonly kind: FrontmatterFieldKind }) {
 	switch (kind) {
 		case "tags":
 			return (
@@ -49,6 +49,23 @@ function FieldTypeIcon({ kind }: { readonly kind: FrontmatterFieldKind }) {
 				</svg>
 			);
 		case "date":
+			return (
+				<svg
+					aria-hidden="true"
+					fill="none"
+					height="14"
+					stroke="currentColor"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+					strokeWidth="1.5"
+					viewBox="0 0 16 16"
+					width="14"
+				>
+					<rect height="11" rx="2" width="12" x="2" y="3" />
+					<path d="M5 1.75V4M11 1.75V4M2 6.5h12" />
+				</svg>
+			);
+		case "datetime":
 			return (
 				<svg
 					aria-hidden="true"
@@ -151,13 +168,13 @@ function CalendarIcon() {
 	);
 }
 
-function renderEntryValueReact(entry: FrontmatterEntry) {
+export function renderFrontmatterEntryValue(entry: FrontmatterEntry) {
 	if (Array.isArray(entry.value)) {
 		if (entry.value.length === 0) return <span data-editor-frontmatter-empty="">—</span>;
 		return (
 			<span data-editor-frontmatter-pills="">
-				{entry.value.map((item) => (
-					<span data-editor-frontmatter-pill="" key={item}>
+				{entry.value.map((item, index) => (
+					<span data-editor-frontmatter-pill="" key={`${index}-${item}`}>
 						{item}
 					</span>
 				))}
@@ -166,7 +183,7 @@ function renderEntryValueReact(entry: FrontmatterEntry) {
 	}
 	const scalar = String(entry.value);
 	if (!scalar) return <span data-editor-frontmatter-empty="">—</span>;
-	if (entry.kind === "date") {
+	if (entry.kind === "date" || entry.kind === "datetime") {
 		return (
 			<span data-editor-frontmatter-date="">
 				<span>{formatFrontmatterDate(scalar)}</span>
@@ -209,11 +226,11 @@ export function FrontmatterProperties({ frontmatter }: { readonly frontmatter: P
 					<div data-editor-frontmatter-row="" key={entry.key}>
 						<dt data-editor-frontmatter-key="">
 							<span data-editor-frontmatter-icon="">
-								<FieldTypeIcon kind={entry.kind} />
+								<FrontmatterFieldIcon kind={entry.kind} />
 							</span>
 							<span data-editor-frontmatter-label="">{entry.key}</span>
 						</dt>
-						<dd data-editor-frontmatter-value="">{renderEntryValueReact(entry)}</dd>
+						<dd data-editor-frontmatter-value="">{renderFrontmatterEntryValue(entry)}</dd>
 					</div>
 				))}
 			</dl>
@@ -264,6 +281,17 @@ function createTypeIconDom(doc: Document, kind: FrontmatterFieldKind): SVGSVGEle
 			addDot("2.75", "12");
 			break;
 		case "date": {
+			const r = doc.createElementNS(SVG_NS, "rect");
+			r.setAttribute("x", "2");
+			r.setAttribute("y", "3");
+			r.setAttribute("width", "12");
+			r.setAttribute("height", "11");
+			r.setAttribute("rx", "2");
+			svg.appendChild(r);
+			addPath("M5 1.75V4M11 1.75V4M2 6.5h12");
+			break;
+		}
+		case "datetime": {
 			const c = doc.createElementNS(SVG_NS, "circle");
 			c.setAttribute("cx", "8");
 			c.setAttribute("cy", "8");
@@ -362,7 +390,7 @@ export function buildFrontmatterDomElement(doc: Document, frontmatter: ParsedFro
 			const scalar = String(entry.value);
 			if (!scalar) {
 				dd.textContent = "—";
-			} else if (entry.kind === "date") {
+			} else if (entry.kind === "date" || entry.kind === "datetime") {
 				const dateWrap = doc.createElement("span");
 				dateWrap.setAttribute("data-editor-frontmatter-date", "");
 				const txt = doc.createElement("span");

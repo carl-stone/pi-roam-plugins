@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.0] - 2026-12-26
+
+- Edit Markdown frontmatter as Obsidian-style properties in **View** mode when the file is writable: click a value to edit it with a typed control (text, number, checkbox, date, date and time, tags or list pills), rename or remove properties, and add new properties — including to files with no frontmatter yet. Edits preserve untouched YAML lines, comments, quoting and the document body, and save through the usual draft, **Save** and conflict flow. Complex YAML and TOML frontmatter stay read-only as properties with a notice to edit the raw text in **Edit** mode. Date-only values now show a calendar icon and date-time values a clock icon.
+
 ## [0.5.10] - 2026-12-26
 
 - Show progress while opening a file in the Editor pane.

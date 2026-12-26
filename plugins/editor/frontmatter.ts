@@ -1,7 +1,7 @@
 // Pure YAML (`---`) and TOML (`+++`) Markdown frontmatter parser, Obsidian property type
 // classifier, and Shiki-aligned YAML tokenizer for `rcarmo.editor`.
 
-export type FrontmatterFieldKind = "tags" | "list" | "date" | "checkbox" | "number" | "link" | "text";
+export type FrontmatterFieldKind = "tags" | "list" | "date" | "datetime" | "checkbox" | "number" | "link" | "text";
 
 export interface FrontmatterEntry {
 	readonly key: string;
@@ -51,24 +51,71 @@ export function normalizeEditorLanguage(fileName: string, detected: string | und
 
 function unquoteScalar(raw: string): string {
 	const trimmed = raw.trim();
-	if (
-		(trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-		(trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-	) {
-		return trimmed.slice(1, -1);
+	const quote = trimmed[0];
+	if (quote === '"' || quote === "'") {
+		// A quoted scalar may carry a trailing comment: `title: "Quoted: title" # note`.
+		let i = 1;
+		while (i < trimmed.length) {
+			const ch = trimmed[i]!;
+			if (quote === '"' && ch === "\\") {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) {
+				if (quote === "'" && trimmed[i + 1] === "'") {
+					i += 2;
+					continue;
+				}
+				break;
+			}
+			i += 1;
+		}
+		if (i < trimmed.length) {
+			const token = trimmed.slice(0, i + 1);
+			if (quote === "'") return token.slice(1, -1).replaceAll("''", "'");
+			try {
+				return JSON.parse(token) as string;
+			} catch {
+				return token.slice(1, -1);
+			}
+		}
+		return trimmed;
 	}
-	return trimmed;
+	return trimmed.replace(/\s+#.*$/, "");
+}
+
+/** Splits a flow list body on commas outside quotes; null on nesting or unterminated quotes. */
+export function splitFrontmatterFlowItems(inner: string): string[] | null {
+	const items: string[] = [];
+	let quote: string | null = null;
+	let start = 0;
+	for (let i = 0; i < inner.length; i += 1) {
+		const ch = inner[i]!;
+		if (quote) {
+			if (quote === '"' && ch === "\\") i += 1;
+			else if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === '"' || ch === "'") quote = ch;
+		else if (ch === "[" || ch === "{" || ch === "]" || ch === "}") return null;
+		else if (ch === ",") {
+			items.push(inner.slice(start, i));
+			start = i + 1;
+		}
+	}
+	if (quote) return null;
+	items.push(inner.slice(start));
+	return items;
 }
 
 function parseInlineBracketList(raw: string): string[] | null {
-	const trimmed = raw.trim();
+	const trimmed = raw.trim().replace(/\]\s+#.*$/, "]");
 	if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
 	const inner = trimmed.slice(1, -1).trim();
 	if (!inner) return [];
-	return inner
-		.split(",")
-		.map((part) => unquoteScalar(part).replace(/^#/, "").trim())
-		.filter((part) => part.length > 0);
+	const parts = splitFrontmatterFlowItems(inner);
+	if (!parts) return null;
+	return parts.map((part) => unquoteScalar(part).trim()).filter((part) => part.length > 0);
 }
 
 export function inferFrontmatterFieldKind(key: string, value: string | readonly string[]): FrontmatterFieldKind {
@@ -76,10 +123,12 @@ export function inferFrontmatterFieldKind(key: string, value: string | readonly 
 	if (lowerKey === "tags" || lowerKey === "tag") return "tags";
 	if (typeof value !== "string") return "list";
 	const v = value.trim();
-	if (DATE_FIELD_KEYS.has(lowerKey) && v.length > 0) return "date";
-	if (ISO_DATE_RE.test(v) || SLASH_DATE_RE.test(v)) return "date";
+	const iso = ISO_DATE_RE.exec(v);
+	if (iso) return iso[4] !== undefined ? "datetime" : "date";
+	if (SLASH_DATE_RE.test(v)) return /\d:\d{2}/.test(v) ? "datetime" : "date";
+	if (DATE_FIELD_KEYS.has(lowerKey)) return "date";
 	if (/^(?:true|false)$/i.test(v)) return "checkbox";
-	if (/^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(v)) return "number";
+	if (/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(v)) return "number";
 	if (/^https?:\/\/\S+$/i.test(v)) return "link";
 	return "text";
 }

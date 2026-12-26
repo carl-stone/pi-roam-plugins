@@ -67,7 +67,7 @@ import {
 } from "./contract.ts";
 import { EditorPane, editorPaneKey } from "./contract.web.ts";
 import styles from "./editor.module.css";
-import { FrontmatterProperties } from "./frontmatter-dom.tsx";
+import { EditableFrontmatterProperties } from "./frontmatter-properties.tsx";
 import { messages } from "./messages.ts";
 
 import { mayShareExcerpt } from "./share-context.ts";
@@ -843,9 +843,14 @@ export function EditorFileViewer({
 										);
 									}}
 								>
-									{parsedFrontmatter && parsedFrontmatter.entries.length > 0 ? (
-										<FrontmatterProperties frontmatter={parsedFrontmatter} />
-									) : null}
+									<EditableFrontmatterProperties
+										markdown={draft}
+										onChange={(next) => {
+											setDraft(next);
+											if (justSaved) setJustSaved(false);
+										}}
+										writable={loaded.writable && !busy}
+									/>
 									<Markdown
 										allowedTags={githubTags}
 										components={EDITOR_MARKDOWN_COMPONENTS}
