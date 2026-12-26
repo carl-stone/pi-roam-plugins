@@ -23,14 +23,25 @@ import { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { goalsPlugin } from "./plugin.ts";
 
 export {
+	accountGoalTurn,
+	applyAgentResumeMutation,
+	applyAgentSetGoalMutation,
 	applyCheckpointMutation,
+	applyPaneSetGoalMutation,
+	budgetLimitReason,
 	buildGoalContinuationPrompt,
 	DEFAULT_MAX_NO_PROGRESS_STRIKES,
+	deriveLinkedPlanProgress,
 	emptyStoredGoalState,
 	evaluateTurnBoundary,
 	formatGoalModelLabel,
+	type GoalIdentity,
+	goalIdentityOf,
 	type LinkedPlanProgress,
 	type StoredGoalState,
+	sameGoalIdentity,
+	shouldPublishGoalSnapshot,
+	type TurnBoundaryOptions,
 } from "./engine.ts";
 export { messages } from "./messages.ts";
 

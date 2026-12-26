@@ -1,0 +1,14 @@
+[Unit]
+Description=Hydra pi-env channel
+[Service]
+# A kept pi-env terminal lives beyond the serving daemon. Keep its unit until the holder exits.
+ExitType=cgroup
+Environment=SHELL=/bin/sh
+User=pi-hydra
+WorkingDirectory=/var/lib/pi-hydra
+Environment=HOME=/var/lib/pi-hydra
+NoNewPrivileges=yes
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/local/lib/pi-hydra/run-env
