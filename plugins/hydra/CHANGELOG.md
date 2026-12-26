@@ -2,6 +2,7 @@
 
 - Connect without publishing a UDP port. Choose public or private relays independently of rendezvous discovery, or keep a direct IPv4 route.
 - Inspect accessible machines, connection paths and persistent Hour, Day and Week charts in the Hydra session pane.
+- Check the live link path and revoke pairing in machine settings without deleting the machine.
 - Guide an agent through setup and recovery with the bundled hydra-provision skill.
 - Close active channels when a machine loses its pairing. Reconnecting never repeats input from an earlier connection.
 - Upgrade, roll back or remove managed services without deleting the machine identity or remote files.

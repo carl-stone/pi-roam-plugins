@@ -1,4 +1,5 @@
-import { existsSync, watch } from "node:fs";
+import { randomInt } from "node:crypto";
+import { watch } from "node:fs";
 import { join } from "node:path";
 import {
 	allow,
@@ -9,6 +10,7 @@ import {
 	defineFacet,
 	deny,
 	forbidden,
+	int,
 	type PersonId,
 	type PiRoamPrincipal,
 	str,
@@ -22,6 +24,7 @@ import {
 	ServerRuntime,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
+import * as machineConnections from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	MachineHosts,
 	machineAvailable,
@@ -31,14 +34,15 @@ import {
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
-import { Hydra } from "./contract.ts";
-import { forgetSlot, makeSlot } from "./grants.ts";
+import { Hydra, LinkPath } from "./contract.ts";
+import { forgetSlot, makeSlot, pinVersion, revokePairing } from "./grants.ts";
 import { directory, invite, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { emptyReport, followReports } from "./metrics.server.ts";
 import { LinkMetrics, type Report } from "./metrics.ts";
 import { Targets } from "./own.ts";
 import { HydraPanePreference, HydraTimeframePreference } from "./pane-contract.ts";
+import { readPath } from "./path.server.ts";
 import { hydraPlugin } from "./plugin.ts";
 
 async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
@@ -53,7 +57,7 @@ const Parent = hydraPlugin.local("parent", { version: 1, params: {}, members: { 
 const Pairing = hydraPlugin.local("pairing", {
 	version: 1,
 	params: { machine: str() },
-	members: { paired: bool(), setupMode: str() },
+	members: { paired: bool(), setupMode: str(), linkPath: LinkPath, revision: int(), pin: str() },
 });
 const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
@@ -64,21 +68,75 @@ export default defineFacet((host, self) => {
 	}));
 	host.serve(Pairing, ({ machine }, self) => {
 		const parent = self.get(Parent, {});
-		const paired = self.writable(false);
+		const snapshot = self.writable({ pin: "", revision: 0 });
+		const path = self.writable<LinkPath>("loading");
 		const mode = self.writable("");
 		self.open(
 			async () => {
-				const folder = join(parent.path.value, slotOf(machine));
-				mode.set(await setupMode(parent.path.value).catch(() => "unavailable"));
-				const refresh = () => paired.set(existsSync(join(folder, "peer")));
-				const watcher = watch(folder, refresh);
-				watcher.on("error", () => paired.set(false));
-				refresh();
-				return watcher;
+				const dir = parent.path.value;
+				const life = new AbortController();
+				let timer: ReturnType<typeof setTimeout>;
+				let running = false;
+				let changed = false;
+				async function refresh() {
+					if (life.signal.aborted) return;
+					if (running) {
+						changed = true;
+						return;
+					}
+					clearTimeout(timer);
+					running = true;
+					try {
+						const pin = pinVersion(dir, machine) ?? "";
+						if (snapshot.value.pin !== pin) {
+							snapshot.set({ pin, revision: pin ? randomInt(1, 2 ** 48 - 1) : 0 });
+							path.set(pin ? "loading" : "unpaired");
+						}
+						const next = pin ? await readPath(dir, machine, life.signal) : "unpaired";
+						if (life.signal.aborted) return;
+						if ((pinVersion(dir, machine) ?? "") !== pin) changed = true;
+						else path.set(next);
+					} catch {
+						if (!life.signal.aborted) path.set("unavailable");
+					} finally {
+						running = false;
+						if (!life.signal.aborted) {
+							const delay = changed ? 0 : 3000;
+							changed = false;
+							timer = setTimeout(() => void refresh(), delay);
+						}
+					}
+				}
+				let watcher: ReturnType<typeof watch> | undefined;
+				try {
+					watcher = watch(join(dir, slotOf(machine)), (_event, file) => {
+						if (!file || file === "peer") void refresh();
+					});
+					watcher.on("error", () => watcher?.close());
+				} catch {
+					/* polling still reports status */
+				}
+				void setupMode(dir)
+					.catch(() => "unavailable")
+					.then((value) => {
+						if (!life.signal.aborted) mode.set(value);
+					});
+				void refresh();
+				return () => {
+					life.abort();
+					clearTimeout(timer);
+					watcher?.close();
+				};
 			},
-			(watcher) => watcher.close(),
+			(stop) => stop(),
 		);
-		return { paired: self.derive([paired], ([value]) => value), setupMode: self.derive([mode], ([value]) => value) };
+		return {
+			paired: self.derive([snapshot], ([value]) => !!value.pin),
+			pin: self.derive([snapshot], ([value]) => value.pin),
+			revision: self.derive([snapshot], ([value]) => value.revision),
+			setupMode: self.derive([mode], ([value]) => value),
+			linkPath: self.derive([path], ([value]) => value),
+		};
 	});
 	thingServer(host, Hydra, {
 		policy: { restrict: {} },
@@ -88,13 +146,36 @@ export default defineFacet((host, self) => {
 		},
 		implement: ({ thing, self, caller }) => {
 			const parent = self.get(Parent, {});
-			const { paired, setupMode: mode } = self.get(Pairing, { machine: thing });
+			const { paired, setupMode: mode, linkPath, revision, pin } = self.get(Pairing, { machine: thing });
+			const access =
+				caller.kind === "person"
+					? self.get(OwnerAccess, { callerKey: callerKey({ ...caller, name: "" }) }).owner
+					: constant(false);
 			return {
 				paired,
 				setupMode: mode,
+				linkPath: caller.kind === "person" ? linkPath : constant("unavailable" as const),
+				pairingRevision: self.derive([access, revision], ([isOwner, value]) => (isOwner ? value : 0)),
 				status: self.derive([paired, machineStatus(self, thing)], ([ready, status]) =>
 					ready ? status : ("unavailable" as const),
 				),
+				revoke: async (expected, ctx) => {
+					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
+					const pinAtConfirmation = pin.value;
+					const stale = () => forbidden("Hydra pairing changed", { message: messages.message("pairingChanged") });
+					if (!expected || expected !== revision.value || !pinAtConfirmation) throw stale();
+					const revoked = await revokePairing(parent.path.value, thing, pinAtConfirmation, async () => {
+						// 1.10's keeper can still drop its connection via machineGone.
+						const reconnect = Reflect.get(machineConnections, "reconnectMachine") as
+							| typeof machineConnections.reconnectMachine
+							| undefined;
+						await (reconnect ?? machineGone)(thing, ctx);
+					}).catch(() => {
+						throw forbidden("Hydra revocation failed", { message: messages.message("revokeFailed") });
+					});
+					if (!revoked) throw stale();
+					return null;
+				},
 				inviteWith: async (options, ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
 					return invite(parent.path.value, thing, options);

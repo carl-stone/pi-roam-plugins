@@ -2,6 +2,7 @@ import { Button, CopyButton, Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	CheckRow,
+	ConfirmPopover,
 	ErrorLine,
 	InputRow,
 	PickRow,
@@ -22,20 +23,43 @@ import { messages } from "./messages.ts";
 import { contributeHydraPane } from "./pane-web.tsx";
 import { validOrigin } from "./relay.ts";
 
-function Status({ held }: ThingSettingsProps<typeof Hydra, readonly ["status", "paired"]>) {
+function Status({ held }: ThingSettingsProps<typeof Hydra, readonly ["linkPath"]>) {
 	const { t } = useMessages(messages);
-	return <Text>{!held.data.paired ? t("waiting") : held.data.status === "ready" ? t("ready") : t("offline")}</Text>;
+	return <Text>{t(held.data.linkPath)}</Text>;
 }
-type SetupProps = ThingSettingsProps<typeof Hydra, readonly ["paired", "setupMode"]>;
+type SetupProps = ThingSettingsProps<typeof Hydra, readonly ["paired", "setupMode", "linkPath", "pairingRevision"]>;
 
 function Settings({ thing, held, workspace, readOnly }: SetupProps) {
+	const { t } = useMessages(messages);
 	const me = useMe();
-	const pair = held.can.pair;
-	const mode = held.data.setupMode;
+	const pair = !readOnly && me?.kind === "person" && me.owner ? held.can.pair : undefined;
+	const { paired, setupMode: mode, pairingRevision: revision, linkPath } = held.data;
 	return (
 		<>
-			{!held.data.paired && !readOnly && me?.kind === "person" && me.owner && pair && mode ? (
+			<div>
+				<RowHeading>{t("linkStatus")}</RowHeading>
+				<RowNote>
+					<output aria-label={t("linkStatus")}>{t(linkPath)}</output>
+				</RowNote>
+			</div>
+			{!paired && pair && mode && linkPath === "unpaired" ? (
 				<Pairing key={`${thing}:${mode}`} mode={mode} pair={pair} />
+			) : null}
+			{paired && pair && revision ? (
+				<ConfirmPopover
+					key={revision}
+					trigger={
+						<Button hierarchy="secondary" semantic="negative">
+							{t("revoke")}
+						</Button>
+					}
+					title={t("revokeQuestion")}
+					text={t("revokeNote")}
+					act={t("revoke")}
+					onConfirm={async (ctx) => {
+						await pair.revoke(revision, ctx);
+					}}
+				/>
 			) : null}
 			<MachineSettingsExtras machine={thing} workspace={workspace} readOnly={readOnly} />
 		</>
@@ -135,8 +159,8 @@ export default defineFacet((host, self) => {
 		icon: HydraIcon,
 		views: [],
 		configuration: true,
-		status: { component: Status, read: ["status", "paired"] as const },
-		settings: { component: Settings, read: ["paired", "setupMode"] as const },
+		status: { component: Status, read: ["linkPath"] as const },
+		settings: { component: Settings, read: ["paired", "setupMode", "linkPath", "pairingRevision"] as const },
 	});
 	self.contribute(Translations, messages.translations);
 });

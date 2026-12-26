@@ -115,7 +115,7 @@ fn history(file: &File, inode: u64, time: u64, level: usize, out: &mut String) -
 }
 
 impl Link {
-    fn sample(&self, time: u64) -> anyhow::Result<()> {
+    fn sample(&self, state: &crate::state::State, id: &str, time: u64) -> anyhow::Result<()> {
         let paths = self.conn.paths();
         let Some(path) = crate::current_path(&paths) else {
             self.history.lock().unwrap().previous = None;
@@ -154,7 +154,19 @@ impl Link {
                 }
             }
         }
-        let (file, inode) = self.pin.metrics(FILE_SIZE)?;
+        // Open under the same lock as revoke. Once the fd is open, a
+        // concurrent unlink leaves this write on the retired inode only.
+        let (file, inode) = {
+            let _txn = match state.transaction() {
+                Ok(txn) => txn,
+                Err(error) if error.to_string() == "state busy" => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            if self.pin.check(state, id).is_err() {
+                return Ok(());
+            }
+            self.pin.metrics(FILE_SIZE)?
+        };
         record(&file, inode, time, path.is_ip(), values, rates)?;
         Ok(())
     }
@@ -168,7 +180,7 @@ impl Parent {
         let time = now();
         let mut errors = 0;
         for (id, link) in links {
-            if self.check(&id, &link) && link.sample(time).is_err() {
+            if self.check(&id, &link) && link.sample(&self.state, &id, time).is_err() {
                 errors += 1;
             }
         }
