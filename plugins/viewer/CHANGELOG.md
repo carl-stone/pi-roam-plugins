@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.9] - 2026-12-26
+
+- Restrict HTML scene relative assets to an extension allowlist and refuse dotfiles and secret-looking names, including through symlinks.
+
 ## [0.1.8] - 2026-12-26
 
 - Show progress while loading a preview. Waiting for a file that has not been created stays a separate state.
