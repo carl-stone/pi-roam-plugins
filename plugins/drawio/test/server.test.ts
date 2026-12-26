@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as ctx, type FolderPath, idOf, PI_WORKSPACE, ThingsList } from "@earendil-works/pi-roam/v1";
@@ -14,12 +15,90 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
-import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import {
+	CODEMODE_TOOL_NAME,
+	fauxAssistantMessage,
+	fauxToolCall,
+	NodeExecutionEnv,
+} from "@earendil-works/pi-roam/v1/worker";
+import { resolveWriteTarget } from "../../../shared/write-target/worker.ts";
 import { CLIENT_ARCHIVE } from "../client-archive.ts";
 import { DrawioService } from "../contract.ts";
 import { filesTarget } from "../protocol.ts";
 
 import { stageDrawio } from "./stage.ts";
+
+it("refuses diagram writes through final-component and escaping parent symlinks", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "drawio-write-target-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const inside = join(root, "inside");
+	const outside = join(root, "outside");
+	await mkdir(inside);
+	await mkdir(outside);
+	await writeFile(join(outside, "victim.drawio"), "original");
+	await symlink(join(outside, "victim.drawio"), join(inside, "link.drawio"));
+	await symlink(join(outside, "missing.drawio"), join(inside, "dangling.drawio"));
+	await symlink(outside, join(inside, "escape"));
+	const env = new NodeExecutionEnv({ cwd: inside });
+
+	await assert.rejects(
+		resolveWriteTarget(env, join(inside, "link.drawio"), true, ctx),
+		/symbolic link, not a regular file/,
+	);
+	await assert.rejects(
+		resolveWriteTarget(env, join(inside, "dangling.drawio"), true, ctx),
+		/symbolic link, not a regular file/,
+	);
+	await assert.rejects(
+		resolveWriteTarget(env, join(inside, "escape", "new.drawio"), undefined, ctx),
+		/escapes the working folder/,
+	);
+	assert.equal(await readFile(join(outside, "victim.drawio"), "utf8"), "original");
+
+	// Normal writes still work: a new file, then overwrite only when asked.
+	const created = await resolveWriteTarget(env, join(inside, "nested", "drafts", "authored.dio"), undefined, ctx);
+	await env.writeFile(created, "one", ctx);
+	await assert.rejects(
+		resolveWriteTarget(env, join(inside, "nested", "drafts", "authored.dio"), undefined, ctx),
+		/already exists/,
+	);
+	const again = await resolveWriteTarget(env, join(inside, "nested", "drafts", "authored.dio"), true, ctx);
+	await env.writeFile(again, "two", ctx);
+	assert.equal(await readFile(join(inside, "nested", "drafts", "authored.dio"), "utf8"), "two");
+	// An explicitly named path outside the working folder is canonicalised,
+	// not refused.
+	const outsideTarget = await resolveWriteTarget(env, join(outside, "nested", "direct.drawio"), undefined, ctx);
+	await env.writeFile(outsideTarget, "direct", ctx);
+	assert.equal(await readFile(join(outside, "nested", "direct.drawio"), "utf8"), "direct");
+});
+
+it("applies the working-folder write policy to an equivalent machine path, not a distinct sibling", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "drawio-working-folder-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const cwd = join(root, "diagrams");
+	const alias = join(root, "diagram-alias");
+	const outside = join(root, "shared");
+	await mkdir(cwd);
+	await mkdir(outside);
+	await symlink(cwd, alias);
+	await symlink(outside, join(cwd, "shared"));
+	const env = new NodeExecutionEnv({ cwd });
+	const canonical = await env.canonicalPath(cwd, ctx);
+	assert.ok(canonical.ok);
+	const aliased = await resolveWriteTarget(env, join(alias, "local", "draft.dio"), undefined, ctx);
+	assert.equal(aliased, join(canonical.value, "local", "draft.dio"));
+	await assert.rejects(
+		resolveWriteTarget(env, join(alias, "shared", "drafts", "draft.dio"), undefined, ctx),
+		/escapes the working folder/,
+	);
+	await assert.rejects(stat(join(outside, "drafts")), /ENOENT/);
+	await unlink(alias);
+	await mkdir(alias);
+	const sibling = await resolveWriteTarget(env, join(alias, "drafts", "draft.dio"), undefined, ctx);
+	const written = await env.writeFile(sibling, "draft", ctx);
+	assert.equal(written.ok, true);
+	assert.equal(await readFile(join(alias, "drafts", "draft.dio"), "utf8"), "draft");
+});
 
 const xml = await readFile(new URL("fixtures/example.drawio", import.meta.url), "utf8");
 const svg = await readFile(new URL("fixtures/example.drawio.svg", import.meta.url), "utf8");
@@ -54,11 +133,14 @@ it("uses real machine ticks and environment I/O, detects conflicts and exposes t
 		const svgPath = join(folder, "example.dio.svg");
 		const outside = join(server.home, "outside.drawio");
 		const escaped = join(folder, "link.drawio");
+		const escapeDir = join(server.home, "escape-target");
+		await mkdir(escapeDir);
 		await Promise.all([
 			writeFile(path, xml),
 			writeFile(svgPath, svg),
 			writeFile(outside, xml),
 			symlink(outside, escaped),
+			symlink(escapeDir, join(folder, "escape")),
 		]);
 		const harness = await testHarness(
 			server,
@@ -167,14 +249,18 @@ it("uses real machine ticks and environment I/O, detects conflicts and exposes t
 					const validate = await tools.rcarmo__drawio__diagram__validate({ path: "example.drawio" });
 					const corrupt = await tools.rcarmo__drawio__diagram__validate({ xml: "<mxfile" });
 					const inspect = await tools.rcarmo__drawio__diagram__inspect({ path: "example.drawio" });
-					const write = await tools.rcarmo__drawio__diagram__write({ path: "authored.dio", xml: ${JSON.stringify(xml)} });
+					const write = await tools.rcarmo__drawio__diagram__write({ path: "nested/drafts/authored.dio", xml: ${JSON.stringify(xml)} });
 					let linkRefused = false;
 					try {
 						await tools.rcarmo__drawio__diagram__write({ path: "link.drawio", overwrite: true, xml: ${JSON.stringify(xml)} });
 					} catch (error) { linkRefused = String(error).includes("not a regular file"); }
-					const open = await tools.rcarmo__drawio__diagram__open({ path: "authored.dio" });
-					const closed = await tools.rcarmo__drawio__diagram__close({ path: "authored.dio" });
-					return { validate, corrupt, inspect, write, open, closed, linkRefused };
+					let escapeRefused = false;
+					try {
+						await tools.rcarmo__drawio__diagram__write({ path: "escape/drafts/new.drawio", xml: ${JSON.stringify(xml)} });
+					} catch (error) { escapeRefused = String(error).includes("escapes the working folder"); }
+					const open = await tools.rcarmo__drawio__diagram__open({ path: "nested/drafts/authored.dio" });
+					const closed = await tools.rcarmo__drawio__diagram__close({ path: "nested/drafts/authored.dio" });
+					return { validate, corrupt, inspect, write, open, closed, linkRefused, escapeRefused };
 				`,
 						}),
 						{ stopReason: "toolUse" },
@@ -190,7 +276,9 @@ it("uses real machine ticks and environment I/O, detects conflicts and exposes t
 			assert.match(result.text, /"opened":true/);
 			assert.match(result.text, /"closed":true/);
 			assert.match(result.text, /"linkRefused":true/);
-			assert.equal(await readFile(join(folder, "authored.dio"), "utf8"), xml);
+			assert.match(result.text, /"escapeRefused":true/);
+			await assert.rejects(stat(join(escapeDir, "drafts")), /ENOENT/);
+			assert.equal(await readFile(join(folder, "nested", "drafts", "authored.dio"), "utf8"), xml);
 			assert.deepEqual(server.errors, []);
 		} finally {
 			await harness.close(ctx);

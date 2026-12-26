@@ -1,6 +1,8 @@
 // Pure CSV/TSV delimiter auto-detection, RFC 4180 quoted-field parsing,
 // type-aware column sorting, and substring row filtering (ported from PiClaw's data-viewer).
 
+import { GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_ROWS, gridLimit } from "./grid-limits.ts";
+
 export type DelimiterChar = "," | ";" | "\t" | "|";
 
 export interface ParsedDelimitedGrid {
@@ -26,11 +28,15 @@ export function detectDelimiter(text: string, filename = ""): DelimiterChar {
 	if (filename.toLowerCase().endsWith(".tsv")) {
 		return "\t";
 	}
-	const sampleLines = text
-		.replace(/^\uFEFF/, "")
-		.split(/\r\n?|\n/)
-		.filter((line) => line.length > 0)
-		.slice(0, 12);
+	const sampleLines: string[] = [];
+	let start = text.startsWith("\uFEFF") ? 1 : 0;
+	const end = Math.min(text.length, 64 * 1024);
+	for (let i = start; i < end && sampleLines.length < 12; i += 1) {
+		if (text[i] !== "\n" && text[i] !== "\r") continue;
+		if (i > start) sampleLines.push(text.slice(start, i));
+		start = i + 1;
+	}
+	if (sampleLines.length < 12 && start < end) sampleLines.push(text.slice(start, end));
 
 	const candidates: readonly DelimiterChar[] = [",", ";", "\t", "|"];
 	let best: DelimiterChar = ",";
@@ -79,6 +85,20 @@ export function parseDelimitedRows(rawText: string, delimiter: string): string[]
 	let cell = "";
 	let inQuotes = false;
 
+	let cellCount = 0;
+	const addCell = () => {
+		if (++cellCount > GRID_MAX_CELLS || row.length >= GRID_MAX_COLUMNS)
+			gridLimit("delimited text exceeds 250,000 cells or 1,024 columns");
+		row.push(cell);
+		cell = "";
+	};
+	const addRow = () => {
+		if (rows.length >= GRID_MAX_ROWS) gridLimit("delimited text exceeds 100,000 rows");
+		addCell();
+		rows.push(row);
+		row = [];
+	};
+
 	for (let i = 0; i < text.length; i += 1) {
 		const ch = text[i]!;
 		if (inQuotes) {
@@ -99,32 +119,23 @@ export function parseDelimitedRows(rawText: string, delimiter: string): string[]
 			continue;
 		}
 		if (ch === delimiter) {
-			row.push(cell);
-			cell = "";
+			addCell();
 			continue;
 		}
-		if (ch === "\n") {
-			row.push(cell);
-			rows.push(row);
-			row = [];
-			cell = "";
-			continue;
-		}
-		if (ch === "\r") {
+		if (ch === "\n" || ch === "\r") {
+			addRow();
+			if (ch === "\r" && text[i + 1] === "\n") i += 1;
 			continue;
 		}
 		cell += ch;
 	}
 
-	if (cell.length > 0 || row.length > 0) {
-		row.push(cell);
-		rows.push(row);
-	}
+	if (cell.length > 0 || row.length > 0) addRow();
 
 	return rows;
 }
 
-/** Parses delimited text into normalized headers and rectangular data rows. */
+/** Parses delimited text into normalized headers and ragged data rows. */
 export function parseCsvGrid(text: string, filename = ""): ParsedDelimitedGrid {
 	const delimiter = detectDelimiter(text, filename);
 	const nonEmpty = parseDelimitedRows(text, delimiter).filter((r) => r.some((c) => c.length > 0));
@@ -140,13 +151,7 @@ export function parseCsvGrid(text: string, filename = ""): ParsedDelimitedGrid {
 		headers.push(trimmed || `Col ${c + 1}`);
 	}
 
-	const rows = nonEmpty.slice(1).map((r) => {
-		const padded = r.slice(0, maxCols);
-		while (padded.length < maxCols) padded.push("");
-		return padded;
-	});
-
-	return { delimiter, headers, rows };
+	return { delimiter, headers, rows: nonEmpty.slice(1) };
 }
 
 const NUMERIC_CLEAN_RE = /^[$€£¥]?\s*-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?\s*%?$/;
