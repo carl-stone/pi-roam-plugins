@@ -73,7 +73,9 @@ For Word files, `docx-preview` runs with `renderAltChunks: false`. Before displa
 
 Office strips `@import`, `expression()` and external `url()` references from document styles. It applies the filtered styles inside a `ShadowRoot` using `adoptedStyleSheets`.
 
-The spreadsheet reader checks that the package matches its extension. It accepts standard XLSX workbook parts, ODS spreadsheets with a matching MIME type and manifest, and legacy OLE2 XLS workbooks. It checks ODS repeats before reading the worksheet.
+The spreadsheet reader checks that the package matches its extension. For XLSX it limits shared formula expansion and array formula lookups before reading cells. For ODS it checks the MIME type and manifest and caps number format lengths and the combined size of repeated cell text and metadata.
+
+Legacy XLS uses the BIFF Workbook or Book stream from an unencrypted OLE2 file. Office checks BIFF hyperlink ranges and checks the resulting worksheet ranges before building tables. The XLSX and ODS XML budgets do not apply to BIFF. These checks do not bound every operation inside the workbook parser.
 
 Each worksheet or delimited grid can have at most 100,000 rows and 1,024 columns. Worksheet ranges are limited to 250,000 cells across a workbook, including empty cells within those ranges. CSV and TSV count the fields present in the file. Workbooks can have up to 128 sheets and 4,096 merged regions covering at most 250,000 cells in total.
 

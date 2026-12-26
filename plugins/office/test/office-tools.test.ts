@@ -40,6 +40,8 @@ import { sanitizeCssForShadowSheet, sanitizeSafeHref, sanitizeSafeImageSrc } fro
 import { checkWorkbookGrid, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_ROWS } from "../grid-limits.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "../office-codec.ts";
 
+import { readOfficeWorkbook } from "../spreadsheet.ts";
+
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 it("creates a stored ZIP of the verified entries for third-party parsers", () => {
@@ -389,26 +391,105 @@ it("dispatches standard spreadsheet files by their named format", () => {
 	assert.throws(() => readOfficeDocument(large, "plan.xlsx"), /worksheet range exceeds/);
 });
 
-it("checks the work of ordinary ODS row and cell repeats before reading the workbook", () => {
+function odsWorkbook(rows: number, columns: number, textValue = "Ready", numberFormat?: string) {
 	const office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 	const table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 	const text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+	const number = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0";
+	const style = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 	const manifest = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 	const mime = "application/vnd.oasis.opendocument.spreadsheet";
-	const bytes = (rows: number, columns: number) =>
-		zipSync({
-			mimetype: strToU8(mime),
-			"META-INF/manifest.xml": strToU8(
-				`<manifest:manifest xmlns:manifest="${manifest}"><manifest:file-entry manifest:full-path="/" manifest:media-type="${mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>`,
-			),
-			"content.xml": strToU8(
-				`<office:document-content xmlns:office='${office}' xmlns:table='${table}' xmlns:text='${text}'><office:body><office:spreadsheet><table:table table:name='Roster'><table:table-row table:number-rows-repeated='${rows}'><table:table-cell table:number-columns-repeated='${columns}' office:value-type='string'><text:p>Ready</text:p></table:table-cell><table:table-cell office:value-type='string'><text:p>Done</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
-			),
-		});
-	const repeated = readOfficeDocument(bytes(2, 2), "roster.ods");
+	const styles =
+		numberFormat === undefined
+			? ""
+			: `<office:automatic-styles><number:number-style style:name="N1">${numberFormat}</number:number-style><style:style style:name="ce1" style:family="table-cell" style:data-style-name="N1"/></office:automatic-styles>`;
+	const cell =
+		numberFormat === undefined
+			? `office:value-type="string"`
+			: `table:style-name="ce1" office:value-type="float" office:value="12"`;
+	return zipSync({
+		mimetype: strToU8(mime),
+		"META-INF/manifest.xml": strToU8(
+			`<manifest:manifest xmlns:manifest="${manifest}"><manifest:file-entry manifest:full-path="/" manifest:media-type="${mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>`,
+		),
+		"content.xml": strToU8(
+			`<office:document-content xmlns:office='${office}' xmlns:table='${table}' xmlns:text='${text}' xmlns:number='${number}' xmlns:style='${style}'>${styles}<office:body><office:spreadsheet><table:table table:name='Roster'><table:table-row table:number-rows-repeated='${rows}'><table:table-cell table:number-columns-repeated='${columns}' ${cell}><text:p>${textValue}</text:p></table:table-cell><table:table-cell office:value-type='string'><text:p>Done</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+		),
+	});
+}
+
+it("checks the work of ordinary ODS row and cell repeats before reading the workbook", () => {
+	const repeated = readOfficeDocument(odsWorkbook(2, 2), "roster.ods");
 	assert.deepEqual(repeated.sheetNames, ["Roster"]);
 	assert.equal(repeated.markdown.match(/\| Ready \| Ready \| Done \|/g)?.length, 2);
-	assert.throws(() => readOfficeDocument(bytes(501, 500), "roster.ods"), /ODS expands beyond 250,000 cell records/);
+	assert.throws(
+		() => readOfficeDocument(odsWorkbook(501, 500), "roster.ods"),
+		/ODS expands beyond 250,000 cell records/,
+	);
+	assert.throws(
+		() => readOfficeDocument(odsWorkbook(100, 100, "Review notes. ".repeat(150)), "roster.ods"),
+		/ODS repeated cell text and metadata/,
+	);
+});
+
+it("bounds ODS number format lengths and budgets formats referenced by repeated cells", () => {
+	const scientific = `<number:scientific-number number:decimal-places="2" number:min-exponent-digits="2"/>`;
+	const { workbook } = readOfficeWorkbook(odsWorkbook(2, 2, "12", scientific), "ods");
+	assert.match(workbook.Sheets.Roster?.A1.z ?? "", /E0{2}/);
+	for (const [element, attribute] of [
+		["scientific-number", "min-exponent-digits"],
+		["fraction", "min-numerator-digits"],
+		["fraction", "min-denominator-digits"],
+	]) {
+		const format = `<number:${element} number:${attribute}="1025"/>`;
+		assert.throws(
+			() => readOfficeWorkbook(odsWorkbook(2, 2, "12", format), "ods"),
+			/ODS number format length is out of bounds/,
+		);
+	}
+	const longLabel = `<number:number number:min-integer-digits="1"/><number:text>${" project status ".repeat(150)}</number:text>`;
+	assert.throws(
+		() => readOfficeWorkbook(odsWorkbook(100, 50, "12", longLabel), "ods"),
+		/ODS repeated cell text and metadata/,
+	);
+});
+
+function formulaWorkbook(rows: number, shared?: string) {
+	const entries = unzipSync(generateXlsxBytes({ sheets: [{ name: "Budget", rows: [[2]] }] }).bytes);
+	const rowsXml: string[] = [];
+	for (let row = 1; row <= rows; row += 1) {
+		const formula =
+			shared === undefined
+				? `<f t="array" ref="B${row}:C${row}">A${row}*2</f>`
+				: row === 1
+					? `<f t="shared" si="0" ref="B1:B${rows}">${shared}</f>`
+					: `<f t="shared" si="0"/>`;
+		rowsXml.push(
+			`<row r="${row}"><c r="A${row}"><v>2</v></c><c r="B${row}">${formula}<v>4</v></c><c r="C${row}"><v>4</v></c></row>`,
+		);
+	}
+	entries["xl/worksheets/sheet1.xml"] = strToU8(
+		`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:C${rows}"/><sheetData>${rowsXml.join("")}</sheetData></worksheet>`,
+	);
+	return zipSync(entries);
+}
+
+it("reads ordinary XLSX shared and array formulas within the formula work budget", () => {
+	const shared = readOfficeWorkbook(formulaWorkbook(2, "A1*2"), "xlsx").workbook.Sheets.Budget;
+	assert.equal(shared?.B1.f, "A1*2");
+	assert.equal(shared?.B2.f, "A2*2");
+	const array = readOfficeWorkbook(formulaWorkbook(2), "xlsx").workbook.Sheets.Budget;
+	assert.equal(array?.B1.f, "A1*2");
+	assert.equal(array?.C1.F, "B1:C1");
+});
+
+it("refuses oversized ordinary XLSX formula sheets before SheetJS expansion", () => {
+	const longSum = `SUM(${Array.from({ length: 125 }, () => "A1").join(",")})`;
+	assert.throws(
+		() => readOfficeWorkbook(formulaWorkbook(1500, longSum), "xlsx"),
+		/XLSX shared formula expansion exceeds/,
+	);
+	assert.throws(() => readOfficeWorkbook(formulaWorkbook(1100), "xlsx"), /XLSX array formula lookup work exceeds/);
 });
 
 it("sanitizes unsafe URLs and ShadowRoot CSS rules", () => {

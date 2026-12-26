@@ -32,7 +32,12 @@ const MANIFEST = `${OD}manifest:1.0`;
 const OFFICE = `${OD}office:1.0`;
 const TABLE = `${OD}table:1.0`;
 const TEXT = `${OD}text:1.0`;
+const NUMBER = `${OD}datastyle:1.0`;
+const STYLE = `${OD}style:1.0`;
 const MAX_XML_TAGS = 1_000_000;
+const MAX_ODS_EXPANDED_UNITS = 32 * 1024 * 1024;
+const MAX_XLSX_SHEET_FORMULA_UNITS = 8 * 1024 * 1024;
+const MAX_XLSX_ARRAY_CHECKS = 4_000_000;
 
 function invalid(detail: string): never {
 	throw new Error(`Invalid Office workbook: ${detail}.`);
@@ -57,15 +62,26 @@ interface XmlBudget {
 	bytes: number;
 }
 type Inspect = (tag: SaxesTagNS, parents: readonly SaxesTagNS[]) => void;
+interface XmlObserver {
+	close(tag: SaxesTagNS, units: number): void;
+	text?(text: string): void;
+}
 
 /**
  * SheetJS uses permissive tag scanners. Hand them well-formed UTF-8 markup
  * with one quoting convention and escaped text, not comments, PIs or CDATA
  * that could be mistaken for workbook markup. The inspector sees that tree.
  */
-function cleanXml(part: string, data: Uint8Array, budget: XmlBudget, inspect: Inspect): Uint8Array {
+function cleanXml(
+	part: string,
+	data: Uint8Array,
+	budget: XmlBudget,
+	inspect: Inspect,
+	observer?: XmlObserver,
+): Uint8Array {
 	const parser = new SaxesParser({ xmlns: true });
 	const stack: SaxesTagNS[] = [];
+	const positions: number[] = [];
 	const chunks: string[] = [];
 	let chars = 0;
 	const append = (value: string) => {
@@ -78,6 +94,7 @@ function cleanXml(part: string, data: Uint8Array, budget: XmlBudget, inspect: In
 	parser.on("opentag", (tag) => {
 		if (++budget.tags > MAX_XML_TAGS || stack.length >= 128) gridLimit("workbook XML is too complex");
 		inspect(tag, stack);
+		if (observer) positions.push(chars);
 		let open = `<${tag.name}`;
 		for (const attr of Object.values(tag.attributes)) open += ` ${attr.name}="${escapeXml(attr.value)}"`;
 		append(open + (tag.isSelfClosing ? "/>" : ">"));
@@ -86,9 +103,14 @@ function cleanXml(part: string, data: Uint8Array, budget: XmlBudget, inspect: In
 	parser.on("closetag", (tag) => {
 		stack.pop();
 		if (!tag.isSelfClosing) append(`</${tag.name}>`);
+		if (observer) observer.close(tag, chars - positions.pop()!);
 	});
-	parser.on("text", (text) => append(escapeXml(text)));
-	parser.on("cdata", (text) => append(escapeXml(text)));
+	const textNode = (text: string) => {
+		observer?.text?.(text);
+		append(escapeXml(text));
+	};
+	parser.on("text", textNode);
+	parser.on("cdata", textNode);
 	let text: string;
 	try {
 		text = new TextDecoder("utf-8", { fatal: true }).decode(data);
@@ -103,11 +125,15 @@ function cleanXml(part: string, data: Uint8Array, budget: XmlBudget, inspect: In
 	return xml;
 }
 
+function sheetJsAttributeKey(attr: SaxesTagNS["attributes"][string]): string {
+	return (attr.prefix ? attr.local : attr.local.split("_")[0]!).toLowerCase();
+}
+
 /** Pinned SheetJS ignores attribute prefixes and adds lower-case keys. */
 function parserAttr(tag: SaxesTagNS, local: string, uri = ""): string | undefined {
 	let found: string | undefined;
 	for (const attr of Object.values(tag.attributes)) {
-		const key = (attr.prefix ? attr.local : attr.local.split("_")[0]!).toLowerCase();
+		const key = sheetJsAttributeKey(attr);
 		if (key !== local.toLowerCase()) continue;
 		if (attr.local !== local || attr.uri !== uri || found !== undefined)
 			invalid(`ambiguous ${local} attribute on ${tag.local}`);
@@ -135,6 +161,101 @@ function checkZipNames(entries: OfficePackageEntries): void {
 		)
 			invalid("unexpected alternate workbook format part");
 	}
+}
+
+/** Count the work done by the pinned SheetJS worksheet formula parser. */
+function xlsxFormulaBudget() {
+	let rows = 0;
+	let cells = 0;
+	let arrayFormulas = 0;
+	let largestShared = 0;
+	let sheetData = false;
+	let formulaSeen = false;
+	let formula: { tag: SaxesTagNS; type: string | undefined; text: boolean; sharedId?: string } | undefined;
+	const shared = new Set<string>();
+	const bad = () => gridLimit("XLSX formula markup is unsupported or ambiguous");
+	const worksheetTag = (tag: SaxesTagNS | undefined, local: string) =>
+		tag?.local === local && SPREADSHEET_NS.has(tag.uri) && (!tag.prefix || /^\w+$/.test(tag.prefix));
+	return {
+		open(tag: SaxesTagNS, parents: readonly SaxesTagNS[]) {
+			if (formula) bad(); // Formula bodies are text only.
+			const parent = parents.at(-1);
+			// These are the boundaries recognized by SheetJS's worksheet scanner.
+			if (/^(?:\w+:)?sheetData\b/.test(tag.name)) {
+				if (sheetData || !worksheetTag(tag, "sheetData") || parents.length !== 1) bad();
+				sheetData = true;
+			}
+			if (/^(?:\w+:)?row$/.test(tag.name)) {
+				if (!worksheetTag(tag, "row") || !worksheetTag(parent, "sheetData") || parents.length !== 2) bad();
+				rows += 1;
+			}
+			if (/^(?:\w+:)?c$/.test(tag.name)) {
+				if (!worksheetTag(tag, "c") || !worksheetTag(parent, "row") || parents.length !== 3) bad();
+				cells += 1;
+				formulaSeen = false;
+				const ref = parserAttr(tag, "r");
+				if (ref?.includes(":")) bad();
+				if (ref !== undefined) checkedRange(ref);
+			}
+			if (!/^(?:\w+:)?f\b/.test(tag.name) && tag.local !== "f") return;
+			if (!worksheetTag(tag, "f") || !worksheetTag(parent, "c") || parents.length !== 4 || formulaSeen) bad();
+			formulaSeen = true;
+			const type = parserAttr(tag, "t");
+			if (type !== undefined && !["normal", "array", "shared"].includes(type)) bad();
+			for (const attr of Object.values(tag.attributes)) {
+				// SheetJS recognizes formula type and array ref by substring, not XML identity.
+				if (
+					(attr.name !== "t" && attr.name.endsWith("t") && /^(?:array|shared)$/.test(attr.value)) ||
+					(attr.name !== "ref" && attr.name.endsWith("ref"))
+				)
+					bad();
+			}
+			const ref = parserAttr(tag, "ref");
+			if (ref !== undefined) checkedRange(ref);
+			if (type === "array" && ref === undefined) bad();
+			const id = parserAttr(tag, "si");
+			if (type === "shared" && (id === undefined || !/^(?:0|[1-9][0-9]{0,5})$/.test(id))) bad();
+			if (type !== "shared" && id !== undefined) bad();
+			if (type === "shared") {
+				const cellRef = parent && parserAttr(parent, "r");
+				if (!cellRef) bad();
+			}
+			formula = { tag, type, text: false, sharedId: id };
+		},
+		text(text: string) {
+			// SheetJS treats even whitespace as a non-empty formula body.
+			if (formula && text.length > 0) formula.text = true;
+		},
+		close(tag: SaxesTagNS, units: number) {
+			if (formula?.tag !== tag) return;
+			if (formula.type === "shared") {
+				const id = formula.sharedId!;
+				const ref = parserAttr(tag, "ref");
+				if (formula.text) {
+					if (ref === undefined || shared.has(id)) bad();
+					shared.add(id);
+					largestShared = Math.max(largestShared, units);
+				} else if (ref !== undefined || !shared.has(id)) bad();
+			} else if (formula.type === "array") {
+				if (!formula.text) bad();
+				arrayFormulas += 1;
+			}
+			formula = undefined;
+		},
+		finish() {
+			// The reader's loose split can examine a leading fragment per row as
+			// well as each cell; charge them all even when only a few use formulas.
+			const candidates = cells + rows + 1;
+			const arrayChecks = arrayFormulas * candidates;
+			// Shifting a reference can lengthen it (e.g. A1 to XFD1048576).
+			const sharedUnits = 6 * largestShared * candidates;
+			if (arrayChecks > MAX_XLSX_ARRAY_CHECKS)
+				gridLimit("XLSX array formula lookup work exceeds 4,000,000 checks per sheet");
+			if (sharedUnits > MAX_XLSX_SHEET_FORMULA_UNITS)
+				gridLimit("XLSX shared formula expansion exceeds 8 Mi character units per sheet");
+			return { arrayChecks, sharedUnits };
+		},
+	};
 }
 
 function checkedXlsx(entries: OfficePackageEntries, budget: XmlBudget): OfficePackageEntries {
@@ -179,80 +300,102 @@ function checkedXlsx(entries: OfficePackageEntries, budget: XmlBudget): OfficePa
 	required(entries, WORKBOOK_RELS);
 	let cells = 0;
 	let hyperlinkCells = 0;
+	let totalArrayChecks = 0;
+	let totalSharedUnits = 0;
 	for (const [part, data] of Object.entries(entries)) {
 		// No binary or nested document parts are needed by the spreadsheet reader.
 		if (part === "[Content_Types].xml" || !/\.(?:xml|rels)$/i.test(part)) continue;
-		output[part] = cleanXml(part, data, budget, (tag, parents) => {
-			if (parents.length === 0) {
-				partRoots.set(part, tag);
-				if (part === WORKBOOK_PART && (tag.local !== "workbook" || !SPREADSHEET_NS.has(tag.uri)))
-					invalid("expected XLSX workbook XML");
-			}
-			if (part === WORKBOOK_RELS) {
-				if (parents.length === 0 && isTag(tag, RELATIONSHIPS, "Relationships")) return;
-				if (parents.length !== 1 || !isTag(tag, RELATIONSHIPS, "Relationship"))
-					invalid("expected XLSX workbook relationships");
-				const id = parserAttr(tag, "Id");
-				const type = parserAttr(tag, "Type");
-				const target = parserAttr(tag, "Target");
-				const mode = parserAttr(tag, "TargetMode");
-				if (!id || !type || !target || id in Object.prototype || relationships.has(id))
-					invalid("ambiguous XLSX workbook relationships");
-				relationships.set(id, { type, target, mode });
-				return;
-			}
-			if (part === "_rels/.rels") {
-				if (parents.length === 0 && !isTag(tag, RELATIONSHIPS, "Relationships"))
-					invalid("expected XLSX package relationships");
-				if (
-					parents.length === 1 &&
-					isTag(tag, RELATIONSHIPS, "Relationship") &&
-					/^(?:http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships|http:\/\/purl\.oclc\.org\/ooxml\/officeDocument\/relationships)\/officeDocument$/.test(
-						tag.attributes.Type?.value ?? "",
-					)
-				) {
+		let formulas: ReturnType<typeof xlsxFormulaBudget> | undefined;
+		output[part] = cleanXml(
+			part,
+			data,
+			budget,
+			(tag, parents) => {
+				if (parents.length === 0) {
+					partRoots.set(part, tag);
+					if (tag.local === "worksheet" || /^xl\/worksheets\/[^/]+\.xml$/i.test(part))
+						formulas = xlsxFormulaBudget();
+					if (part === WORKBOOK_PART && (tag.local !== "workbook" || !SPREADSHEET_NS.has(tag.uri)))
+						invalid("expected XLSX workbook XML");
+				}
+				formulas?.open(tag, parents);
+				if (part === WORKBOOK_RELS) {
+					if (parents.length === 0 && isTag(tag, RELATIONSHIPS, "Relationships")) return;
+					if (parents.length !== 1 || !isTag(tag, RELATIONSHIPS, "Relationship"))
+						invalid("expected XLSX workbook relationships");
+					const id = parserAttr(tag, "Id");
+					const type = parserAttr(tag, "Type");
+					const target = parserAttr(tag, "Target");
+					const mode = parserAttr(tag, "TargetMode");
+					if (!id || !type || !target || id in Object.prototype || relationships.has(id))
+						invalid("ambiguous XLSX workbook relationships");
+					relationships.set(id, { type, target, mode });
+					return;
+				}
+				if (part === "_rels/.rels") {
+					if (parents.length === 0 && !isTag(tag, RELATIONSHIPS, "Relationships"))
+						invalid("expected XLSX package relationships");
 					if (
-						!/^\/?xl\/workbook\.xml$/.test(tag.attributes.Target?.value ?? "") ||
-						tag.attributes.TargetMode?.value === "External"
+						parents.length === 1 &&
+						isTag(tag, RELATIONSHIPS, "Relationship") &&
+						/^(?:http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships|http:\/\/purl\.oclc\.org\/ooxml\/officeDocument\/relationships)\/officeDocument$/.test(
+							tag.attributes.Type?.value ?? "",
+						)
+					) {
+						if (
+							!/^\/?xl\/workbook\.xml$/.test(tag.attributes.Target?.value ?? "") ||
+							tag.attributes.TargetMode?.value === "External"
+						)
+							invalid("expected a relationship to the XLSX workbook part");
+						workbookLinks += 1;
+					}
+				}
+				if (part === WORKBOOK_PART && tag.local === "sheet") {
+					const idAttr = Object.values(tag.attributes).find(
+						(attr) => attr.local === "id" && OFFICE_REL_TYPES.includes(attr.uri),
+					);
+					const id = idAttr && parserAttr(tag, "id", idAttr.uri);
+					if (
+						!id ||
+						parents.length !== 2 ||
+						parents.at(-1)?.local !== "sheets" ||
+						!SPREADSHEET_NS.has(tag.uri) ||
+						sheets.has(id)
 					)
-						invalid("expected a relationship to the XLSX workbook part");
-					workbookLinks += 1;
+						invalid("missing or ambiguous XLSX sheet relationship");
+					sheets.add(id);
+					if (sheets.size > WORKBOOK_MAX_SHEETS) gridLimit("workbook exceeds 128 sheets");
 				}
-			}
-			if (part === WORKBOOK_PART && tag.local === "sheet") {
-				const idAttr = Object.values(tag.attributes).find(
-					(attr) => attr.local === "id" && OFFICE_REL_TYPES.includes(attr.uri),
-				);
-				const id = idAttr && parserAttr(tag, "id", idAttr.uri);
-				if (
-					!id ||
-					parents.length !== 2 ||
-					parents.at(-1)?.local !== "sheets" ||
-					!SPREADSHEET_NS.has(tag.uri) ||
-					sheets.has(id)
-				)
-					invalid("missing or ambiguous XLSX sheet relationship");
-				sheets.add(id);
-				if (sheets.size > WORKBOOK_MAX_SHEETS) gridLimit("workbook exceeds 128 sheets");
-			}
-			if (tag.local === "c" && parents.at(-1)?.local === "row" && ++cells > GRID_MAX_CELLS)
-				gridLimit("XLSX exceeds 250,000 worksheet cell records");
-			if (tag.local === "pt" && parents.at(-1)?.local === "numCache") {
-				const index = parserAttr(tag, "idx");
-				if (index !== undefined && (!/^[0-9]+$/.test(index) || Number(index) >= GRID_MAX_ROWS))
-					gridLimit("XLSX chart data index exceeds 100,000 rows");
-			}
+				if (tag.local === "c" && parents.at(-1)?.local === "row" && ++cells > GRID_MAX_CELLS)
+					gridLimit("XLSX exceeds 250,000 worksheet cell records");
+				if (tag.local === "pt" && parents.at(-1)?.local === "numCache") {
+					const index = parserAttr(tag, "idx");
+					if (index !== undefined && (!/^[0-9]+$/.test(index) || Number(index) >= GRID_MAX_ROWS))
+						gridLimit("XLSX chart data index exceeds 100,000 rows");
+				}
 
-			if (tag.local === "hyperlink" || tag.local === "dimension" || tag.local === "mergeCell") {
-				const ref = parserAttr(tag, "ref");
-				if (!ref) return;
-				const area = rangeArea(checkedRange(ref));
-				if (tag.local === "hyperlink") {
-					hyperlinkCells += area;
-					if (hyperlinkCells > GRID_MAX_CELLS) gridLimit("XLSX hyperlink ranges exceed 250,000 cells in total");
+				if (tag.local === "hyperlink" || tag.local === "dimension" || tag.local === "mergeCell") {
+					const ref = parserAttr(tag, "ref");
+					if (!ref) return;
+					const area = rangeArea(checkedRange(ref));
+					if (tag.local === "hyperlink") {
+						hyperlinkCells += area;
+						if (hyperlinkCells > GRID_MAX_CELLS) gridLimit("XLSX hyperlink ranges exceed 250,000 cells in total");
+					}
 				}
-			}
-		});
+			},
+			{
+				close: (tag, units) => formulas?.close(tag, units),
+				text: (text) => formulas?.text(text),
+			},
+		);
+		if (formulas) {
+			const cost = formulas.finish();
+			totalArrayChecks += cost.arrayChecks;
+			totalSharedUnits += cost.sharedUnits;
+			if (totalArrayChecks > 16_000_000 || totalSharedUnits > OFFICE_MAX_READ_BYTES)
+				gridLimit("XLSX formula work exceeds the workbook budget");
+		}
 	}
 	if (workbookLinks !== 1) invalid("missing or ambiguous relationship to the XLSX workbook part");
 	const usedParts = new Set<string>();
@@ -296,14 +439,83 @@ function odsCount(raw: string | undefined, max: number, label: string, minimum =
 	return value;
 }
 
-function inspectOdsStyles(tag: SaxesTagNS): void {
-	// SheetJS builds format strings by padding these lengths, even before cells are read.
-	for (const name of ["min-integer-digits", "min-decimal-places", "decimal-places"]) {
-		for (const attr of Object.values(tag.attributes)) {
-			if ((attr.prefix ? attr.local : attr.local.split("_")[0]!).toLowerCase() === name)
-				odsCount(attr.value, 1_024, "number format length", 0);
-		}
-	}
+const ODS_FORMAT_LENGTHS = new Set([
+	"min-integer-digits",
+	"min-decimal-places",
+	"decimal-places",
+	"min-exponent-digits",
+	"min-numerator-digits",
+	"min-denominator-digits",
+	"position",
+]);
+const ODS_NUMBER_STYLES = new Set([
+	"number-style",
+	"currency-style",
+	"percentage-style",
+	"date-style",
+	"time-style",
+	"text-style",
+	"boolean-style",
+]);
+
+/** Account for format strings SheetJS builds and attaches to repeated cells. */
+function odsStyleBudget() {
+	const formats = new Map<string, number>();
+	const cellStyles = new Map<string, number>();
+	let compiling: { tag: SaxesTagNS; name: string; padding: number; references: number } | undefined;
+	let paddingTotal = 0;
+	let formatTotal = 0;
+	const styleKey = (key: string | undefined) => {
+		if (key && key in Object.prototype) invalid("ambiguous ODS style name");
+		return key ?? "";
+	};
+	return {
+		open(tag: SaxesTagNS) {
+			const local = tag.local.split("_")[0]!;
+			if (ODS_NUMBER_STYLES.has(local)) {
+				if (!isTag(tag, NUMBER, local) || compiling) gridLimit("ODS number format structure is unsupported");
+				if (!tag.isSelfClosing)
+					compiling = { tag, name: styleKey(parserAttr(tag, "name", STYLE)), padding: 0, references: 0 };
+			}
+			for (const attr of Object.values(tag.attributes)) {
+				const key = sheetJsAttributeKey(attr);
+				if (!ODS_FORMAT_LENGTHS.has(key)) continue;
+				// These lengths control SheetJS's fill loops or numeric format
+				// slicing. Allow only a bounded, plain decimal form.
+				const count = odsCount(attr.value, 1_024, "number format length", 0);
+				paddingTotal += count;
+				if (paddingTotal > MAX_ODS_EXPANDED_UNITS)
+					gridLimit("ODS number format padding exceeds the workbook budget");
+				if (compiling) compiling.padding += count;
+			}
+			if (compiling && local === "map") {
+				if (!isTag(tag, STYLE, local)) gridLimit("ODS number format reference is unsupported");
+				const from = styleKey(parserAttr(tag, "apply-style-name", STYLE));
+				compiling.references += formats.get(from) ?? 0;
+				if (compiling.references > MAX_ODS_EXPANDED_UNITS)
+					gridLimit("ODS number format references exceed the workbook budget");
+			}
+			if (local === "style" && parserAttr(tag, "family", STYLE) === "table-cell") {
+				if (!isTag(tag, STYLE, local)) gridLimit("ODS cell style structure is unsupported");
+				const name = styleKey(parserAttr(tag, "name", STYLE));
+				const from = styleKey(parserAttr(tag, "data-style-name", STYLE));
+				const units = formats.get(from);
+				if (name && units !== undefined) cellStyles.set(name, units);
+			}
+		},
+		close(tag: SaxesTagNS, xmlUnits: number) {
+			if (compiling?.tag !== tag) return;
+			// Allow for quoting and punctuation added by the format builder.
+			const units = 2 * (xmlUnits + compiling.padding) + compiling.references;
+			formatTotal += units;
+			if (formatTotal > MAX_ODS_EXPANDED_UNITS) gridLimit("ODS number format expansion exceeds the workbook budget");
+			if (compiling.name) formats.set(compiling.name, units);
+			compiling = undefined;
+		},
+		cellUnits(tag: SaxesTagNS) {
+			return cellStyles.get(styleKey(parserAttr(tag, "style-name", TABLE))) ?? 0;
+		},
+	};
 }
 
 function checkedOds(entries: OfficePackageEntries, budget: XmlBudget): OfficePackageEntries {
@@ -338,6 +550,27 @@ function checkedOds(entries: OfficePackageEntries, budget: XmlBudget): OfficePac
 	);
 	if (root !== 1 || content !== 1) invalid("missing or ambiguous ODS manifest entries");
 
+	const styles = odsStyleBudget();
+	const output: Record<string, Uint8Array> = { mimetype: mime, "META-INF/manifest.xml": manifest };
+	// Styles are optional in ODF but SheetJS asks for the part unconditionally.
+	const stylesXml = entries["styles.xml"];
+	output["styles.xml"] = stylesXml
+		? cleanXml(
+				"styles.xml",
+				stylesXml,
+				budget,
+				(tag, parents) => {
+					if (parents.length === 0 && !isTag(tag, OFFICE, "document-styles")) invalid("expected ODS styles.xml");
+					styles.open(tag);
+				},
+				styles,
+			)
+		: strToU8(`<office:document-styles xmlns:office="${OFFICE}"/>`);
+	const meta = entries["meta.xml"];
+	if (meta)
+		output["meta.xml"] = cleanXml("meta.xml", meta, budget, (tag, parents) => {
+			if (parents.length === 0 && !isTag(tag, OFFICE, "document-meta")) invalid("expected ODS meta.xml");
+		});
 	let spreadsheets = 0;
 	let sheets = 0;
 	let rows = 0;
@@ -347,81 +580,96 @@ function checkedOds(entries: OfficePackageEntries, budget: XmlBudget): OfficePac
 	let cellTags = 0;
 	let matrixRanges = 0;
 	let spaces = 0;
-	const normalized = cleanXml("content.xml", required(entries, "content.xml"), budget, (tag, parents) => {
-		inspectOdsStyles(tag);
-		const parent = parents.at(-1);
-		const local = tag.local.split("_")[0]!; // SheetJS normalizes this suffix.
-		if (parents.length === 0 && !isTag(tag, OFFICE, "document-content")) invalid("expected ODS content XML");
-		if (isTag(tag, OFFICE, "spreadsheet") && parents.length === 2 && isTag(parent, OFFICE, "body")) spreadsheets += 1;
-		if (local === "s" && tag.prefix === "text") {
-			spaces += odsCount(parserAttr(tag, "c", TEXT), GRID_MAX_CELLS, "space count");
-			if (spaces > GRID_MAX_CELLS) gridLimit("ODS whitespace expansion exceeds 250,000 characters");
-		}
-		if (["工作表", "行", "数据"].includes(local)) invalid("unexpected non-ODS table markup");
-		if (local === "table") {
-			if (!isTag(tag, TABLE, local) || !isTag(parent, OFFICE, "spreadsheet") || parents.length !== 3)
-				invalid("expected a top-level ODS sheet");
-			if (++sheets > WORKBOOK_MAX_SHEETS) gridLimit("workbook exceeds 128 sheets");
-			rows = 0;
-		}
-		if (local === "table-row") {
-			if (
-				!isTag(tag, TABLE, local) ||
-				!parents.some((ancestor) => isTag(ancestor, TABLE, "table")) ||
-				parents.some((ancestor) => isTag(ancestor, TABLE, "table-row"))
-			)
-				invalid("unexpected ODS row");
-			rowRepeat = odsCount(parserAttr(tag, "number-rows-repeated", TABLE), LAST_SHEET_ROW + 1, "row repeat");
-			// The UOF row-index attribute would override the ODS row counter in SheetJS.
-			if (Object.values(tag.attributes).some((attr) => attr.local.split("_")[0] === "行号"))
-				invalid("unexpected non-ODS row index");
-			rows += rowRepeat;
-			if (rows > LAST_SHEET_ROW + 1) gridLimit("ODS row positions exceed the spreadsheet format limit");
-			columns = 0;
-		}
-		if (local === "table-cell" || local === "covered-table-cell") {
-			if (!isTag(tag, TABLE, local) || !isTag(parent, TABLE, "table-row")) invalid("unexpected ODS cell");
-			const repeat = odsCount(
-				parserAttr(tag, "number-columns-repeated", TABLE),
-				LAST_SHEET_COLUMN + 1,
-				"column repeat",
-			);
-			columns += repeat;
-			if (columns > LAST_SHEET_COLUMN + 1) gridLimit("ODS column positions exceed the spreadsheet format limit");
-			// Empty self-closing cells only advance the column; SheetJS can write a
-			// single value for a self-closing string, or rowRepeat * repeat values for an open cell.
-			if (local === "table-cell") cells += tag.isSelfClosing ? 1 : rowRepeat * repeat;
-			if (cells > GRID_MAX_CELLS) gridLimit("ODS expands beyond 250,000 cell records");
-			odsCount(parserAttr(tag, "number-rows-spanned", TABLE), LAST_SHEET_ROW + 1, "row span");
-			odsCount(parserAttr(tag, "number-columns-spanned", TABLE), LAST_SHEET_COLUMN + 1, "column span");
-			const matrixRows = parserAttr(tag, "number-matrix-rows-spanned", TABLE);
-			const matrixCols = parserAttr(tag, "number-matrix-columns-spanned", TABLE);
-			if (matrixRows !== undefined || matrixCols !== undefined) {
-				odsCount(matrixRows, LAST_SHEET_ROW + 1, "matrix row span");
-				odsCount(matrixCols, LAST_SHEET_COLUMN + 1, "matrix column span");
-				matrixRanges += 1;
+	let repeatedUnits = 0;
+	let activeCell: { tag: SaxesTagNS; copies: number; spaces: number; styleUnits: number } | undefined;
+	output["content.xml"] = cleanXml(
+		"content.xml",
+		required(entries, "content.xml"),
+		budget,
+		(tag, parents) => {
+			styles.open(tag);
+			const parent = parents.at(-1);
+			const local = tag.local.split("_")[0]!; // SheetJS normalizes this suffix.
+			if (parents.length === 0 && !isTag(tag, OFFICE, "document-content")) invalid("expected ODS content XML");
+			if (isTag(tag, OFFICE, "spreadsheet") && parents.length === 2 && isTag(parent, OFFICE, "body"))
+				spreadsheets += 1;
+			if (local === "s" && tag.prefix === "text") {
+				const count = odsCount(parserAttr(tag, "c", TEXT), GRID_MAX_CELLS, "space count");
+				spaces += count;
+				if (activeCell) activeCell.spaces += count;
+				if (spaces > GRID_MAX_CELLS) gridLimit("ODS whitespace expansion exceeds 250,000 characters");
 			}
-			if (++cellTags * matrixRanges > 4_000_000) gridLimit("ODS matrix formula ranges are too complex");
-		}
-	});
+			if (
+				local === "a" &&
+				!activeCell &&
+				Object.values(tag.attributes).some((attr) => sheetJsAttributeKey(attr) === "href")
+			)
+				gridLimit("ODS cell link metadata outside a cell is unsupported");
+			if (["工作表", "行", "数据"].includes(local)) invalid("unexpected non-ODS table markup");
+			if (local === "table") {
+				if (!isTag(tag, TABLE, local) || !isTag(parent, OFFICE, "spreadsheet") || parents.length !== 3)
+					invalid("expected a top-level ODS sheet");
+				if (++sheets > WORKBOOK_MAX_SHEETS) gridLimit("workbook exceeds 128 sheets");
+				rows = 0;
+			}
+			if (local === "table-row") {
+				if (
+					!isTag(tag, TABLE, local) ||
+					!parents.some((ancestor) => isTag(ancestor, TABLE, "table")) ||
+					parents.some((ancestor) => isTag(ancestor, TABLE, "table-row"))
+				)
+					invalid("unexpected ODS row");
+				rowRepeat = odsCount(parserAttr(tag, "number-rows-repeated", TABLE), LAST_SHEET_ROW + 1, "row repeat");
+				// The UOF row-index attribute would override the ODS row counter in SheetJS.
+				if (Object.values(tag.attributes).some((attr) => attr.local.split("_")[0] === "行号"))
+					invalid("unexpected non-ODS row index");
+				rows += rowRepeat;
+				if (rows > LAST_SHEET_ROW + 1) gridLimit("ODS row positions exceed the spreadsheet format limit");
+				columns = 0;
+			}
+			if (local === "table-cell" || local === "covered-table-cell") {
+				if (!isTag(tag, TABLE, local) || !isTag(parent, TABLE, "table-row")) invalid("unexpected ODS cell");
+				const repeat = odsCount(
+					parserAttr(tag, "number-columns-repeated", TABLE),
+					LAST_SHEET_COLUMN + 1,
+					"column repeat",
+				);
+				columns += repeat;
+				if (columns > LAST_SHEET_COLUMN + 1) gridLimit("ODS column positions exceed the spreadsheet format limit");
+				// Empty self-closing cells only advance the column; SheetJS can write a
+				// single value for a self-closing string, or rowRepeat * repeat values for an open cell.
+				if (local === "table-cell") {
+					const copies = tag.isSelfClosing ? 1 : rowRepeat * repeat;
+					cells += copies;
+					activeCell = { tag, copies, spaces: 0, styleUnits: styles.cellUnits(tag) };
+				}
+				if (cells > GRID_MAX_CELLS) gridLimit("ODS expands beyond 250,000 cell records");
+				odsCount(parserAttr(tag, "number-rows-spanned", TABLE), LAST_SHEET_ROW + 1, "row span");
+				odsCount(parserAttr(tag, "number-columns-spanned", TABLE), LAST_SHEET_COLUMN + 1, "column span");
+				const matrixRows = parserAttr(tag, "number-matrix-rows-spanned", TABLE);
+				const matrixCols = parserAttr(tag, "number-matrix-columns-spanned", TABLE);
+				if (matrixRows !== undefined || matrixCols !== undefined) {
+					odsCount(matrixRows, LAST_SHEET_ROW + 1, "matrix row span");
+					odsCount(matrixCols, LAST_SHEET_COLUMN + 1, "matrix column span");
+					matrixRanges += 1;
+				}
+				if (++cellTags * matrixRanges > 4_000_000) gridLimit("ODS matrix formula ranges are too complex");
+			}
+		},
+		{
+			close(tag, xmlUnits) {
+				styles.close(tag, xmlUnits);
+				if (activeCell?.tag !== tag) return;
+				// The cell subtree covers text, formulas, links, comments and
+				// values in attributes. Add expansion from spaces and named formats.
+				repeatedUnits += activeCell.copies * 2 * (xmlUnits + activeCell.spaces + activeCell.styleUnits);
+				if (repeatedUnits > MAX_ODS_EXPANDED_UNITS)
+					gridLimit("ODS repeated cell text and metadata exceed 32 Mi character units");
+				activeCell = undefined;
+			},
+		},
+	);
 	if (spreadsheets !== 1 || sheets === 0) invalid("missing the ODS spreadsheet body");
-	const output: Record<string, Uint8Array> = {
-		mimetype: mime,
-		"META-INF/manifest.xml": manifest,
-		"content.xml": normalized,
-	};
-	for (const part of ["styles.xml", "meta.xml"]) {
-		const data = entries[part];
-		if (data) {
-			const rootTag = part === "styles.xml" ? "document-styles" : "document-meta";
-			output[part] = cleanXml(part, data, budget, (tag, parents) => {
-				if (parents.length === 0 && !isTag(tag, OFFICE, rootTag)) invalid(`expected ODS ${part}`);
-				inspectOdsStyles(tag);
-			});
-		}
-	}
-	// Styles are optional in ODF but SheetJS asks for the part unconditionally.
-	output["styles.xml"] ??= strToU8(`<office:document-styles xmlns:office="${OFFICE}"/>`);
 	return output;
 }
 

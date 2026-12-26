@@ -76,7 +76,7 @@ it("applies the working-folder write policy to an equivalent machine path, not a
 	const root = await mkdtemp(join(tmpdir(), "drawio-working-folder-"));
 	test.after(() => rm(root, { recursive: true, force: true }));
 	const cwd = join(root, "diagrams");
-	const alias = join(root, "Diagrams");
+	const alias = join(root, "diagram-alias");
 	const outside = join(root, "shared");
 	await mkdir(cwd);
 	await mkdir(outside);
