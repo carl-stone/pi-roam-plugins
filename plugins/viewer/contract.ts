@@ -280,7 +280,11 @@ export function classifyViewerPath(filePath: string): { readonly kind: ViewerCon
 		case "bmp":
 			return { kind: "image", mime: "image/bmp" };
 		case "ico":
+		case "cur":
 			return { kind: "image", mime: "image/x-icon" };
+		case "tif":
+		case "tiff":
+			return { kind: "image", mime: "image/tiff" };
 		case "pdf":
 			return { kind: "pdf", mime: "application/pdf" };
 		case "mp4":
@@ -318,8 +322,19 @@ export function classifyViewerPath(filePath: string): { readonly kind: ViewerCon
 		case "cjs":
 			return { kind: "text", mime: "text/javascript; charset=utf-8" };
 		case "json":
+		case "jsonc":
+		case "webmanifest":
 		case "map":
 			return { kind: "text", mime: "application/json; charset=utf-8" };
+		case "vtt":
+			return { kind: "text", mime: "text/vtt; charset=utf-8" };
+		case "mtl":
+		case "glsl":
+		case "vert":
+		case "frag":
+		case "wgsl":
+		case "cube":
+			return { kind: "text", mime: "text/plain; charset=utf-8" };
 		case "xml":
 			return { kind: "text", mime: "application/xml; charset=utf-8" };
 		case "wasm":
@@ -340,6 +355,146 @@ export function classifyViewerPath(filePath: string): { readonly kind: ViewerCon
 			return { kind: "binary", mime: "application/octet-stream" };
 		}
 	}
+}
+
+/**
+ * Extensions a capability-scoped HTML scene may load as *relative* assets.
+ *
+ * The capability root is the entry file's parent directory, so without this
+ * allowlist a scene (or anyone holding its token) could read every sibling
+ * file under that directory — `.env`, keys, source, archives — not just the
+ * stylesheets, modules, data, textures and meshes a scene legitimately
+ * loads. The explicitly opened entry file itself is exempt (see
+ * `server.ts`); this only gates the other files reachable through the token.
+ */
+export const VIEWER_SCENE_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+	// Web documents, styles, scripts and source maps.
+	"html",
+	"htm",
+	"xhtml",
+	"css",
+	"js",
+	"mjs",
+	"cjs",
+	"map",
+	// Data and text a scene fetches at runtime.
+	"json",
+	"jsonc",
+	"webmanifest",
+	"xml",
+	"txt",
+	"md",
+	"markdown",
+	"csv",
+	"tsv",
+	"vtt",
+	"cube",
+	// Images and GPU textures.
+	"png",
+	"jpg",
+	"jpeg",
+	"gif",
+	"webp",
+	"avif",
+	"svg",
+	"bmp",
+	"ico",
+	"cur",
+	"tif",
+	"tiff",
+	"hdr",
+	"exr",
+	"ktx",
+	"ktx2",
+	"basis",
+	// Fonts.
+	"woff",
+	"woff2",
+	"ttf",
+	"otf",
+	"eot",
+	// Audio and video.
+	"mp4",
+	"m4v",
+	"webm",
+	"ogv",
+	"mov",
+	"mp3",
+	"wav",
+	"ogg",
+	"oga",
+	"opus",
+	"flac",
+	"m4a",
+	"aac",
+	// Meshes, CAD models and their sidecar buffers/materials.
+	...VIEWER_CAD_EXTENSIONS,
+	"mtl",
+	"bin",
+	"drc",
+	"fbx",
+	"dae",
+	"usdz",
+	"3mf",
+	// Shaders, WebAssembly and embedded documents.
+	"glsl",
+	"vert",
+	"frag",
+	"wgsl",
+	"wasm",
+	"pdf",
+]);
+
+/**
+ * Secret-looking name fragments that stay refused even with an allowlisted
+ * extension (e.g. `credentials.json`, `client_secret.json`, `api-key.txt`).
+ * Matched on separator-delimited tokens of any path segment, so
+ * `design-tokens.json`, `tokenizer.json` and `monkey.png` still pass.
+ */
+const SECRET_NAME_PATTERN =
+	/(?:^|[-_.])(?:secrets?|credentials?|passwords?|passwd|htpasswd|api[-_]?key|access[-_]?key|private[-_]?key|keyfile|id[-_]?(?:rsa|dsa|ecdsa|ed25519)|client[-_]?secret|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer|service[-_]?account)(?:[-_.]|$)/;
+
+/** Whole segment stems that are secret-bearing on their own (`auth.json`, `env.json`). */
+const SECRET_SEGMENT_STEMS: ReadonlySet<string> = new Set([
+	"auth",
+	"cookie",
+	"cookies",
+	"env",
+	"key",
+	"keys",
+	"kubeconfig",
+	"netrc",
+	"npmrc",
+	"oauth",
+	"private",
+	"pypirc",
+	"session",
+	"shadow",
+	"ssh",
+	"token",
+]);
+
+/**
+ * Whether `relPath` (relative to a scene capability root) may be served as a
+ * relative scene asset. Refuses dotfiles/dot-directories (`.env`, `.git/…`,
+ * `assets/.hidden.css`), secret-named files and folders, and anything whose
+ * extension is not a scene asset type. Callers must check both the requested
+ * path and the canonical resolved path, so a symlink with an innocuous name
+ * cannot launder a refused target (or vice versa).
+ */
+export function isViewerSceneAssetPath(relPath: string): boolean {
+	const segments = relPath.split("/").filter((seg) => seg !== "" && seg !== ".");
+	if (segments.length === 0) return false;
+	for (const segment of segments) {
+		const lower = segment.toLowerCase();
+		// Dotfiles/dot-directories, Windows alternate data streams (`file.txt:stream`),
+		// and trailing dot/space segments that Windows resolves away (`secrets./x.json`).
+		if (lower.startsWith(".") || lower.includes(":") || lower.endsWith(".") || lower.endsWith(" ")) return false;
+		const dot = lower.lastIndexOf(".");
+		const stem = dot > 0 ? lower.slice(0, dot) : lower;
+		if (SECRET_SEGMENT_STEMS.has(stem) || SECRET_NAME_PATTERN.test(stem)) return false;
+	}
+	return VIEWER_SCENE_ASSET_EXTENSIONS.has(extensionOfPath(relPath));
 }
 
 export function joinViewerPath(baseDir: string, relItemPath: string): string {

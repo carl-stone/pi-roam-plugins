@@ -219,6 +219,69 @@ it("patches checklist lines in place, preserving headings, prose, and code", () 
 	assert.equal(applyPlanPatches("", [{ operation: "add", step: "Only step" }]), "- [ ] Only step");
 });
 
+it("reads, toggles, and patches only real tasks, preserving code and quoted examples", () => {
+	const markdown = [
+		"```md",
+		"- [X] Fenced sample",
+		"> This is code, not an explanation",
+		"```",
+		"",
+		"> Actual explanation",
+		"> - [-] Quoted sample",
+		"",
+		"    - [-] Indented code",
+		"",
+		"- [ ] Real task",
+		"  ~~~md",
+		"  - [-] Fenced sample in a task",
+		"  ~~~",
+		"- [ ] Second task",
+	].join("\n");
+	assert.equal(parsePlanMarkdown(markdown).explanation, "Actual explanation\n- [-] Quoted sample");
+	assert.deepEqual(
+		parsePlanMarkdown(markdown).plan.map(({ step }) => step),
+		["Real task", "Second task"],
+	);
+	assert.equal(normalizeStoredPlanMarkdown(markdown), markdown);
+	assert.equal(toggleChecklistItemStatus(markdown, 0), markdown.replace("- [ ] Real task", "- [-] Real task"));
+	assert.equal(
+		applyPlanPatches(markdown, [{ operation: "update", index: 1, status: "completed" }]),
+		markdown.replace("- [ ] Real task", "- [x] Real task"),
+	);
+	assert.throws(() => applyPlanPatches(markdown, [{ operation: "remove", match: "Fenced sample" }]), /got 0 matches/);
+	assert.throws(
+		() => applyPlanPatches("~~~md\n- [X] Sample", [{ operation: "add", step: "Real task" }]),
+		/could not insert a task/,
+	);
+});
+
+it("adds siblings after the full task block and refuses a removal that would orphan notes", () => {
+	const parent = "1. [ ] Parent job\n   Parent note.\n   - [ ] Child check\n     Child note.";
+	const markdown = `${parent}\n2. [ ] Last job\n\n# Trailing notes`;
+	assert.equal(
+		applyPlanPatches(markdown, [{ operation: "add", after: "Parent job", step: "Sibling" }]),
+		`${parent}\n1. [ ] Sibling\n2. [ ] Last job\n\n# Trailing notes`,
+	);
+	assert.equal(
+		applyPlanPatches(markdown, [{ operation: "add", after: "Child check", step: "Child sibling" }]),
+		`${parent}\n   - [ ] Child sibling\n2. [ ] Last job\n\n# Trailing notes`,
+	);
+	assert.equal(
+		applyPlanPatches("- [ ] First\n  This note belongs to First.\n- [ ] Last", [
+			{ operation: "add", after: "First", step: "New task" },
+		]),
+		"- [ ] First\n  This note belongs to First.\n- [ ] New task\n- [ ] Last",
+	);
+	assert.throws(
+		() =>
+			applyPlanPatches(markdown, [
+				{ operation: "update", match: "Last job", status: "completed" },
+				{ operation: "remove", match: "Parent job" },
+			]),
+		/cannot remove a task with notes or nested content/,
+	);
+});
+
 it("rejects over-long steps at write and truncates only the legacy structured view", () => {
 	const atLimit = "x".repeat(MAX_PLAN_STEP_CHARS);
 	const overLimit = "x".repeat(MAX_PLAN_STEP_CHARS + 1);
@@ -257,14 +320,14 @@ it("rejects over-long steps at write and truncates only the legacy structured vi
 	});
 	assert.equal(structured.markdown, legacy);
 	assert.equal(structured.plan[0]?.step.length, MAX_PLAN_STEP_CHARS);
-	assert.equal(parsePlanMarkdown(legacy).plan[0]?.step.length, MAX_PLAN_STEP_CHARS);
+	assert.equal(parsePlanMarkdown(legacy).plan[0]?.step.length, MAX_PLAN_STEP_CHARS + 1);
 	assert.equal(
 		applyPlanPatches(legacy, [{ operation: "update", index: 1, step: "Shortened" }]),
 		"# Legacy\n\n- [ ] Shortened\n\nNotes.",
 	);
 });
 
-it("bounds plan, edit, and patch arrays in the engine and the schema", () => {
+it("bounds new writes but keeps all statuses and the existing shared read schema for legacy plans", () => {
 	const item = { step: "Step", status: "pending" as const };
 
 	// Structured `update` accepts exactly the cap and refuses one more.
@@ -279,9 +342,9 @@ it("bounds plan, edit, and patch arrays in the engine and the schema", () => {
 	);
 
 	// Markdown writes refuse more checklist items than the structured cap.
-	const manyItems = Array.from({ length: MAX_PLAN_ITEMS + 1 }, (_, i) => `- [ ] Step ${i + 1}`).join("\n");
+	const manyItems = [...Array.from({ length: MAX_PLAN_ITEMS }, () => "- [x] Done"), "- [ ] Still pending"].join("\n");
 	assert.throws(() => normalizeStoredPlanMarkdown(manyItems), /at most 512 checklist items/);
-	assert.equal(parsePlanMarkdown(manyItems).plan.length, MAX_PLAN_ITEMS);
+	assert.equal(parsePlanMarkdown(manyItems).plan.length, MAX_PLAN_ITEMS + 1);
 
 	// Edit and patch batches are capped before any work is done.
 	assert.throws(
@@ -301,34 +364,25 @@ it("bounds plan, edit, and patch arrays in the engine and the schema", () => {
 		/at most 256 patches/,
 	);
 
-	// The wire schema enforces the same item cap on structured state.
-	const snapshot = {
+	const snapshot = structuredPlanDetails({
 		session: "s",
 		adopted: true,
-		markdown: "- [ ] Step",
+		markdown: manyItems,
 		updatedAt: null,
 		revision: 1,
-		explanation: null,
-	};
-	assert.equal(
-		checkValue(StructuredSessionPlanSchema, {
-			...snapshot,
-			plan: Array.from({ length: MAX_PLAN_ITEMS }, () => item),
-		}),
-		undefined,
-	);
-	assert.ok(
-		checkValue(StructuredSessionPlanSchema, {
-			...snapshot,
-			plan: Array.from({ length: MAX_PLAN_ITEMS + 1 }, () => item),
-		}) !== undefined,
-	);
+	});
+	assert.equal(checkValue(StructuredSessionPlanSchema, snapshot), undefined);
+	assert.deepEqual(snapshot.plan.at(-1), { step: "Still pending", status: "pending" });
+	assert.equal(snapshot.plan.length, MAX_PLAN_ITEMS + 1);
+	assert.equal(hasIncompletePlanWork(snapshot), true);
+	const repaired = applyPlanPatches(manyItems, [{ operation: "remove", index: 1 }]);
+	assert.equal(parsePlanMarkdown(repaired).plan.length, MAX_PLAN_ITEMS);
 });
 
 it("persists session plan across turns, guards revision conflicts, and deduplicates unchanged context snapshots", async (test) => {
 	const isolated = await mkdtemp(join(tmpdir(), "plan-isolated-"));
 	test.after(() => rm(isolated, { recursive: true, force: true }));
-	const pluginDir = await stagePlugin(isolated, "plan");
+	const pluginDir = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
 
 	const tested = await testPlugin(
 		pluginDir,
@@ -343,7 +397,7 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 		await tested.close(context);
 	}
 
-	const server = await testServer({ plugins: [pluginDir, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
 		const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
 		try {
@@ -607,7 +661,7 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 it("keeps the model prefix in sync with durable history across reversions and context cuts", async (test) => {
 	const isolated = await mkdtemp(join(tmpdir(), "plan-prefix-"));
 	test.after(() => rm(isolated, { recursive: true, force: true }));
-	await stagePlugin(isolated, "plan");
+	await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
 	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	test.after(() => server.close(context));
 	const harness = await testHarness(server, { plugins: [isolated, TEST_PLACES] }, context);

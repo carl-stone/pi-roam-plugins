@@ -129,8 +129,8 @@ const SAMPLE_OVERVIEW: ProxmoxClusterOverview = {
 			tags: "prod;k3s",
 			cpuRatio: 0.25,
 			maxCpu: 4,
-			memBytes: 2 * 1024 ** 3,
-			maxMemBytes: 8 * 1024 ** 3,
+			memBytes: 312_000_000,
+			maxMemBytes: 8_000_000_000,
 			diskBytes: 16 * 1024 ** 3,
 			maxDiskBytes: 64 * 1024 ** 3,
 			uptimeSeconds: 86_400,
@@ -310,20 +310,29 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 													{
 														time: 1_700_000_000,
 														cpu: 0.15,
-														memused: 3,
-														memtotal: 4,
-														rootused: 2,
-														roottotal: 5,
+														memused: 3_000_000_000,
+														memtotal: 4_000_000_000,
+														memavailable: 1_000_000_000,
+														rootused: 2 * 1024 ** 3,
+														roottotal: 5 * 1024 ** 3,
 														iowait: 0.01,
 														netin: 4096,
 														netout: 256,
-														mem: 4,
-														maxmem: 8,
+														mem: 250_000_000,
+														maxmem: 1_000_000_000,
+														freemem: 250_000_000,
 														diskread: 10,
 														diskwrite: 12,
 													},
 													{ time: 1_700_001_800, cpu: null },
-													{ time: 1_700_003_600, cpu: 0 },
+													{
+														time: 1_700_003_600,
+														cpu: 0,
+														memused: 312_000_000,
+														memtotal: 4_000_000_000,
+														rootused: 512 * 1024 ** 2,
+														roottotal: 5 * 1024 ** 3,
+													},
 													{ time: 1_700_005_400, cpu: 0.45 },
 												],
 							},
@@ -339,7 +348,17 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 								status: 200,
 								method: "GET" as const,
 								path: call.path!,
-								body: { data: [{ time: 1_700_000_000, cpu: 0.03, mem: 1, maxmem: 4, diskread: 2048 }] },
+								body: {
+									data: [
+										{
+											time: 1_700_000_000,
+											cpu: 0.03,
+											mem: 1_000_000_000,
+											maxmem: 4_000_000_000,
+											diskread: 2048,
+										},
+									],
+								},
 							},
 						};
 					},
@@ -406,9 +425,22 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		assert.ok(chart('node="pve1"', series));
 	assert.match(history(), /Last sample/);
 	assert.ok(screen.getByText(/Stale · updated/));
-	const inspector = within(document.querySelector('[data-proxmox-node="pve1"]') as HTMLElement).getByRole("slider", {
-		name: "Inspect CPU history",
-	});
+	const nodeCard = within(document.querySelector('[data-proxmox-node="pve1"]') as HTMLElement);
+	const ramInspector = nodeCard.getByRole("slider", { name: "Inspect RAM history" });
+	assert.equal(ramInspector.getAttribute("aria-description"), "RAM: mean 1.66 GB, peak 3 GB");
+	assert.match(ramInspector.getAttribute("aria-valuetext") ?? "", /312 MB$/);
+	assert.ok(nodeCard.getByText("RAM · 0–4 GB"));
+	const rootInspector = nodeCard.getByRole("slider", { name: "Inspect Root history" });
+	assert.equal(rootInspector.getAttribute("aria-description"), "Root: mean 1.25 GiB, peak 2 GiB");
+	assert.match(rootInspector.getAttribute("aria-valuetext") ?? "", /512 MiB$/);
+	assert.ok(nodeCard.getByText("Root · 0–5 GiB"));
+	const networkDetails = nodeCard.getByText("I/O and network");
+	await user.click(networkDetails);
+	const netOut = nodeCard.getByRole("slider", { name: "Inspect Net out history" });
+	assert.equal(netOut.getAttribute("aria-description"), "Net out: mean 256 B/s, peak 256 B/s");
+	assert.ok(nodeCard.getByText("Network · 0–4 KiB/s"));
+	await user.click(networkDetails);
+	const inspector = nodeCard.getByRole("slider", { name: "Inspect CPU history" });
 	assert.equal(inspector.getAttribute("aria-description"), "CPU: mean 20%, peak 45%");
 	assert.match(inspector.getAttribute("aria-valuetext") ?? "", /45%$/);
 	fireEvent.change(inspector, { target: { value: "1" } });
@@ -421,6 +453,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		new Date(SAMPLE_SUMMARY.status.checkedAt!).toISOString(),
 	);
 	assert.equal(containerCalls.length, 0);
+	assert.ok(screen.getByText("RAM 312 MB / 8 GB"));
 	const vm = screen.getByRole("button", { name: "Show details for k3s-worker #117" });
 	vm.focus();
 	await user.keyboard("{Enter}");
@@ -428,9 +461,15 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	assert.equal(metricCalls.at(-1)?.workflow, "metrics.vm");
 	assert.equal(metricCalls.at(-1)?.vmid, 117);
 	assert.equal(vm.getAttribute("aria-expanded"), "true");
+	const guestRam = (vmid: string) =>
+		within(document.querySelector(`[data-proxmox-guest="${vmid}"]`) as HTMLElement).getByRole("slider", {
+			name: "Inspect RAM history",
+		});
+	assert.match(guestRam("117").getAttribute("aria-valuetext") ?? "", /250 MB$/);
 	await user.click(screen.getByRole("button", { name: "Show details for dns-cache #201" }));
 	await waitFor(() => assert.ok(chart('guest="201"', "diskRead")));
 	assert.deepEqual(containerCalls, ["/nodes/pve1/lxc/201/rrddata"]);
+	assert.match(guestRam("201").getAttribute("aria-valuetext") ?? "", /1 GB$/);
 	assert.equal(vm.getAttribute("aria-expanded"), "false");
 	assert.ok(!chart('guest="117"', "cpu"));
 	await user.click(screen.getByRole("button", { name: "Hide details for dns-cache #201" }));
@@ -540,6 +579,11 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		weekReading.resolve();
 	}
 	await waitFor(() => assert.match(history(), /CPU70%80%/));
+	const ramWithoutSamples = within(
+		document.querySelector('[data-proxmox-node="pve1"] [data-proxmox-series="ram"]') as HTMLElement,
+	);
+	assert.ok(ramWithoutSamples.getByRole("img", { name: "RAM: no samples" }));
+	assert.ok(!ramWithoutSamples.queryByText(/^RAM ·/));
 	assert.equal(document.querySelector('[data-proxmox-tf="week"]')?.getAttribute("aria-pressed"), "true");
 	assert.equal(search.value, "117");
 	assert.ok(screen.getByRole("heading", { name: /^Guests\s*1 of 2$/ }));
@@ -851,6 +895,8 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 });
 
 it("validates Cluster Make fields, tests the staged token, and wires Your preferences -> Proxmox", async () => {
+	const lanHelp =
+		"Before saving, Proxmox can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<ProxmoxClusterInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
@@ -892,8 +938,8 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 									};
 								},
 								dropToken: async () => ({ dropped: true }),
-								testDraft: async ({ allowInsecureTls }) => {
-									const ok = testTlsChoices.length > 0;
+								testDraft: async ({ baseUrl, allowInsecureTls }) => {
+									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
 									testTlsChoices.push(allowInsecureTls ?? false);
 									if (!ok) await firstProbe.promise;
 									return {
@@ -906,7 +952,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 										quorum: ok ? true : null,
 										nodeCount: ok ? 1 : 0,
 										guestCount: ok ? 2 : 0,
-										error: ok ? null : "ECONNREFUSED",
+										error: ok ? null : lanHelp,
 									};
 								},
 							}),
@@ -980,7 +1026,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		firstProbe.resolve();
 	}
 	// Failed connection test holds Make until "Save anyway" is chosen.
-	await screen.findByText(/Connection test failed — ECONNREFUSED/);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
 	assert.equal(tokenField.value, SAMPLE_CONFIG.tokenId);
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	await user.click(screen.getByRole("button", { name: "Save anyway" }));
@@ -998,14 +1044,20 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		}
 	});
 
-	// Changing TLS policy invalidates the accepted draft; retesting makes it ready again.
+	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
 	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	assert.ok(!screen.queryByText(/Connection test failed/));
 	await user.click(test);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
+	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+
+	// The stand-in accepts the ordinary public-host draft.
+	fireEvent.change(urlField, { target: { value: "proxmox.example.net" } });
+	await user.click(test);
 	await screen.findByText(/Connected .*PVE 8\.3\.2/);
 	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true]);
+	assert.deepEqual(testTlsChoices, [false, true, true]);
 
 	// 2. Verify `Your preferences -> Proxmox` toggles `ProxmoxPanePreference` and lists Global clusters
 	page.render(<PreferencesProbe />);

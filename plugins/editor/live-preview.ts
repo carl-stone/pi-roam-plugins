@@ -2,7 +2,7 @@
 // strict Shadow-DOM CSP (`adoptedStyleSheets` classes only — zero inline `style` attributes, zero `innerHTML`).
 //
 // Features:
-// - YAML/TOML frontmatter stays raw YAML syntax-highlighted in monospace (never hidden by widgets).
+// - The host surface replaces frontmatter with a properties panel outside the editable body.
 // - Headings (`ATXHeading1`–`6`): collapsible section fold chevron + proportional scale, revealing `#` on active line.
 // - Inline formatting (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[text](url)`): hides markers off-line.
 // - Lists & interactive task checkboxes (`- [ ]` / `- [x]`): hanging indent classes + clickable transaction toggle.
@@ -10,10 +10,10 @@
 // - Horizontal rules (`---`, `***`, `___`) and fenced code blocks with language badge + 1-click Copy.
 
 import { syntaxTree } from "@codemirror/language";
-import { type Extension, type Range, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
+import { type Extension, Facet, type Range, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
-import type { EditorProseFont } from "./contract.ts";
+import type { EditorMarkdownAsset, EditorProseFont } from "./contract.ts";
 import { parseMarkdownFrontmatter } from "./frontmatter.ts";
 import { classifyLivePreviewLinkHref } from "./markdown-links.ts";
 
@@ -211,6 +211,7 @@ class CheckboxWidget extends WidgetType {
 		input.setAttribute("data-editor-md-checkbox", "");
 		input.addEventListener("mousedown", (e) => {
 			e.preventDefault();
+			if (view.state.readOnly) return;
 			const nextText = this.checked ? "[ ]" : "[x]";
 			view.dispatch({
 				changes: { from: this.pos, to: this.pos + 3, insert: nextText },
@@ -262,6 +263,57 @@ class OrderedMarkerWidget extends WidgetType {
 	}
 	override ignoreEvent(): boolean {
 		return false;
+	}
+}
+
+export type LoadImage = (url: string) => Promise<EditorMarkdownAsset | null>;
+const imageLoader = Facet.define<LoadImage, LoadImage | undefined>({ combine: (values) => values[0] });
+
+// Only the pane's workspace reader may supply an image. Never put a Markdown URL in src.
+class ImageWidget extends WidgetType {
+	readonly alt: string;
+	readonly url: string;
+	readonly title: string;
+	readonly load: LoadImage;
+	constructor(alt: string, url: string, title: string, load: LoadImage) {
+		super();
+		this.alt = alt;
+		this.url = url;
+		this.title = title;
+		this.load = load;
+	}
+	override eq(other: ImageWidget) {
+		return this.url === other.url && this.alt === other.alt && this.title === other.title && this.load === other.load;
+	}
+	override toDOM(view: EditorView) {
+		const wrap = view.dom.ownerDocument.createElement("span");
+		wrap.className = "cm-md-image";
+		wrap.textContent = this.alt || this.url;
+		wrap.title = this.title || this.url;
+		void this.load(this.url)
+			.then((asset) => {
+				if (!asset || !view.dom.contains(wrap)) return;
+				const image = wrap.ownerDocument.createElement("img");
+				image.alt = this.alt;
+				image.src = URL.createObjectURL(
+					new Blob([Uint8Array.from(atob(asset.base64), (c) => c.charCodeAt(0))], { type: asset.mime }),
+				);
+				image.onload = () => view.requestMeasure();
+				wrap.dataset.editorResolvedImage = asset.path;
+				wrap.replaceChildren(image);
+				if (this.title) wrap.append(this.title);
+			})
+			.catch(() => {
+				/* Keep the alt text on a refused or missing image. */
+			});
+		return wrap;
+	}
+	override destroy(dom: HTMLElement) {
+		const image = dom.querySelector("img");
+		if (image) {
+			image.onload = null;
+			URL.revokeObjectURL(image.src);
+		}
 	}
 }
 
@@ -399,7 +451,7 @@ class CalloutTitleWidget extends WidgetType {
 		fold.setAttribute("tabindex", "0");
 		fold.appendChild(makeSvgChevron(this.collapsed, 13));
 		const toggle = () => {
-			if (this.markerPos < 0) return;
+			if (view.state.readOnly || this.markerPos < 0) return;
 			const cur = view.state.doc.sliceString(this.markerPos, this.markerPos + 1);
 			if (cur === "+" || cur === "-") {
 				view.dispatch({
@@ -580,10 +632,12 @@ function decorateLink(node: SyntaxNode, view: EditorView): DecorationEntry[] {
 	const doc = view.state.doc;
 	const text = doc.sliceString(marks[0]!.to, marks[1]!.from);
 	const rawUrl = doc.sliceString(urlNode.from, urlNode.to);
+	const image = node.name === "Image" ? view.state.facet(imageLoader) : undefined;
+	if (node.name === "Image" && !image) return [];
 	const rawTitle = titleNode ? doc.sliceString(titleNode.from, titleNode.to).replace(/^['"]|['"]$/g, "") : "";
 	const entries: DecorationEntry[] = [];
 	pushSafeReplace(entries, doc, node.from, node.to, {
-		widget: new LinkWidget(text, rawUrl, rawTitle),
+		widget: image ? new ImageWidget(text, rawUrl, rawTitle, image) : new LinkWidget(text, rawUrl, rawTitle),
 	});
 	return entries;
 }
@@ -1027,7 +1081,9 @@ class MarkdownLivePreviewPlugin {
 		const frozen = update.state.field(livePreviewFrozenField, false);
 		const freezeReleased =
 			!frozen && update.transactions.some((tr) => tr.effects.some((ef) => ef.is(setLivePreviewFrozen)));
-		const forced = update.transactions.some((tr) => tr.effects.some((ef) => ef.is(forceLivePreviewRebuild)));
+		const forced =
+			update.state.facet(imageLoader) !== update.startState.facet(imageLoader) ||
+			update.transactions.some((tr) => tr.effects.some((ef) => ef.is(forceLivePreviewRebuild)));
 
 		if (!update.docChanged && !update.viewportChanged && !forced && !freezeReleased && (!sigChanged || frozen)) {
 			return;
@@ -1064,7 +1120,7 @@ class MarkdownLivePreviewPlugin {
 		const doc = view.state.doc;
 		if (doc.length === 0) return Decoration.none;
 
-		// Skip leading YAML/TOML frontmatter completely so Edit view always shows YAML syntax highlighting!
+		// Frontmatter has its own renderer.
 		const headSlice = doc.sliceString(0, Math.min(doc.length, 4096));
 		const parsedFm = parseMarkdownFrontmatter(headSlice);
 		const fmEndPos = parsedFm && parsedFm.endLine <= doc.lines ? doc.line(parsedFm.endLine).to : -1;
@@ -1081,6 +1137,7 @@ class MarkdownLivePreviewPlugin {
 				from,
 				to,
 				enter(nodeRef) {
+					if (nodeRef.name === "Table") return false;
 					if (nodeRef.to <= fmEndPos) return false;
 					if (nodeRef.from <= fmEndPos) return;
 
@@ -1123,7 +1180,7 @@ class MarkdownLivePreviewPlugin {
 						entries.push(...decorateDelimitedInline(node, "EmphasisMark", "cm-md-em"));
 					} else if (name === "Strikethrough") {
 						entries.push(...decorateDelimitedInline(node, "StrikethroughMark", "cm-md-strike"));
-					} else if (name === "Link") {
+					} else if (name === "Link" || name === "Image") {
 						if (doc.sliceString(node.from, Math.min(doc.length, node.from + 2)) === "[!") return false;
 						entries.push(...decorateLink(node, view));
 						return false;
@@ -1170,6 +1227,7 @@ export function markdownLivePreviewTheme(proseFont: EditorProseFont): Extension 
 			: 'var(--primitive-font-family-sans-serif, "Niphra Sans", "Helvetica Neue", Arial, sans-serif)';
 
 	return EditorView.theme({
+		"&:not(.cm-focused) .cm-activeLine": { backgroundColor: "transparent" },
 		"& .cm-scroller": {
 			fontFamily: proseFamily,
 			lineHeight: "1.6",
@@ -1235,6 +1293,13 @@ export function markdownLivePreviewTheme(proseFont: EditorProseFont): Extension 
 			padding: "1px 5px",
 			borderRadius: "var(--semantic-dimension-radius-small)",
 		},
+		".cm-md-image": {
+			display: "inline-flex",
+			flexDirection: "column",
+			maxWidth: "100%",
+			color: "var(--semantic-color-text-secondary)",
+		},
+		".cm-md-image img": { maxWidth: "100%", maxHeight: "50vh", objectFit: "contain" },
 		// Links
 		".cm-md-link": {
 			color: "var(--semantic-color-text-link)",
@@ -1411,8 +1476,9 @@ export function markdownLivePreviewTheme(proseFont: EditorProseFont): Extension 
 	});
 }
 
-export function createMarkdownLivePreviewExtension(proseFont: EditorProseFont): Extension {
+export function createMarkdownLivePreviewExtension(proseFont: EditorProseFont, load: LoadImage): Extension {
 	return [
+		imageLoader.of(load),
 		livePreviewFrozenField,
 		livePreviewPointerFreeze,
 		markdownLivePreviewPlugin,

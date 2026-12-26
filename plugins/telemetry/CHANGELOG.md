@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.7] - 2026-12-26
+
+- Add an agent guide for `rcarmo.telemetry:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.3.6] - 2026-12-26
 
 - Use the same loading indicator as Pi Roam’s chat and sidebar.

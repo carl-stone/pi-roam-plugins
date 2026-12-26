@@ -38,6 +38,11 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
+- [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.
+- [Outbound HTTP](outbound-http/README.md): pin draft addresses, bound HTTP reads and run raw request batches on the Proxmox and Portainer servers.
+- [Saved connection guard](saved-connection/README.md): guard server transport attempts and replies against connection edits in Proxmox and Portainer.
+- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io and Office.
+
 ### Publish a component
 
 Keep the component’s adoption guide and example together. Add a `README.md` with a title, an opening paragraph, an example, any required permissions and a test. Put the site-only declaration in `preview/index.ts` next to the guide. For example:
@@ -65,3 +70,7 @@ Use the linked plugin code as a reference, not as a shared import.
 - **Pane-close requests.** [Editor](../plugins/editor/pane-close.worker.ts), [Viewer](../plugins/viewer/pane-close.worker.ts), and [Plan](../plugins/plan/pane-close.worker.ts) use the same event-and-admission pattern. A helper could handle request sequencing and session admission while each plugin defines which tabs it can close.
 
 When you extract a component, document which permissions and actions the consumer must supply. Cover the shared behaviour in each consumer’s tests.
+
+## Shared wire contracts
+
+- [`plan-contract.ts`](plan-contract.ts) defines `SessionPlan` for the [Plan](../plugins/plan/) worker and [Goals](../plugins/goals/) reader. Goals uses the same wire contract without loading Plan as a runtime dependency. Plan owns access checks.

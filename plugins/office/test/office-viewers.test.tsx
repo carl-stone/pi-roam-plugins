@@ -80,7 +80,9 @@ function makeTextViewedFile(name: string, content: string): ViewedFile {
 		name,
 		path: `/workspace/${name}`,
 		size: Buffer.byteLength(content),
-		text: async () => content,
+		text: async () => {
+			assert.fail("The grid should read via the bounded download, not the text RPC.");
+		},
 		url: async () => toDataUrl(new TextEncoder().encode(content), "text/plain"),
 		page: async () => "",
 	};
@@ -114,6 +116,29 @@ afterEach(async () => {
 		page = undefined;
 	}
 });
+
+for (const [extension, bookType] of [
+	["ods", "ods"],
+	["xls", "biff8"],
+] as const) {
+	it(`shows a regular ${extension.toUpperCase()} workbook in the spreadsheet viewer`, async () => {
+		const workbook = XLSX.utils.book_new();
+		XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Hardware"], ["Compute"]]), "Inventory");
+		const bytes = new Uint8Array(XLSX.write(workbook, { type: "array", bookType, compression: true }) as ArrayBuffer);
+		page = await pageStandIns(
+			{ builtIns: PAGE_BUILT_INS, facets: [{ name: "rcarmo.office", facet: officeWeb }] },
+			context,
+		);
+		page.render(
+			<OfficeSpreadsheetViewer
+				file={makeBytesViewedFile(`inventory.${extension}`, bytes, "application/octet-stream")}
+				onStatus={NOOP}
+			/>,
+		);
+		assert.ok(await page.screen.findByRole("cell", { name: "Compute" }));
+		assert.deepEqual(page.errors, []);
+	});
+}
 
 it("attaches resize listener after async PPTX load and auto-fits the slide when compressed horizontally", async () => {
 	const pptxBytes = zipSync({
@@ -440,6 +465,25 @@ it("renders multi-sheet XLSX workbooks with formulae toggle, merged cells, sanit
 	assert.deepEqual(JSON.parse((await blobs[1]?.text()) ?? ""), [{ SecondTabCell: "Fixture value" }]);
 	await waitFor(() => assert.equal(revoke.mock.callCount(), 2));
 
+	assert.deepEqual(page.errors, []);
+});
+
+it("reports a delimited grid limit through the loader rather than rendering an error", async () => {
+	let status: ViewerStatus = { kind: "loading" };
+	page = await pageStandIns(
+		{ builtIns: PAGE_BUILT_INS, facets: [{ name: "rcarmo.office", facet: officeWeb }] },
+		context,
+	);
+	page.render(
+		<OfficeGridViewer
+			file={makeTextViewedFile("wide.tsv", `${"Name\t".repeat(1024)}Name`)}
+			onStatus={(next) => {
+				status = next;
+			}}
+		/>,
+	);
+	await waitFor(() => assert.match(status.kind === "failed" ? status.text : "", /Office grid resource limit/));
+	assert.equal(document.querySelectorAll("table").length, 0);
 	assert.deepEqual(page.errors, []);
 });
 
@@ -809,7 +853,9 @@ it("shares a TSV file and local selection coordinates without including cell val
 										text: "Name\tRole\nGrace\tCompiler\n",
 										size: 25,
 									}),
-									download: async () => ({ url: "" }),
+									download: async () => ({
+										url: toDataUrl(strToU8("Name\tRole\nGrace\tCompiler\n"), "text/tab-separated-values"),
+									}),
 									page: async () => ({ url: "" }),
 									upload: async () => ({ url: "" }),
 									attach: async ({ name }) => ({ url: "", path: `/workspace/${name}` }),

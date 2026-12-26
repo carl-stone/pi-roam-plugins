@@ -1,0 +1,209 @@
+name: Hydra Linux packages
+on:
+  pull_request:
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+  push:
+    branches: [main]
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing pi-roam-hydra-v<version> tag at this main commit. Leave blank for validation only.'
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  gate:
+    # This workflow releases only from main; tag pushes are not a trigger.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'rcarmo/pi-roam-plugins' && inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - run: bun install --ignore-scripts --frozen-lockfile
+      - run: bun run check
+      - run: SELECTED_PLUGINS=hydra bun run test:plugins
+      - name: Require this main commit and matching package versions
+        id: tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          bun tools/hydra/release.mjs version "$RELEASE_TAG"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          ref="refs/tags/$RELEASE_TAG"
+          target=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}" |
+            awk -v ref="$ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : direct) }')
+          test "$target" = "$GITHUB_SHA" || { echo 'Release tag must resolve to the main commit that started this run.' >&2; exit 1; }
+          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Exercise upgrades, rollback and identity recovery without root
+        run: python3 tools/hydra/test-install.py
+
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - run: bun install --ignore-scripts --frozen-lockfile
+      - name: Test release checks
+        run: bun test tools/hydra/release.test.mjs
+      - name: Build and verify the native archive
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --release --manifest-path tools/hydra/Cargo.toml
+          cargo build --locked --release --manifest-path tools/hydra/Cargo.toml --example fixture-relay
+          cargo build --locked --release --manifest-path tools/hydra/Cargo.toml
+          archive="pi-roam-hydra-linux-$ARCH.tar.gz"
+          tools/hydra/pack.sh packages "$ARCH" tools/hydra/target/release/pi-roam-hydra
+          tar -xOzf "packages/$archive" SKILL.md | cmp - plugins/hydra/skills/hydra-provision/SKILL.md
+          (cd packages && sha256sum "$archive" > smoke.sha256)
+          node tools/hydra/smoke.mjs "packages/$archive"
+          node tools/hydra/smoke.mjs "packages/$archive" tools/hydra/target/release/examples/fixture-relay
+          (cd packages && sha256sum --strict -c smoke.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hydra-linux-${{ matrix.arch }}-attempt-${{ github.run_attempt }}
+          path: |
+            packages/pi-roam-hydra-linux-${{ matrix.arch }}.tar.gz
+            packages/smoke.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  attest:
+    needs: [gate, build, installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      # Default artifact scope is this run. Use the exact attempt and one name
+      # per architecture. No checkout or execution of the downloaded binaries.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: hydra-linux-x64-attempt-${{ github.run_attempt }}
+          path: incoming/x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: hydra-linux-arm64-attempt-${{ github.run_attempt }}
+          path: incoming/arm64
+      - name: Assemble the smoke-tested archives
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for arch in x64 arm64; do
+            archive="pi-roam-hydra-linux-$arch.tar.gz"
+            (cd "incoming/$arch" && sha256sum "$archive" | cmp - smoke.sha256)
+            cp -- "incoming/$arch/$archive" "dist/$archive"
+          done
+          (cd dist && sha256sum pi-roam-hydra-linux-{x64,arm64}.tar.gz > SHA256SUMS)
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: provenance
+        with:
+          create-storage-record: false
+          subject-path: |
+            dist/pi-roam-hydra-linux-x64.tar.gz
+            dist/pi-roam-hydra-linux-arm64.tar.gz
+            dist/SHA256SUMS
+      - name: Stage the provenance bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" dist/provenance.sigstore.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hydra-release-attempt-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: [gate, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: hydra-release
+    concurrency:
+      group: hydra-release-${{ needs.gate.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: hydra-release-attempt-${{ github.run_attempt }}
+          path: dist
+      - name: Verify the checksums and signed workflow identity
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archives=(pi-roam-hydra-linux-{x64,arm64}.tar.gz)
+          sha256sum "${archives[@]}" | cmp - SHA256SUMS
+          for asset in "${archives[@]}" SHA256SUMS; do
+            gh attestation verify "$asset" --bundle provenance.sigstore.json --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/hydra.yml" --signer-digest "$GITHUB_SHA" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+      - name: Publish the verified assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Recheck after the environment approval, just before publication.
+          ref="refs/tags/$RELEASE_TAG"
+          target=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}" |
+            awk -v ref="$ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 } END { print (peeled ? peeled : direct) }')
+          test "$target" = "$GITHUB_SHA" || { echo 'Release tag moved or disappeared.' >&2; exit 1; }
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$RELEASE_TAG" --generate-notes --latest=false \
+            pi-roam-hydra-linux-{x64,arm64}.tar.gz SHA256SUMS provenance.sigstore.json

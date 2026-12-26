@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.14] - 2026-12-26
+
+- Name the allowance in the Inbox gauge’s popover. The gauge promotes an exhausted window or one forecast to run out before the primary window.
+- Remove cached readings when a provider explicitly refuses usage access. Keep the last reading marked stale on temporary failures.
+- Use the documented OpenCode Go usage endpoint and show Mistral’s monthly API allowance where its beta billing endpoint accepts the inference key.
+
+## [0.1.13] - 2026-12-26
+
+- Add an agent guide for `rcarmo.subscriptions:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.12] - 2026-12-26
 
 - Show progress while checking connected accounts before the list is available.

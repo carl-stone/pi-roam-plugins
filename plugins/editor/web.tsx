@@ -74,13 +74,13 @@ import {
 	tokenizeFrontmatterSpans,
 } from "./contract.ts";
 import { EditorPane, editorPaneKey, editorPaneRoute } from "./contract.web.ts";
-import { EditorFileViewer, EditorMarkdownFileViewer, EditorSidePane } from "./editor-view.tsx";
+import { EditorFileViewer, EditorSidePane } from "./editor-view.tsx";
 import { buildFrontmatterDomElement } from "./frontmatter-dom.tsx";
 import { EditorIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import { editorPlugin } from "./plugin.ts";
 
-export { EditorFileViewer, EditorMarkdownFileViewer, EditorSidePane } from "./editor-view.tsx";
+export { EditorFileViewer, EditorSidePane } from "./editor-view.tsx";
 export { EditorIcon } from "./icon.tsx";
 
 const CURRENT = ["current"] as const;
@@ -126,14 +126,6 @@ export const EDITOR_FILE_VIEWER: FileViewer = {
 	component: EditorFileViewer,
 };
 
-export const EDITOR_MARKDOWN_VIEWER: FileViewer = {
-	viewer: editorPlugin.id("markdown"),
-	title: messages.message("viewerMarkdown"),
-	extensions: ["md", "markdown", "mdown", "mkd", "mdx"],
-	holds: "text",
-	component: EditorMarkdownFileViewer,
-};
-
 export const OpenEditorPaneCommand: Command = {
 	id: editorPlugin.id("open-pane"),
 	title: messages.message("commandOpenPane"),
@@ -172,7 +164,6 @@ const MENU_PARTS: readonly SessionPart[] = [makeEditorSidePart(true)];
 const HIDDEN_PARTS: readonly SessionPart[] = [makeEditorSidePart(false)];
 
 export default defineFacet((host, self) => {
-	fileViewer(self, EDITOR_MARKDOWN_VIEWER);
 	fileViewer(self, EDITOR_FILE_VIEWER);
 
 	let setMenuVisible: ((inMenu: boolean) => void) | undefined;

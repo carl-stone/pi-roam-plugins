@@ -4,7 +4,9 @@
 //   RPC and HTTP capability request, confining `Read`-only callers to session folders.
 // - Serves `GET /x/rcarmo.viewer/frame/:token/*` (`crossSite: true` for opaque-origin sandboxed
 //   `<iframe sandbox="allow-scripts allow-downloads">` frames) with relative CSS/JS/JSON/mesh support
-//   and offline vendored `three` ES modules at `./_vendor/three/*`.
+//   and offline vendored `three` ES modules at `./_vendor/three/*`. Relative assets are limited to
+//   scene asset types (`isViewerSceneAssetPath`): the capability root is the entry's parent
+//   directory, so dotfiles, secret-named files and non-asset siblings stay refused.
 
 import { randomBytes } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
@@ -50,6 +52,7 @@ import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { WorkspaceSearchPool } from "../../shared/workspace-finder/file-search.ts";
 import {
 	classifyViewerPath,
+	isViewerSceneAssetPath,
 	matchVendoredThreeAsset,
 	VIEWER_FRAME_PATH,
 	VIEWER_MAX_ASSET_BYTES,
@@ -821,6 +824,16 @@ export default defineFacet((host, self) => {
 			) {
 				return { kind: "error", status: 403 };
 			}
+			// The entry file was explicitly opened, so it is exempt; every other file
+			// reachable through the token must be a scene asset type, never a dotfile
+			// or secret-named sibling in the entry's directory tree.
+			if (
+				cap.allowRelativeAssets &&
+				relTarget.replace(/^(?:\.\/)+/, "") !== cap.entryRelPath &&
+				!isViewerSceneAssetPath(relTarget)
+			) {
+				return { kind: "error", status: 403, message: "Asset type is not allowed in a scene" };
+			}
 
 			try {
 				const machineHost = await reachMachine(things, keep.value, cap.workspace, cap.machine, ctx);
@@ -829,7 +842,20 @@ export default defineFacet((host, self) => {
 				if (!candidate) return { kind: "error", status: 403 };
 				// Check the canonical file, not just its URL or the opener's wider workspace grant.
 				const resolved = await reachablePath(machineHost, reach, cap.workspace, candidate, ctx);
-				if (cap.allowRelativeAssets ? pathBelow(cap.rootPath, resolved) === undefined : resolved !== candidate) {
+				if (cap.allowRelativeAssets) {
+					const resolvedBelow = pathBelow(cap.rootPath, resolved);
+					if (resolvedBelow === undefined) {
+						return { kind: "error", status: 403, message: "Asset lies outside capability root" };
+					}
+					const resolvedRel = resolvedBelow.join("/");
+					// Re-check the canonical target so a symlink with an innocuous name
+					// cannot launder a dotfile/secret/non-asset file inside the root.
+					// The real entry file stays exempt; an entry symlink resolving to a
+					// refused file does not.
+					if (resolvedRel !== cap.entryRelPath && !isViewerSceneAssetPath(resolvedRel)) {
+						return { kind: "error", status: 403, message: "Asset type is not allowed in a scene" };
+					}
+				} else if (resolved !== candidate) {
 					return { kind: "error", status: 403, message: "Asset lies outside capability root" };
 				}
 

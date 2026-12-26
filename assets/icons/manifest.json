@@ -341,6 +341,20 @@
       "darkAssetPath": "assets/icons/dark/systemmap.svg"
     },
     {
+      "slug": "hydra",
+      "title": "Hydra",
+      "pluginName": "rcarmo.hydra",
+      "issueNumber": null,
+      "tier": "tier4",
+      "tierLabel": "INFRA",
+      "roamManifestIcon": "settings_ethernet",
+      "subtitle": "Remote machines",
+      "summary": "Connect Linux machines to Pi Roam over Iroh with a single-use installation command.",
+      "assetPath": "assets/icons/hydra.svg",
+      "lightAssetPath": "assets/icons/light/hydra.svg",
+      "darkAssetPath": "assets/icons/dark/hydra.svg"
+    },
+    {
       "slug": "proxmox",
       "title": "Proxmox",
       "pluginName": "rcarmo.proxmox",

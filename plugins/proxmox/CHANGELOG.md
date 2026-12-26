@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.11] - 2026-12-26
+
+- Require destructive opt-in for guest-agent execution and host-level create options. Keep backup restores separate from ordinary guest creation.
+- Send restores through the QEMU or LXC guest API and check the resulting task before reporting success.
+- Limit draft connection tests to public addresses. Keep saved LAN connections available to editors and stop local operations when their credential or guardrails change.
+- Bound raw request batches by retained response size and total time.
+
+## [0.2.10] - 2026-12-26
+
+- Add an agent guide for `rcarmo.proxmox:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.2.9] - 2026-12-26
+
+- Choose units per reading: RAM below 1 GB displays in MB, and network and disk rates use the right binary unit per second.
+- Plot used root storage on each host in binary byte units rather than as a percentage.
+
+## [0.2.8] - 2026-12-26
+
+- Plot RAM in MB or GB for nodes, VMs and containers. The chart, sample inspector and resource cards show used memory without converting it to a percentage.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading connections or resource history.

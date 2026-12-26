@@ -32,11 +32,11 @@ In the **Office** session pane, choose **Send to Agent** to preview a reference 
 
 The `rcarmo__office` tools read and write files on the conversation’s active machine: **This device** or a `pi-env` host connected by SSH or Radius.
 
-- `rcarmo__office__doc__read` extracts structured Markdown and available metadata from all the formats above, plus `.odt` and `.odp`. These two formats have no Office viewer. Legacy OLE2 `.doc` and `.ppt` files are unsupported. The input limit is 32 MiB. Use `maxChars` to change the default output limit of 100,000 characters.
+- `rcarmo__office__doc__read` extracts structured Markdown and available metadata from all the formats above, plus `.odt` and `.odp`. These two formats have no Office viewer. Legacy `.xls` must be an OLE2 workbook; `.doc` and `.ppt` are unsupported. The input limit is 32 MiB. Use `maxChars` to change the default output limit of 100,000 characters.
 - `rcarmo__office__doc__write_xlsx` creates an `.xlsx` workbook from Markdown pipe tables or `sheets: [{ name, rows }]`. It uses Markdown headings to name sheets and sets column widths automatically.
 - `rcarmo__office__doc__write_docx` creates a `.docx` document from Markdown. It handles headings, bold and italic text, inline code, code blocks, external links, nested bullet and numbered lists, horizontal rules and shaded tables.
 
-Both writers reject symbolic links at the final path. To replace an existing regular file, pass `overwrite: true`. Another process can change the target between the check and the write.
+Both writers create missing parent folders. They reject symbolic links at the target and links that redirect a path in the working folder outside it. To replace an existing regular file, pass `overwrite: true`. Another process can change the target or a parent folder between the check and the write.
 
 Use `rcarmo__office__doc__open` to show a file in the **Office** pane for everyone viewing the session. Each reader needs access through **Files**. `rcarmo__office__doc__close` closes all Office tabs in the session, or only those matching an optional `path`.
 
@@ -67,11 +67,17 @@ read · write_xlsx · write_docx`"]
   Files --> Docx & Sheet & Slide
 ```
 
-Office checks the ZIP directory before opening a package. It allows up to 4,096 entries, with declared uncompressed sizes of at most 32 MiB per entry and 128 MiB in total.
+Office accepts up to 32 MiB of file content. For ZIP packages, it verifies the headers, expanded sizes and checksums of up to 4,096 entries. Expanded data is limited to 32 MiB per entry and 128 MiB in total. Parsers receive the verified entries or a fresh ZIP made from them.
 
 For Word files, `docx-preview` runs with `renderAltChunks: false`. Before displaying the result, Office removes scripts, frames, objects, forms, inline event handlers, external image URLs and unsafe links such as `javascript:` and `data:text/html`.
 
 Office strips `@import`, `expression()` and external `url()` references from document styles. It applies the filtered styles inside a `ShadowRoot` using `adoptedStyleSheets`.
+
+The spreadsheet reader checks that the package matches its extension. For XLSX it limits shared formula expansion and array formula lookups before reading cells. For ODS it checks the MIME type and manifest and caps number format lengths and the combined size of repeated cell text and metadata.
+
+Legacy XLS uses the BIFF Workbook or Book stream from an unencrypted OLE2 file. Office checks BIFF hyperlink ranges and checks the resulting worksheet ranges before building tables. The XLSX and ODS XML budgets do not apply to BIFF. These checks do not bound every operation inside the workbook parser.
+
+Each worksheet or delimited grid can have at most 100,000 rows and 1,024 columns. Worksheet ranges are limited to 250,000 cells across a workbook, including empty cells within those ranges. CSV and TSV count the fields present in the file. Workbooks can have up to 128 sheets and 4,096 merged regions covering at most 250,000 cells in total.
 
 The spreadsheet viewer uses `@e965/xlsx` for workbook data, including number and date formats. It checks external links before displaying them. Both table viewers render cell text through React without `innerHTML`. For presentations, `pptxviewjs` draws slides on an HTML canvas and uses `chart.js` for charts.
 

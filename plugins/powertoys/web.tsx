@@ -43,7 +43,7 @@ import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { SessionHere } from "@earendil-works/pi-roam/v1/web/coding";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { ModelChoices, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
+import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	type SessionPart,
@@ -69,6 +69,7 @@ import { PowertoysIcon } from "./icon.tsx";
 import { LinkPreviews } from "./link-previews.tsx";
 import { messages } from "./messages.ts";
 import { SystemMetersDockController } from "./meters-dock.tsx";
+import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
@@ -174,6 +175,7 @@ export default defineFacet((host, self) => {
 		componentOf(SessionHere, PowertoysSessionHere, { replaces: true }),
 		componentOf(ModelPicker, PowertoysModelPicker, { replaces: true }),
 		componentOf(ModelChoices, PowertoysModelChoices, { replaces: true }),
+		componentOf(ModelCommands, PowertoysModelCommands, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
 	for (const each of [

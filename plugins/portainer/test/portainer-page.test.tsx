@@ -367,6 +367,13 @@ it("scopes host cards, independent filters and one container stats panel to the 
 								body: {
 									read: "2026-12-25T18:00:00Z",
 									memory_stats: { usage: 256 * 1024 ** 2, limit: 1024 ** 3 },
+									networks: { eth0: { rx_bytes: 256, tx_bytes: 2 * 1024 ** 3 } },
+									blkio_stats: {
+										io_service_bytes_recursive: [
+											{ op: "Read", value: 4096 },
+											{ op: "Write", value: 3 * 1024 ** 2 },
+										],
+									},
 								},
 							},
 						};
@@ -431,6 +438,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.ok(dashboard.getByText(/Stale · updated/));
 	assert.ok(!dashboard.queryByRole("button", { name: "Open Portainer settings" }));
 	assert.ok(screen.getByText("active", { selector: "[data-portainer-stack] span" }));
+	assert.ok(screen.getByText("34.36 GB RAM"));
 	assert.equal(statsRequests.length, 0);
 
 	const hosts = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter hosts…" });
@@ -451,7 +459,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	await user.click(screen.getByRole("button", { name: "Clear stack search" }));
 	await user.type(disk, "volumes");
 	assert.equal(document.querySelectorAll("[data-portainer-disk-category]").length, 1);
-	assert.ok(screen.getByText("6.0 GiB"));
+	assert.ok(screen.getByText("6 GiB"));
 	assert.equal(hosts.value, "staging online");
 	await user.click(screen.getByRole("button", { name: "Clear host search" }));
 
@@ -461,7 +469,10 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	const open = screen.getByRole("button", { name: "Show details for uptime-kuma" });
 	open.focus();
 	await user.keyboard("{Enter}");
-	await screen.findByText("256 MiB");
+	await screen.findByText("268.44 MB");
+	const liveStats = within(document.querySelector("[data-portainer-stats]") as HTMLElement);
+	for (const value of ["Limit 1.07 GB", "256 B", "2 GiB", "4 KiB", "3 MiB", "Cumulative since container start"])
+		assert.ok(liveStats.getByText(value));
 	assert.equal(open.getAttribute("aria-expanded"), "true");
 	assert.ok(!screen.queryByText("Stats are available for running containers."));
 	assert.match(statsRequests[0] ?? "", /^\/api\/endpoints\/1\/docker\/containers\/a1b2.*\/stats$/);
@@ -519,14 +530,14 @@ it("scopes host cards, independent filters and one container stats panel to the 
 
 	// Refresh in place. A refusal preserves the old sample and filter; a success reloads only the expanded container.
 	await user.type(search, "kuma");
-	await screen.findByText("256 MiB");
+	await screen.findByText("268.44 MB");
 	const previousStatsRequests = statsRequests.length;
 	const refresh = screen.getByRole("button", { name: "Refresh" });
 	refuseOverview = true;
 	await user.click(refresh);
 	await screen.findByText("Refresh failed");
 	assert.equal(search.value, "kuma");
-	assert.ok(screen.getByText("256 MiB"));
+	assert.ok(screen.getByText("268.44 MB"));
 	assert.equal(statsRequests.length, previousStatsRequests);
 	refuseOverview = false;
 	await user.click(refresh);
@@ -545,7 +556,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 		await user.keyboard("{ArrowDown}{Enter}");
 		await screen.findByRole("region", { name: `Host: ${longEnvironment}` });
 		assert.ok(!screen.queryByText("uptime-kuma"));
-		assert.ok(!screen.queryByText("256 MiB"));
+		assert.ok(!screen.queryByText("268.44 MB"));
 	} finally {
 		environmentReading.resolve();
 	}
@@ -870,6 +881,8 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 });
 
 it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async () => {
+	const lanHelp =
+		"Before saving, Portainer can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<PortainerEndpointInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
@@ -909,8 +922,8 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 									keyHint: "ptr_••••1234",
 								}),
 								dropKey: async () => ({ dropped: true }),
-								testDraft: async ({ allowInsecureTls }) => {
-									const ok = testTlsChoices.length > 0;
+								testDraft: async ({ baseUrl, allowInsecureTls }) => {
+									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
 									testTlsChoices.push(allowInsecureTls ?? false);
 									if (!ok) await firstProbe.promise;
 									return {
@@ -922,7 +935,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 										onlineEnvironmentCount: 0,
 										stackCount: ok ? 1 : 0,
 										containerCount: ok ? 3 : 0,
-										error: ok ? null : "ECONNREFUSED",
+										error: ok ? null : lanHelp,
 									};
 								},
 							}),
@@ -986,7 +999,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	} finally {
 		firstProbe.resolve();
 	}
-	await screen.findByText(/Connection test failed — ECONNREFUSED/);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	await user.click(screen.getByRole("button", { name: "Save anyway" }));
 	await waitFor(() => {
@@ -1002,15 +1015,21 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		}
 	});
 
-	// Changing TLS policy invalidates the accepted draft; retesting makes it ready again.
+	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
 	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	assert.ok(!screen.queryByText(/Connection test failed/));
 	await user.click(test);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
+	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+
+	// The stand-in accepts the ordinary public-host draft.
+	fireEvent.change(urlField, { target: { value: "portainer.example.net" } });
+	await user.click(test);
 	await screen.findByText(/Connected .*Portainer 2\.27\.6/);
 	assert.ok(screen.getByText(/key works, but Portainer returned no Docker environments/));
 	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true]);
+	assert.deepEqual(testTlsChoices, [false, true, true]);
 
 	page.render(<PreferencesProbe />);
 	await waitFor(() => {

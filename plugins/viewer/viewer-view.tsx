@@ -824,6 +824,7 @@ export function ViewerSidePane({ session, conversation, route }: SidePartProps<V
 				findFiles={svc?.findFiles}
 				folder={activeFolder}
 				machine={activeMachine}
+				folderLabel={t("typeaheadFolder")}
 				noMatchesLabel={t("typeaheadNoMatches")}
 				openLabel={t("openButton")}
 				placeholder={t("pathPlaceholder")}

@@ -58,6 +58,15 @@ async function verifyTheme(browser: Browser, scheme: "light" | "dark", viewport:
 	const { phone: touch, width } = viewport;
 	await browser.colorScheme(scheme);
 	await browser.wait(`matchMedia('(prefers-color-scheme: ${scheme})').matches`);
+	assert.equal(
+		await browser.evaluate(`(() => {
+			const table = ${issueLink}.closest('table');
+			const charts = [...table.closest('section').querySelectorAll('input[type="range"]')];
+			return charts.length === 3 && charts.every((chart) => chart.getBoundingClientRect().bottom <= table.getBoundingClientRect().top);
+		})()`),
+		true,
+		"All three history charts are above the issue and pull request rows",
+	);
 	await browser.wait(`!!${trigger} && ${triggerOpacity} === '${touch ? 1 : 0}'`);
 	await browser.wait(`Math.abs(${trigger}.getBoundingClientRect().width - ${trigger}.offsetWidth) < 0.1`);
 	const [linkBox, triggerBox] = await Promise.all([browser.box(urlSelector), browser.box(selector)]);

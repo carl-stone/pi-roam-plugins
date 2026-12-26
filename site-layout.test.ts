@@ -126,6 +126,14 @@ describe("static catalog site layout & copy hygiene", () => {
 		} finally {window.close()}
 	});
 
+	test("preserves catalogue landmarks around rendered design Markdown", () => {
+		const design = readFileSync(join(DOCS, "design", "index.html"), "utf8");
+		expect(design).toContain('<header class="hero col-prose">');
+		expect(design).toContain('<nav class="topic-nav" aria-label="On this page">');
+		expect(design).toContain('<article class="prose design-guide">');
+		expect(design).toContain('<a href="#plugin-controls-and-themes">Controls and themes</a>');
+	});
+
 	test("puts plugin UX before the catalogue specification and links to real previews", () => {
 		const design=readFileSync(join(DOCS,"design/index.html"),"utf8");
 		const gallery=readFileSync(join(DOCS,"components/index.html"),"utf8");

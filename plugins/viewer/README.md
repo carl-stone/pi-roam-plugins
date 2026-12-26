@@ -22,7 +22,7 @@ The viewer accepts STL (`.stl`), STEP (`.step`, `.stp`, `.p21`), IGES (`.iges`, 
 
 Choose **+ → Viewer** or run **Open viewer pane** from the command menu (`Cmd+K` or `Ctrl+K`). The pane also previews images, PDFs, audio, video, Markdown and plain text.
 
-Type part of a file name to search the workspace, or start with `/` or `~/` to complete a path. Use the arrow keys to select a suggestion. `Enter` opens a file or lists a folder’s contents in the search results. `Tab` completes the path and `Escape` dismisses suggestions. Choose **Open** to use the path as typed.
+Type part of a file name to search the workspace, or start with `/` or `~/` to complete a path. Use the arrow keys to select a suggestion. The list scrolls to keep it in view. `Enter` opens a file or lists a folder’s contents in the search results. `Tab` completes the path and `Escape` dismisses suggestions. Choose **Open** to use the path as typed. A folder opens in the directory view.
 
 To monitor a build, open its output path before the file exists. Leave **Watch** on. The pane shows **Waiting for file…** until the file appears.
 
@@ -38,7 +38,11 @@ In the session’s **Viewer** pane, choose **Send to Agent** to preview the curr
 
 ## Run an HTML scene offline
 
-Choose **Interactive** for `.html`, `.htm` or `.xhtml` files. Scripts and downloads are enabled, so open scenes you trust. Keep each scene and its assets in a dedicated folder. A scene can load relative stylesheets, ES modules, JSON, textures and meshes from that folder and its subfolders, as well as embedded assets. Links to files outside that tree are refused, even if you have access to them.
+Choose **Interactive** for `.html`, `.htm` or `.xhtml` files. Scripts and downloads are enabled, so open scenes you trust.
+
+Use a dedicated folder for each scene and keep private files outside it. The preview URL lets anyone holding it read the selected HTML file and any permitted asset in its parent folder or subfolders, even if the scene never references that file.
+
+Viewer allows assets such as stylesheets, ES modules, JSON, textures and meshes. It refuses dotfiles, secret-looking names, other file types and paths outside the scene tree. It checks symlink targets against the same rules.
 
 Viewer provides `three@0.188.0` at any folder depth. Use this import map to load Three.js and its add-ons without a content delivery network or port forwarding:
 
