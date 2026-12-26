@@ -68,3 +68,41 @@ it("separates direct, managed discovery and private relay routes without accepti
 	])
 		assert.ok(!validRoute(r));
 });
+it("selects relay and rendezvous independently, rejects a stale or unsafe choice before changing the grant", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "hydra-options-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	await writeFile(join(dir, "public"), "0".repeat(64));
+	await makeSlot(dir, "m");
+	for (const [parent, mode, without] of [
+		["auto", "auto", "public"],
+		["auto+https://parent.example", "private-auto", "https://parent.example"],
+		["public", "public", "public"],
+		["https://parent.example", "private", "https://parent.example"],
+	] as const) {
+		await writeFile(
+			join(dir, "distribution"),
+			`${parent} https://example.invalid ${"a".repeat(64)} ${"b".repeat(64)}`,
+		);
+		for (const relay of ["", "https://client.example:443"])
+			for (const rendezvous of [true, false]) {
+				const issue = invite(dir, "m", { mode, relay, rendezvous });
+				if (rendezvous && parent === without) {
+					await assert.rejects(issue, /disabled/);
+					continue;
+				}
+				const command = await issue;
+				assert.ok(command.includes(` ${rendezvous ? parent : without}${relay ? `,${relay}` : ""} ${slotOf("m")} `));
+			}
+		const ticket = join(dir, slotOf("m"), "invite");
+		const before = await readFile(ticket, "utf8");
+		for (const relay of [
+			"https://client.invalid'",
+			"https://token@client",
+			"https://a,https://b",
+			"http://client.example",
+		])
+			await assert.rejects(invite(dir, "m", { mode, rendezvous: false, relay }));
+		await assert.rejects(invite(dir, "m", { mode: "stale", rendezvous: false, relay: "" }));
+		assert.ok((await readFile(ticket, "utf8")) === before);
+	}
+});

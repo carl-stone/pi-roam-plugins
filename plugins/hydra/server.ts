@@ -34,6 +34,8 @@ import { Hydra } from "./contract.ts";
 import { forgetSlot, makeSlot } from "./grants.ts";
 import { directory, invite, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
+import { emptyReport, followReports } from "./metrics.server.ts";
+import { LinkMetrics, type Report } from "./metrics.ts";
 import { Targets } from "./own.ts";
 import { hydraPlugin } from "./plugin.ts";
 
@@ -112,6 +114,28 @@ export default defineFacet((host) => {
 			connector(() => parent.path.value),
 		);
 	});
+	host.serve(
+		LinkMetrics,
+		({ machine, scale }, _principal, _admitted, self) => {
+			const parent = self.get(Parent, {});
+			const report = self.writable<Report>(emptyReport("loading"));
+			self.open(
+				async () => followReports(parent.path.value, machine, scale, (next) => report.set(next)),
+				(stop) => stop(),
+			);
+			return { report: self.derive([report], ([value]) => value) };
+		},
+		{
+			admit: ({ machine, workspace }, principal, self) => {
+				const caller = callerOfPrincipal(principal);
+				if (caller.kind !== "person") return constant(denied);
+				return self.derive([givesTo(self, workspace, caller)], ([now]) => {
+					const answer = Object.hasOwn(now, machine) ? now[machine] : undefined;
+					return answer?.kind === Hydra.name && answer.ticks.includes("read") ? allowed : denied;
+				});
+			},
+		},
+	);
 	host.serve(
 		Targets,
 		({ workspace, machine }, principal, _admitted, self) => {

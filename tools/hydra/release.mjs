@@ -190,6 +190,7 @@ function stage(arch, binary, dest) {
 		[hydra, binary, 0o755],
 		["pi-env", join(envDir, `bin/pi-env-linux-${arch}/pi-env`), 0o755],
 		["LICENSE", join(root, "LICENSE"), 0o644],
+		["SKILL.md", join(root, "plugins/hydra/skills/hydra-provision/SKILL.md"), 0o644],
 		...["install.sh", "run-env"].map((file) => [file, join(src, file), 0o755]),
 		...["LICENSE.pi-env", "pi-hydra.service", "pi-hydra-env.socket", "pi-hydra-env@.service"].map((file) => [
 			file,

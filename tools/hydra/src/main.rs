@@ -1,5 +1,6 @@
 //! One authenticated Iroh connection per machine. Each QUIC stream carries
 //! exactly one pi-env session; a replacement link never replays input.
+mod metrics;
 mod route;
 mod state;
 use route::Route;
@@ -38,6 +39,7 @@ struct Link {
     conn: Connection,
     pin: Pin,
     streams: Arc<Semaphore>,
+    history: Mutex<metrics::History>,
 }
 
 struct Parent {
@@ -70,6 +72,7 @@ impl Parent {
             conn,
             pin,
             streams: Arc::new(Semaphore::new(MAX_STREAMS)),
+            history: Mutex::new(metrics::History::default()),
         });
         // Close before publishing the replacement, so a new stream cannot
         // start while the old link is still authorized for this slot.
@@ -208,17 +211,22 @@ async fn open(mut local: UnixStream, parent: Arc<Parent>) -> Result<()> {
     // path snapshot without opening a stream or starting remote pi-env.
     let probe = timeout(WAIT, async {
         let first = local.read_u8().await?;
-        if first == b'?' {
+        if matches!(first, b'?' | b'H' | b'T' | b'W') {
             local.read_exact(&mut buf).await?;
         } else {
             buf[0] = first;
             local.read_exact(&mut buf[1..]).await?;
         }
-        Ok::<_, io::Error>(first == b'?')
+        Ok::<_, io::Error>(first)
     })
     .await??;
     let id = slot(&buf)?.to_owned();
-    if probe {
+    if matches!(probe, b'H' | b'T' | b'W') {
+        let report = spawn_blocking(move || parent.report(&id, probe)).await??;
+        timeout(WAIT, local.write_all(report.as_bytes())).await??;
+        return Ok(());
+    }
+    if probe == b'?' {
         let status = spawn_blocking(move || parent.path(&id)).await?;
         timeout(WAIT, local.write_all(status)).await??;
         return Ok(());
@@ -241,6 +249,16 @@ async fn watch(parent: Arc<Parent>) -> Result<()> {
 async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent>) -> Result<()> {
     let pending = Arc::new(Semaphore::new(MAX_HANDSHAKES));
     let channels = Arc::new(Semaphore::new(MAX_LOCAL));
+    let recorder = async {
+        let mut timer = tokio::time::interval(Duration::from_secs(15));
+        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            let parent = parent.clone();
+            spawn_blocking(move || parent.sample_links()).await?;
+        }
+    };
+    tokio::pin!(recorder);
     let check = watch(parent.clone());
     tokio::pin!(check);
     loop {
@@ -271,6 +289,7 @@ async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent
                 });
             }
             result = &mut check => return result,
+            result = &mut recorder => return result,
         }
     }
 }

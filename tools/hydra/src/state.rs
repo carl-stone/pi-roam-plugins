@@ -120,6 +120,19 @@ impl State {
         Ok(Some(Entry { file, meta, bytes }))
     }
 
+    pub(crate) fn metrics(&self, id: &str) -> Result<Option<(File, u64)>> {
+        let dir = self.subdir(slot(id.as_bytes())?)?;
+        let peer = dir.read(PEER, 64)?.context("missing peer")?;
+        let fd = match fs::openat(&dir.0, "history.v1", READ, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let file = File::from(fd);
+        check_metrics(&file)?;
+        Ok(Some((file, peer.meta.ino())))
+    }
+
     pub(crate) fn distribution(&self) -> Result<Option<String>> {
         Ok(self
             .read("distribution", 4096)?
@@ -301,7 +314,31 @@ pub(crate) struct Pin {
     entry: Entry,
 }
 
+fn check_metrics(file: &File) -> Result<()> {
+    let m = file.metadata()?;
+    ensure!(
+        m.is_file() && m.uid() == geteuid().as_raw() && m.nlink() == 1 && m.mode() & 0o077 == 0,
+        "unsafe history file"
+    );
+    Ok(())
+}
 impl Pin {
+    // This file is not an admission record. Only open in the pinned slot,
+    // never via a reconstructed path or the directory of a replacement pin.
+    pub(crate) fn metrics(&self, size: u64) -> Result<(File, u64)> {
+        let file = File::from(fs::openat(
+            &self.dir.0,
+            "history.v1",
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        check_metrics(&file)?;
+        if file.metadata()?.len() != size {
+            file.set_len(size)?;
+        }
+        Ok((file, self.entry.meta.ino()))
+    }
+
     pub(crate) fn check(&self, root: &State, id: &str) -> Result<()> {
         let dir = root.subdir(id)?;
         ensure!(
