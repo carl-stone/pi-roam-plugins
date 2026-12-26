@@ -15,7 +15,7 @@ The workflow checks the peeled tag again after environment approval, but cannot 
 
    ```sh
    repo=rcarmo/pi-roam-plugins
-   version=0.1.0 # replace with the approved version
+   version=0.2.0 # replace with the approved version
    tag=pi-roam-hydra-v$version
    git fetch origin main
    commit=$(git rev-parse FETCH_HEAD)

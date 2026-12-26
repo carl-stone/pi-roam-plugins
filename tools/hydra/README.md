@@ -1,29 +1,36 @@
 # pi-roam-hydra
 
-The parent accepts outbound Iroh connections from machines. Run one parent beside Pi Roam, as the same unprivileged user. Use a separate private state directory for each Pi. Only the parent needs an inbound UDP port. This preview uses direct IPv4, without external address discovery or a relay.
+The parent accepts outbound Iroh connections from machines. Run one parent beside Pi Roam, as the same unprivileged user. Use a separate private state directory for each Pi. With a relay, both sides can sit behind NAT. Neither needs a published port, SSH, a VPN or Radius.
+
+## Choose how the machine finds the parent
+
+The first field of `distribution` selects the route. Hydra copies it into the one-use command. Restart the parent after changing it. The installer stores the route with the pinned parent key, so do not change it for existing machines without arranging their migration.
+
+- `https://relay.example.org`: replace this with the HTTPS origin of a compatible Iroh relay both sides can reach. An optional port is fine. Use a valid TLS certificate. A reverse proxy must support the Iroh relay protocol and long-lived WebSocket connections. There is no public discovery or second relay if this one fails.
+- `auto`: explicitly use n0’s public Iroh relay network and discovery. Iroh selects a home relay. The parent publishes a signed record with its public endpoint ID and relay location, not its direct addresses. Agents look up the pinned ID via DNS and pkarr without publishing their own discovery records. Relay operators can observe client addresses, endpoint IDs, timing and traffic volume. Do not select this mode if that disclosure is unacceptable.
+- `192.0.2.10:42860`: replace this example with a reachable IPv4 address and UDP port. Only this legacy, direct-only mode needs a reachable parent port. Bind the parent to `0.0.0.0:42860` instead of `0.0.0.0:0`. No route is automatically upgraded to public infrastructure.
+
+With either relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct paths, punch through NAT and move the same encrypted QUIC connection between paths. The endpoint key, not the route, authenticates the parent. Allow outbound HTTPS and DNS. Allow outbound UDP where possible for faster direct paths. Use `relay-only` instead of the bind address to disable the parent’s IP transports explicitly. The relay cannot read the pairing ticket or the command stream.
 
 ## Set up the parent once
 
-Use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.1.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
+Use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.2.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
-Run the following on a Linux parent with curl, GNU coreutils and util-linux (`/usr/bin/flock`), replacing the example address with the parent’s reachable IPv4 address. If Pi runs in a container, publish the UDP port and persist the directory. Use a release and checksums you trust.
+First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to your own relay origin or explicitly select `auto`. Persist the state directory if Pi runs in a container.
 
 ```sh
 set -eu
 umask 077
+: "${route:?Set the Hydra route}" "${tag:?Set the verified release tag}"
 export PI_HYDRA_DIR="$HOME/.local/share/pi-roam-hydra"
 mkdir -p "$PI_HYDRA_DIR"
-cd "$PI_HYDRA_DIR"
-base=https://github.com/rcarmo/pi-roam-plugins/releases/download/pi-roam-hydra-v0.1.0
-address=192.0.2.10:42860
-case $(uname -m) in x86_64) arch=x64;; aarch64) arch=arm64;; *) exit 1;; esac
+base=https://github.com/rcarmo/pi-roam-plugins/releases/download/$tag
+case $(uname -m) in x86_64) arch=x64;; aarch64|arm64) arch=arm64;; *) exit 1;; esac
+sha256sum --strict -c SHA256SUMS
 archive=pi-roam-hydra-linux-$arch.tar.gz
-curl -fsSLo SHA256SUMS "$base/SHA256SUMS"
-curl -fsSLo "$archive" "$base/$archive"
-grep -F "  $archive" SHA256SUMS | sha256sum -c -
-tar xzf "$archive" pi-roam-hydra
-printf '%s %s %s %s\n' "$address" "$base" "$(awk '/linux-x64/ {print $1}' SHA256SUMS)" "$(awk '/linux-arm64/ {print $1}' SHA256SUMS)" > distribution
-./pi-roam-hydra parent "$PI_HYDRA_DIR" 0.0.0.0:42860
+tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$PI_HYDRA_DIR" pi-roam-hydra
+printf '%s %s %s %s\n' "$route" "$base" "$(awk '/linux-x64/ {print $1}' SHA256SUMS)" "$(awk '/linux-arm64/ {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
+"$PI_HYDRA_DIR/pi-roam-hydra" parent "$PI_HYDRA_DIR" 0.0.0.0:0
 ```
 
 Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. If you cannot change the server environment, put the parent state under `hydra` in that Pi’s data directory instead. The directory must be private (mode 0700), local and support Linux file locks. Both processes must see the same directory inode. Follow [Pair a machine](../../plugins/hydra/README.md). If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
@@ -40,10 +47,13 @@ From the repository root with Node, Bun and stable Rust installed:
 
 ```sh
 bun install --ignore-scripts --frozen-lockfile
+cargo test --locked --manifest-path tools/hydra/Cargo.toml
+cargo build --locked --manifest-path tools/hydra/Cargo.toml --example fixture-relay
 cargo build --locked --manifest-path tools/hydra/Cargo.toml
 arch=$(node -p process.arch)
 tools/hydra/pack.sh /tmp/packages "$arch" tools/hydra/target/debug/pi-roam-hydra
 node tools/hydra/smoke.mjs "/tmp/packages/pi-roam-hydra-linux-$arch.tar.gz"
+node tools/hydra/smoke.mjs "/tmp/packages/pi-roam-hydra-linux-$arch.tar.gz" tools/hydra/target/debug/examples/fixture-relay
 ```
 
-The fixture uses loopback, disposable keys and a Unix socket in place of systemd. It tests expiry, wrong tickets, replay and restart, then runs Pi Roam’s connector contract against the packaged daemon and reattaches a kept terminal on a fresh connection. It never uses the production Pi.
+The fixture uses loopback, disposable keys and a Unix socket in place of systemd. It tests expiry, wrong tickets, replay and restart, then runs Pi Roam’s connector contract against the packaged daemon and reattaches a kept terminal on a fresh connection. The second run removes both IP transports and uses a loopback Iroh relay. The Rust suite also checks a relay bootstrap followed by a direct path that survives relay shutdown. These tests use neither the production Pi nor public relays.
