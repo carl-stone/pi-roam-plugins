@@ -2,7 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
-    address_lookup::{AddrFilter, DnsAddressLookup, PkarrPublisher, PkarrResolver},
+    address_lookup::{
+        AddrFilter, AddressLookupBuilder, DnsAddressLookup, PkarrPublisher, PkarrResolver,
+    },
     endpoint::{Builder, presets},
 };
 use std::net::SocketAddr;
@@ -34,16 +36,33 @@ impl Route {
             .or_else(|| text.strip_prefix("http://"))
             .context("expected an HTTPS relay origin, auto or a direct address")?;
         ensure!(
-            origin.len() <= 255
+            origin.len() <= 259
                 && origin
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b':'))
                 && !origin.ends_with(':'),
             "invalid relay origin"
         );
+        let (host, port) = origin
+            .split_once(':')
+            .map_or((origin, None), |(host, port)| (host, Some(port)));
+        ensure!(
+            port.is_none_or(|value| value.len() <= 5 && value.bytes().all(|c| c.is_ascii_digit())),
+            "invalid relay port"
+        );
+        ensure!(
+            host.len() <= 253
+                && host.split('.').all(|label| !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')),
+            "invalid relay hostname"
+        );
         let url: RelayUrl = text.parse()?;
         ensure!(
-            url.host_str().is_some() && url.port_or_known_default().is_some_and(|p| p > 0),
+            url.host_str()
+                .is_some_and(|parsed| parsed.eq_ignore_ascii_case(host))
+                && url.port_or_known_default().is_some_and(|p| p > 0),
             "invalid relay host or port"
         );
         ensure!(
@@ -80,18 +99,13 @@ impl Route {
         let builder = match self {
             Self::Direct(_) => base.relay_mode(RelayMode::Disabled),
             Self::Relay(url) => base.relay_mode(RelayMode::custom([url.clone()])),
-            Self::Auto => {
-                let base = base.relay_mode(RelayMode::Default);
-                if parent {
-                    // Publish only the parent's signed relay location. Do not list local
-                    // addresses, agent IDs, slot names or invitations in discovery.
-                    base.addr_filter(AddrFilter::relay_only())
-                        .address_lookup(PkarrPublisher::n0_dns())
-                } else {
-                    base.address_lookup(PkarrResolver::n0_dns())
-                        .address_lookup(DnsAddressLookup::n0_dns())
-                }
-            }
+            Self::Auto => discovery(
+                base.relay_mode(RelayMode::Default),
+                parent,
+                PkarrPublisher::n0_dns(),
+                PkarrResolver::n0_dns(),
+                DnsAddressLookup::n0_dns(),
+            ),
         };
         if bind == "relay-only" {
             ensure!(
@@ -112,6 +126,25 @@ impl Route {
     }
 }
 
+// Keep the two roles asymmetric: only the parent announces anything, and
+// its signed record must not contain IP addresses. The test substitutes
+// local Iroh DNS, pkarr and relay servers for the n0 infrastructure.
+fn discovery(
+    builder: Builder,
+    parent: bool,
+    publisher: impl AddressLookupBuilder,
+    pkarr: impl AddressLookupBuilder,
+    dns: impl AddressLookupBuilder,
+) -> Builder {
+    if parent {
+        builder
+            .addr_filter(AddrFilter::relay_only())
+            .address_lookup(publisher)
+    } else {
+        builder.address_lookup(pkarr).address_lookup(dns)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +161,8 @@ mod tests {
             "https://user@host",
             "https://test?key=1",
             "https://host:0",
+            "https://127.1",
+            "https://not..valid",
             "https://host;exit",
             "0.0.0.0:0",
             "auto ",
@@ -150,6 +185,77 @@ mod tests {
             Route::parse("auto").unwrap().destination(id),
             EndpointAddr::new(id)
         );
+    }
+
+    #[tokio::test]
+    async fn lookup_by_id_only_announces_the_parents_relay() -> Result<()> {
+        use iroh::test_utils::DnsPkarrServer;
+        use n0_future::StreamExt;
+        let lookup = DnsPkarrServer::run().await?;
+        let mut cfg = ServerConfig::default();
+        cfg.relay = Some(RelayConfig::new((Ipv4Addr::LOCALHOST, 0)));
+        let relay = Server::spawn(cfg).await?;
+        let url: RelayUrl = format!("http://{}", relay.http_addr().unwrap()).parse()?;
+        let builder = |parent| {
+            discovery(
+                Endpoint::builder(presets::Minimal)
+                    .dns_resolver(lookup.dns_resolver())
+                    .relay_mode(RelayMode::custom([url.clone()]))
+                    .clear_ip_transports()
+                    .bind_addr("127.0.0.1:0")
+                    .unwrap(),
+                parent,
+                PkarrPublisher::builder(lookup.pkarr_url().clone()),
+                PkarrResolver::builder(lookup.pkarr_url().clone()),
+                DnsAddressLookup::builder("dns.iroh.test".into()),
+            )
+        };
+        let parent = builder(true)
+            .alpns(vec![crate::ALPN.to_vec()])
+            .bind()
+            .await?;
+        let agent = builder(false).bind().await?;
+        let wait = Duration::from_secs(15);
+        timeout(wait, parent.online()).await?;
+        lookup.on_endpoint(&parent.id(), wait).await?;
+        let mut answers = agent.address_lookup()?.resolve(parent.id());
+        let mut count = 0;
+        while let Some(answer) = timeout(wait, answers.next()).await? {
+            // The upstream fixture accepts signed pkarr PUTs but has no GET
+            // route. DNS must still resolve even if the HTTP lookup fails.
+            let item = match answer? {
+                Ok(item) => item,
+                Err(err) if err.to_string().contains("pkarr") => continue,
+                Err(err) => return Err(err.into()),
+            };
+            let addr = item.into_endpoint_addr();
+            assert_eq!(addr.id, parent.id());
+            assert_eq!(addr.ip_addrs().count(), 0);
+            assert_eq!(addr.relay_urls().next(), Some(&url));
+            count += 1;
+        }
+        assert_eq!(count, 1, "missing DNS result for signed publication");
+        let target = Route::Auto.destination(parent.id());
+        let (client, server) = timeout(wait, async {
+            tokio::join!(agent.connect(target, crate::ALPN), async {
+                parent.accept().await.unwrap().await
+            })
+        })
+        .await?;
+        let (client, server) = (client?, server?);
+        assert_eq!(client.remote_id(), parent.id());
+        assert_eq!(server.remote_id(), agent.id());
+        assert!(
+            lookup
+                .on_endpoint(&agent.id(), Duration::from_millis(100))
+                .await
+                .is_err()
+        );
+        client.close(0u32.into(), b"done");
+        agent.close().await;
+        parent.close().await;
+        relay.shutdown().await?;
+        Ok(())
     }
 
     #[tokio::test]

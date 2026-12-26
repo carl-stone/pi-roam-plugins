@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -55,6 +55,19 @@ async function wait(check) {
 	}
 	throw new Error("Hydra fixture timed out");
 }
+async function pathStatus(parent, slot) {
+	const client = createConnection(join(parent, "connect"));
+	client.setTimeout(1500, () => client.destroy(new Error("path query timed out")));
+	try {
+		client.write(`?${slot}`);
+		let result = "";
+		for await (const data of client) result += data;
+		assert.match(result, /^(offline|connecting|relay|direct)\n$/);
+		return result.trim();
+	} finally {
+		client.destroy();
+	}
+}
 const server = createServer((s) => {
 	s.on("error", () => s.destroy());
 	function hello() {
@@ -88,6 +101,7 @@ try {
 	start("parent", parent, relayFixture ? "relay-only" : addr);
 	await wait(() => exists(join(parent, "public")));
 	const slot = slotOf("fixture");
+	assert.equal(await pathStatus(parent, slot), "offline");
 	const ticket = join(parent, slot, "invite");
 	const pin = join(parent, slot, "peer");
 	await mkdir(join(parent, slot), { mode: 0o700 });
@@ -122,13 +136,17 @@ try {
 	await stop(replay);
 	assert.equal(await readFile(pin, "utf8"), peer);
 	await agent("a");
-	await delay(500);
+	const expected = relayFixture ? "relay" : "direct";
+	await wait(async () => (await pathStatus(parent, slot)) === expected);
+	console.log(`Hydra package: selected Iroh path: ${expected}`);
 	const tests = spawn(process.execPath, ["--test", "tools/hydra/contract.ts"], {
 		env: { ...process.env, PI_HYDRA_DIR: parent },
 		stdio: "inherit",
 		timeout: 30000,
 	});
 	assert.equal((await once(tests, "exit"))[0], 0);
+	await rm(pin);
+	await wait(async () => (await pathStatus(parent, slot)) === "offline");
 } finally {
 	for (const p of children) await stop(p);
 	if (relay) {

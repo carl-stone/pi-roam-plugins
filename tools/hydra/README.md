@@ -41,6 +41,15 @@ Keep the final command running under your service manager. Give the Pi Roam serv
 - Treat the state directory and the local Pi service account as trusted. The Unix socket is not a security boundary between programs running as this account. Keep agents that are not trusted on separate hosts. The plugin checks Work for each worker connection and closes its channels when it loses access.
 - Each stream starts a separate `pi-env serve` via a private systemd socket. A lost stream fails outstanding work. Reconnecting does not repeat it. Check `journalctl -u pi-hydra` for connection problems. A different parent or slot requires an intentional reinstall, not a second pairing command.
 
+## Check the selected path
+
+The private parent socket accepts `?` followed by the 32 hexadecimal characters of a slot name. It returns `direct`, `relay`, `connecting` or `offline`, then closes. The query checks the live pin but neither starts `pi-env` nor returns peer IDs, URLs or addresses. It reports the selected Iroh path, not whether a command will succeed. With `socat` installed, run this as the parent user:
+
+```sh
+: "${slot:?Set the machine slot name}"
+printf '?%s' "$slot" | socat -t 2 - "UNIX-CONNECT:$PI_HYDRA_DIR/connect"
+```
+
 ## Test a native package
 
 From the repository root with Node, Bun and stable Rust installed:
@@ -56,4 +65,4 @@ node tools/hydra/smoke.mjs "/tmp/packages/pi-roam-hydra-linux-$arch.tar.gz"
 node tools/hydra/smoke.mjs "/tmp/packages/pi-roam-hydra-linux-$arch.tar.gz" tools/hydra/target/debug/examples/fixture-relay
 ```
 
-The fixture uses loopback, disposable keys and a Unix socket in place of systemd. It tests expiry, wrong tickets, replay and restart, then runs Pi Roam’s connector contract against the packaged daemon and reattaches a kept terminal on a fresh connection. The second run removes both IP transports and uses a loopback Iroh relay. The Rust suite also checks a relay bootstrap followed by a direct path that survives relay shutdown. These tests use neither the production Pi nor public relays.
+The fixture uses loopback, disposable keys and a Unix socket in place of systemd. It tests expiry, wrong tickets, replay and restart, then runs Pi Roam’s connector contract against the packaged daemon and reattaches a kept terminal on a fresh connection. The second run removes both IP transports and uses a loopback Iroh relay. The Rust suite checks signed parent publication, DNS discovery by ID when HTTP lookup fails, and a relay bootstrap followed by a direct path that survives relay shutdown. These tests use neither the production Pi nor public relays.

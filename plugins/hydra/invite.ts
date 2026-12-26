@@ -16,16 +16,19 @@ export function directory(dataDir?: string) {
 export function validRoute(route: string) {
 	if (route === "auto") return true;
 	const direct = /^([0-9.]+):([0-9]{1,5})$/.exec(route);
-	if (direct) return isIPv4(direct[1] ?? "") && Number(direct[2]) > 0 && Number(direct[2]) <= 65535;
+	if (direct)
+		return direct[1] !== "0.0.0.0" && isIPv4(direct[1] ?? "") && Number(direct[2]) > 0 && Number(direct[2]) <= 65535;
 	if (
 		!/^(?:https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})$/.test(route) ||
-		route.length > 262
+		route.length > 267
 	)
 		return false;
 	try {
 		const parsed = new URL(route);
 		return (
 			parsed.port !== "0" &&
+			parsed.hostname.length <= 253 &&
+			parsed.hostname === route.split("//")[1]?.split(":")[0]?.toLowerCase() &&
 			parsed.hostname
 				.split(".")
 				.every((label) => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-"))
@@ -42,8 +45,11 @@ export async function invite(dir: string, machine: string) {
 		const slot = slotOf(machine);
 		const folder = join(dir, slot);
 		const peer = await readFile(join(dir, "public"), "utf8");
-		const [address, base, x64, arm64] = (await readFile(join(dir, "distribution"), "utf8")).trim().split(/\s+/);
+		const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8"))
+			.trim()
+			.split(/\s+/);
 		if (
+			extra !== undefined ||
 			!address ||
 			!validRoute(address) ||
 			!base ||

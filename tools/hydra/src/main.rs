@@ -97,7 +97,7 @@ impl Parent {
         false
     }
 
-    fn open(&self, id: &str) -> Result<(Arc<Link>, OwnedSemaphorePermit)> {
+    fn current(&self, id: &str) -> Result<Arc<Link>> {
         let link = self
             .links
             .lock()
@@ -106,6 +106,29 @@ impl Parent {
             .cloned()
             .context("offline")?;
         ensure!(self.check(id, &link), "link unavailable");
+        Ok(link)
+    }
+
+    // Local diagnostics only. Never return relay URLs, IPs, peer IDs or grants.
+    fn path(&self, id: &str) -> &'static [u8] {
+        let Ok(link) = self.current(id) else {
+            return b"offline\n";
+        };
+        for path in link.conn.paths().iter() {
+            if path.is_selected() {
+                if path.is_ip() {
+                    return b"direct\n";
+                }
+                if path.is_relay() {
+                    return b"relay\n";
+                }
+            }
+        }
+        b"connecting\n"
+    }
+
+    fn open(&self, id: &str) -> Result<(Arc<Link>, OwnedSemaphorePermit)> {
+        let link = self.current(id)?;
         let permit = link.streams.clone().try_acquire_owned()?;
         Ok((link, permit))
     }
@@ -181,8 +204,25 @@ async fn tunnel(
 
 async fn open(mut local: UnixStream, parent: Arc<Parent>) -> Result<()> {
     let mut buf = [0; 32];
-    timeout(WAIT, local.read_exact(&mut buf)).await??;
+    // Normal frames start with a hex slot. A ? prefix requests a read-only
+    // path snapshot without opening a stream or starting remote pi-env.
+    let probe = timeout(WAIT, async {
+        let first = local.read_u8().await?;
+        if first == b'?' {
+            local.read_exact(&mut buf).await?;
+        } else {
+            buf[0] = first;
+            local.read_exact(&mut buf[1..]).await?;
+        }
+        Ok::<_, io::Error>(first == b'?')
+    })
+    .await??;
     let id = slot(&buf)?.to_owned();
+    if probe {
+        let status = spawn_blocking(move || parent.path(&id)).await?;
+        timeout(WAIT, local.write_all(status)).await??;
+        return Ok(());
+    }
     let (link, _permit) = spawn_blocking(move || parent.open(&id)).await??;
     let (send, recv) = timeout(WAIT, link.conn.open_bi()).await??;
     tunnel(local, &link.conn, send, recv).await
