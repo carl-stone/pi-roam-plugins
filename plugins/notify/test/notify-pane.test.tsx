@@ -792,7 +792,7 @@ it("discards cancelled edits and only replaces a webhook secret when sealing the
 		const trigger = await page.screen.findByRole("button", { name: "Open notify settings…" });
 		// Use keyboard activation in this phone draft case. The clear-log drawer case exercises pointer input.
 		trigger.focus();
-		assert.equal(document.activeElement, trigger);
+		assert.ok(document.activeElement === trigger);
 		await page.user.keyboard("{Enter}");
 	};
 	const urlField = () => page.screen.getByLabelText<HTMLInputElement>("HTTPS endpoint URL");
