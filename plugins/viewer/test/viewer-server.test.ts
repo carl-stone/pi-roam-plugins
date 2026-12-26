@@ -29,6 +29,7 @@ import {
 	classifyTreeItemKind,
 	classifyViewerPath,
 	instantiateStepwright,
+	isViewerSceneAssetPath,
 	joinViewerPath,
 	matchVendoredThreeAsset,
 	parentViewerPath,
@@ -248,6 +249,66 @@ it("parses binary/ASCII STL, OBJ, PLY, glTF, and STEP AP214 B-Rep models via ste
 	assert.equal(VENDOR_THREE_MANIFEST.three.module, "./_vendor/three/three.module.js");
 });
 
+it("limits relative scene assets to asset types and refuses dotfiles and secret names", () => {
+	for (const allowed of [
+		"index.html",
+		"assets/scene.css",
+		"assets/scene.mjs",
+		"assets/app.js.map",
+		"data.json",
+		"config.json",
+		"design-tokens.json",
+		"tokenizer.json",
+		"monkey.png",
+		"assets/TEXTURE.PNG",
+		"assets/mesh.glb",
+		"assets/part.step",
+		"assets/material.mtl",
+		"assets/buffer.bin",
+		"assets/font.woff2",
+		"assets/clip.webm",
+		"assets/kernel.wasm",
+		"assets/shader.glsl",
+		"notes.txt",
+		"readme.md",
+		"./assets/scene.css",
+	]) {
+		assert.equal(isViewerSceneAssetPath(allowed), true, allowed);
+	}
+	for (const refused of [
+		".env",
+		".env.local",
+		".git/config",
+		"assets/.hidden.css",
+		".hidden/scene.css",
+		"credentials.json",
+		"client_secret.json",
+		"api-key.txt",
+		"secrets.json",
+		"password.txt",
+		"auth-token.json",
+		"auth.json",
+		"env.json",
+		"service-account.json",
+		"id_rsa",
+		"id_rsa.json",
+		"private.key",
+		"secrets/data.json",
+		"my-secrets/data.json",
+		"private/data.json",
+		"script.py",
+		"data.yaml",
+		"archive.zip",
+		"scene.css.bak",
+		"LICENSE",
+		"assets/scene.css:stream",
+		"secrets./data.json",
+		"",
+	]) {
+		assert.equal(isViewerSceneAssetPath(refused), false, refused);
+	}
+});
+
 it("serves fuzzy and step search, confines Read, and exposes Code Mode tools", async (test) => {
 	const stageRoot = await mkdtemp(join(tmpdir(), "rcarmo-viewer-stage-"));
 	test.after(() => rm(stageRoot, { recursive: true, force: true }));
@@ -274,6 +335,7 @@ it("serves fuzzy and step search, confines Read, and exposes Code Mode tools", a
 	const future = join(folder, "generated", "output.stl");
 	const sceneDir = join(folder, "scene");
 	await mkdir(join(sceneDir, "assets"), { recursive: true });
+	await mkdir(join(sceneDir, "secrets"), { recursive: true });
 	await Promise.all([
 		writeFile(
 			join(sceneDir, "index.html"),
@@ -294,12 +356,20 @@ it("serves fuzzy and step search, confines Read, and exposes Code Mode tools", a
 			join(sceneDir, "assets", "drawing.svg"),
 			'<?xml-stylesheet type="text/css" href="./scene.css"?><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
 		),
+		writeFile(join(sceneDir, "assets", "data.json"), '{"label":"Studio"}'),
+		writeFile(join(sceneDir, ".env"), "API_KEY=do-not-serve"),
+		writeFile(join(sceneDir, "credentials.json"), '{"token":"do-not-serve"}'),
+		writeFile(join(sceneDir, "secrets", "data.json"), '{"token":"do-not-serve"}'),
+		writeFile(join(sceneDir, "script.py"), "print('do not serve')"),
+		writeFile(join(sceneDir, ".hidden.html"), "<!doctype html><output>Hidden entry</output>"),
 	]);
 	await mkdir(models, { recursive: true });
 	await mkdir(outside);
 	await Promise.all([
 		writeFile(housing, "step data"),
 		symlink(models, join(sceneDir, "other-folder")),
+		symlink(join(sceneDir, "credentials.json"), join(sceneDir, "assets", "alias.json")),
+		symlink(join(sceneDir, ".env"), join(sceneDir, "assets", "texture.png")),
 		writeFile(notes, "notes"),
 		writeFile(join(outside, "confidential.step"), "not in the workspace"),
 		symlink(outside, join(folder, "hop")),
@@ -379,8 +449,32 @@ it("serves fuzzy and step search, confines Read, and exposes Code Mode tools", a
 		assert.equal(topLevel.headers.get("referrer-policy"), "no-referrer");
 		await topLevel.text();
 		assert.equal(await (await fetch(new URL("local.txt", sceneUrl))).text(), "same directory");
+		assert.equal(await (await fetch(new URL("assets/data.json", sceneUrl))).text(), '{"label":"Studio"}');
 		// The reader has access to both folders but this scene only has its own directory tree.
 		assert.equal((await fetch(new URL("other-folder/notes.txt", sceneUrl))).status, 403);
+		// Sibling dotfiles, secret-named files and non-asset types stay refused even
+		// inside the scene tree, including through innocuously named symlinks.
+		for (const refused of [
+			".env",
+			"credentials.json",
+			"secrets/data.json",
+			"script.py",
+			"assets/alias.json",
+			"assets/texture.png",
+			".hidden.html",
+		]) {
+			assert.equal((await fetch(new URL(refused, sceneUrl))).status, 403, refused);
+		}
+		// A dotfile entry the user explicitly opened is still served, without
+		// widening the token to its refused siblings.
+		const hidden = await reader.root(async (call) => {
+			const svc = await call.get(ViewerService, {});
+			return svc.openCapability({ workspace, machine, path: "scene/.hidden.html" }, call);
+		}, context);
+		const hiddenUrl = `http://127.0.0.1:${server.port}${hidden.frameUrl}`;
+		assert.match(await (await fetch(hiddenUrl)).text(), /Hidden entry/);
+		assert.equal((await fetch(new URL(".env", hiddenUrl))).status, 403);
+		assert.equal(await (await fetch(new URL("local.txt", hiddenUrl))).text(), "same directory");
 		const asset = new URL("assets/mesh.glb", sceneUrl);
 		const raw = await fetch(asset, { headers: { Range: "bytes=1-2" } });
 		assert.equal(raw.status, 206);

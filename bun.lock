@@ -248,7 +248,7 @@
     },
     "plugins/viewer": {
       "name": "@rcarmo/pi-roam-plugin-viewer",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "dependencies": {
         "three": "^0.188.0",
       },
