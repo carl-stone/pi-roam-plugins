@@ -1,18 +1,14 @@
 import assert from "node:assert/strict";
-import { afterEach, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent, getByRole, waitFor, within } from "@testing-library/dom";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { DAY, LIMIT, type Snapshot, Tracker } from "../contract.ts";
 import web, { TrackerPane } from "../web.tsx";
 
-let page: PageStandIns | undefined;
-afterEach(async () => {
-	await page?.close(context);
-	page = undefined;
-});
 async function mount(
+	test: TestContext,
 	preferences = false,
 	refuse = false,
 	repos = ["team/one", "team/quiet", "team/second"],
@@ -71,11 +67,11 @@ async function mount(
 		],
 	};
 	let saved = snapshot.settings;
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Root" },
 			address: "/",
-			builtIns: ["things", "chrome", "commands", "preferences", "sessions", "transcript", "layout"],
+			builtIns: ["things", "chrome", "commands", "preferences", "sessions", "transcript", "mentions", "layout"],
 			facets: [{ name: "rcarmo.github", facet: web }],
 			serve: [
 				{
@@ -110,12 +106,13 @@ async function mount(
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(<TrackerPane preferences={preferences} />);
-	return () => saved;
+	return { page, settings: () => saved };
 }
 const button = (name: string) => getByRole(document.body, "button", { name });
-it("links recent open work, hides inactive rows, provides exact daily values and clears on refresh", async () => {
-	await mount();
+it("links recent open work, hides inactive rows, provides exact daily values and clears on refresh", async (test) => {
+	const { page } = await mount(test);
 	await waitFor(() => assert.ok(document.querySelector("tbody")));
 	assert.equal(document.querySelector("tbody a")?.getAttribute("href"), "https://github.com/team/one/pull/3");
 	assert.doesNotMatch(document.body.textContent ?? "", /Old work|team\/quiet/);
@@ -143,20 +140,21 @@ it("links recent open work, hides inactive rows, provides exact daily values and
 	assert.ok(!document.querySelector("details"));
 	const chart = getByRole(document.body, "slider", { name: "team/one: Stars, last 30 days" });
 	assert.match(chart.getAttribute("aria-valuetext") ?? "", /Stars · 29 · Today so far/);
-	fireEvent.change(chart, { target: { value: "0" } });
+	chart.focus();
+	await page.user.keyboard("{Home}");
 	await waitFor(() =>
 		assert.match(
 			getByRole(document.body, "tooltip").textContent ?? "",
 			/Stars · 0.*Estimate from current stargazers/,
 		),
 	);
-	fireEvent.keyDown(chart, { key: "Escape" });
+	await page.user.keyboard("{Escape}");
 	fireEvent.click(button("Refresh now"));
 	await waitFor(() => assert.match(document.body.textContent ?? "", /No repository activity/));
 	assert.ok(!document.querySelector("table"));
 });
-it("filters available repositories, transfers selections both ways and pauses the schedule", async () => {
-	const settings = await mount(true);
+it("filters available repositories, transfers selections both ways and pauses the schedule", async (test) => {
+	const { page, settings } = await mount(test, true);
 	await waitFor(() => assert.ok(document.body.textContent?.includes("team/new")));
 	const available = within(getByRole(document.body, "region", { name: "Available repositories" }));
 	const tracked = within(getByRole(document.body, "region", { name: "Tracked repositories" }));
@@ -164,7 +162,7 @@ it("filters available repositories, transfers selections both ways and pauses th
 	const add = button("Track selected repositories");
 	const remove = button("Stop tracking selected repositories");
 	assert.ok(add.matches(":disabled") && remove.matches(":disabled"));
-	const user = page!.user;
+	const user = page.user;
 	await user.type(search, "NEW");
 	assert.ok(!available.queryByRole("option", { name: "team/other" }));
 	const select = available.getByRole("button", { name: "Select visible" });
@@ -193,10 +191,11 @@ it("filters available repositories, transfers selections both ways and pauses th
 	fireEvent.click(getByRole(document.body, "checkbox", { name: "Refresh hourly" }));
 	await waitFor(() => assert.equal(settings().enabled, false));
 });
-it("blocks oversized and pending transfers and retains selections after a failed save", async () => {
+it("blocks oversized and pending transfers and retains selections after a failed save", async (test) => {
 	const gate = Promise.withResolvers<void>();
 	let attempts = 0;
-	const settings = await mount(
+	const { page, settings } = await mount(
+		test,
 		true,
 		false,
 		Array.from({ length: LIMIT - 1 }, (_, i) => `org/repo${i}`),
@@ -210,18 +209,22 @@ it("blocks oversized and pending transfers and retains selections after a failed
 	await waitFor(() => assert.ok(document.body.textContent?.includes("team/new")));
 	const available = within(getByRole(document.body, "region", { name: "Available repositories" }));
 	const add = button("Track selected repositories");
-	const user = page!.user;
+	const user = page.user;
 	await user.click(available.getByRole("button", { name: "Select visible" }));
 	assert.ok(add.matches(":disabled"));
 	assert.match(document.body.textContent ?? "", /Select fewer/);
 	await user.click(available.getByRole("button", { name: "Clear selection" }));
 	const option = available.getByRole("option", { name: "team/new" });
 	await user.click(option);
-	await user.click(add);
-	await waitFor(() => assert.ok(add.matches(":disabled")));
-	fireEvent.dblClick(available.getByRole("option", { name: "team/one" }));
-	assert.equal(attempts, 1);
-	gate.resolve();
+	try {
+		await user.click(add);
+		await waitFor(() => assert.equal(attempts, 1));
+		assert.ok(add.matches(":disabled"));
+		fireEvent.dblClick(available.getByRole("option", { name: "team/one" }));
+		assert.equal(attempts, 1);
+	} finally {
+		gate.resolve();
+	}
 	await waitFor(() => assert.ok(!add.matches(":disabled")));
 	assert.equal(option.getAttribute("aria-selected"), "true");
 	await user.click(add);
@@ -229,21 +232,21 @@ it("blocks oversized and pending transfers and retains selections after a failed
 	await user.dblClick(available.getByRole("option", { name: "team/one" }));
 	assert.equal(attempts, 2);
 });
-it("does not render a refused tracker", async () => {
-	await mount(false, true);
+it("does not render a refused tracker", async (test) => {
+	await mount(test, false, true);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /Only Pi owners/));
 	assert.ok(!document.querySelector("table"));
 });
 
-it("opens dashboards without requests and lists repositories only on preferences entry or explicit reload", async () => {
+it("opens dashboards without requests and lists repositories only on preferences entry or explicit reload", async (test) => {
 	const calls: string[] = [];
-	await mount(false, false, undefined, undefined, calls);
+	const { page } = await mount(test, false, false, undefined, undefined, calls);
 	await waitFor(() => assert.ok(document.querySelector("tbody")));
-	page!.render(<TrackerPane />);
+	page.render(<TrackerPane />);
 	fireEvent.click(button("Show 2 more"));
 	await waitFor(() => assert.ok(button("Show fewer")));
 	assert.deepEqual(calls, []);
-	page!.render(<TrackerPane preferences />);
+	page.render(<TrackerPane preferences />);
 	await waitFor(() => assert.ok(document.body.textContent?.includes("team/new")));
 	fireEvent.click(getByRole(document.body, "checkbox", { name: "Refresh hourly" }));
 	await waitFor(() =>

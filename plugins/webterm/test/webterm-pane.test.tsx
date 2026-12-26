@@ -1,16 +1,17 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage } from "../../../shared/test/component.ts";
 import {
 	WebtermBidiPreference,
 	WebtermFontSizePreference,
@@ -21,6 +22,7 @@ import {
 } from "../contract.ts";
 import { webtermRoute } from "../contract.web.ts";
 import webtermWeb, { WebtermIcon, WebtermSidePane } from "../web.tsx";
+import { terminalFixture } from "./terminal-fixture.ts";
 
 const pi = ids.workspace("pi");
 const testSession = ids.session("webterm-demo");
@@ -41,19 +43,6 @@ function PaneHarness() {
 		</div>
 	);
 }
-
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
 
 const sampleSummary: WebtermSummary = {
 	id: "wt_demo_1",
@@ -77,20 +66,24 @@ const sampleSummary: WebtermSummary = {
 	createdAtMs: 1000,
 };
 
-function openWebtermPane({
-	rows = [sampleSummary],
-	access = "use",
-	failFirstAttach = false,
-	secondAttach,
-	allowOpen = false,
-}: {
-	rows?: WebtermSummary[];
-	access?: "use" | "read";
-	failFirstAttach?: boolean;
-	secondAttach?: Promise<void>;
-	allowOpen?: boolean;
-} = {}) {
-	return pageStandIns(
+async function openWebtermPane(
+	test: TestContext,
+	{
+		rows = [sampleSummary],
+		access = "use",
+		failFirstAttach = false,
+		secondAttach,
+		allowOpen = false,
+	}: {
+		rows?: WebtermSummary[];
+		access?: "use" | "read";
+		failFirstAttach?: boolean;
+		secondAttach?: Promise<void>;
+		allowOpen?: boolean;
+	} = {},
+) {
+	const received: { method: string; args: unknown }[] = [];
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -107,7 +100,7 @@ function openWebtermPane({
 			serve: [
 				sendStandIn(testSession),
 				{
-					serve: (host, calls) => {
+					serve: (host) => {
 						host.serve(PiKeys, () => ({ keys: constant({}), admin: constant({}) }), {
 							admit: (_params, principal) =>
 								constant(
@@ -116,11 +109,10 @@ function openWebtermPane({
 						});
 						host.serve(
 							WebtermService,
-							(params, _principal, _admitted, self) => {
+							(_params, _principal, _admitted, self) => {
 								const list = self.writable(rows);
 								let ticketCount = 0;
-								const record = (method: string, args: unknown) =>
-									calls.record({ contract: WebtermService.name, params, method, args });
+								const record = (method: string, args: unknown) => received.push({ method, args });
 								const unexpected = (method: string) => async (args: unknown) => {
 									record(method, args);
 									throw invalid("args", "Unexpected Webterm pane action");
@@ -174,21 +166,18 @@ function openWebtermPane({
 		},
 		context,
 	);
-}
-
-function terminalCalls(activePage: PageStandIns) {
-	return activePage.log.calls
-		.filter(({ contract }) => contract === WebtermService.name)
-		.map(({ method, args }) => ({ method, args }));
+	test.after(() => page.close(context));
+	terminalFixture(test);
+	return { ...page, terminalCalls: () => received };
 }
 
 function attachCall(takeover = false, terminal = sampleSummary.id) {
 	return { method: "mintAttachTicket", args: { session: testSession, terminal, takeover } };
 }
 
-it("retains terminal switching, bell and progress badges, and the find field's focus and keys", async () => {
+it("retains terminal switching, bell and progress badges, and the find field's focus and keys", async (test) => {
 	const second = { ...sampleSummary, id: "wt_demo_2", windowNumber: 2, bellCount: 0, running: false };
-	page = await openWebtermPane({ rows: [sampleSummary, second] });
+	const page = await openWebtermPane(test, { rows: [sampleSummary, second] });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 
@@ -225,18 +214,18 @@ it("retains terminal switching, bell and progress badges, and the find field's f
 	assert.ok(!search.isConnected, "Escape closes find");
 	assert.ok(document.activeElement === terminal, "Escape returns focus to the terminal");
 	assert.equal(terminal.value, "", "find did not type into the terminal");
-	assert.deepEqual(terminalCalls(page), [attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
 
 	await user.click(tab2);
 	await waitFor(() => assert.equal(tab2.getAttribute("aria-current"), "true"));
-	await waitFor(() => assert.deepEqual(terminalCalls(page!), [attachCall(), attachCall(false, second.id)]));
+	await waitFor(() => assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(false, second.id)]));
 	assert.ok(document.activeElement === tab2, "switching preserves tab focus");
 	assert.deepEqual(page.errors, []);
 });
 
-it("shares only the active terminal reference without accessing scrollback, sending input, or taking control", async () => {
+it("shares only the active terminal reference without accessing scrollback, sending input, or taking control", async (test) => {
 	const second = { ...sampleSummary, id: "wt_demo_2", windowNumber: 2, bellCount: 0 };
-	page = await openWebtermPane({ access: "read", rows: [second, sampleSummary] });
+	const page = await openWebtermPane(test, { access: "read", rows: [second, sampleSummary] });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 	await screen.findByText("Watching only");
@@ -252,14 +241,14 @@ it("shares only the active terminal reference without accessing scrollback, send
 	await showPreview("Ghostty window 1 (terminal ID: wt_demo_1)");
 	await user.click(screen.getByRole("button", { name: "2: cargo test" }));
 	await showPreview("Ghostty window 2 (terminal ID: wt_demo_2)");
-	assert.deepEqual(terminalCalls(page), [attachCall(), attachCall(false, second.id)]);
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(false, second.id)]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("clears stale match counts and searches the new window without stealing focus", async () => {
+it("clears stale match counts and searches the new window without stealing focus", async (test) => {
 	const next = Promise.withResolvers<void>();
 	const second = { ...sampleSummary, id: "wt_demo_2", windowNumber: 2, bellCount: 0, running: false };
-	page = await openWebtermPane({ rows: [sampleSummary, second], secondAttach: next.promise });
+	const page = await openWebtermPane(test, { rows: [sampleSummary, second], secondAttach: next.promise });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 	const terminal = await screen.findByRole("textbox", { name: "Webterm input" });
@@ -278,18 +267,18 @@ it("clears stale match counts and searches the new window without stealing focus
 	}
 	await waitFor(() => assert.equal(count.textContent, "1 / 1"));
 	assert.ok(document.activeElement === tab);
-	assert.deepEqual(terminalCalls(page), [attachCall(), attachCall(false, second.id)]);
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(false, second.id)]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("keeps find shortcuts out of the PTY, respects composition, and closes from the entire bar", async () => {
-	page = await openWebtermPane();
+it("keeps find shortcuts out of the PTY, respects composition, and closes from the entire bar", async (test) => {
+	const page = await openWebtermPane(test);
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 	const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
 	terminal.focus();
 	assert.ok(fireEvent.keyDown(terminal, { key: "f", ctrlKey: true, isComposing: true }));
-	assert.equal(screen.queryByRole("textbox", { name: "Search scrollback…" }), null);
+	assert.ok(screen.queryByRole("textbox", { name: "Search scrollback…" }) === null);
 	const terminalKeys: string[] = [];
 	terminal.addEventListener("keydown", (event) => terminalKeys.push(event.key));
 	const openFind = async () => {
@@ -329,12 +318,12 @@ it("keeps find shortcuts out of the PTY, respects composition, and closes from t
 	assert.ok(document.activeElement === terminal);
 	assert.deepEqual(terminalKeys, [], "Ghostty's native keydown listener never receives find shortcuts");
 	assert.equal(terminal.value, "");
-	assert.deepEqual(terminalCalls(page), [attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("reports oversized pasted patterns without truncating them, then resumes search at the limit", async () => {
-	page = await openWebtermPane();
+it("reports oversized pasted patterns without truncating them, then resumes search at the limit", async (test) => {
+	const page = await openWebtermPane(test);
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 	const terminal = await screen.findByRole("textbox", { name: "Webterm input" });
@@ -343,7 +332,12 @@ it("reports oversized pasted patterns without truncating them, then resumes sear
 	const search = await screen.findByRole<HTMLInputElement>("textbox", { name: "Search scrollback…" });
 	await waitFor(() => assert.ok(document.activeElement === search));
 	const atLimit = "😀".repeat(512);
-	await user.paste(`${atLimit}a`);
+	const text = `${atLimit}a`;
+	const clipboardData = new DataTransfer();
+	clipboardData.setData("text/plain", text);
+	assert.ok(fireEvent.paste(search, { clipboardData }), "the field accepts the paste");
+	// Synthetic clipboard events do not insert text; deliver the browser's resulting input.
+	fireEvent.input(search, { inputType: "insertFromPaste", data: text, target: { value: text } });
 	await user.keyboard("{Enter}{Shift>}{Enter}{/Shift}");
 	assert.equal(search.value, `${atLimit}a`);
 	assert.equal(search.getAttribute("aria-invalid"), "true");
@@ -352,18 +346,18 @@ it("reports oversized pasted patterns without truncating them, then resumes sear
 	assert.equal(search.value, atLimit);
 	await screen.findByText("1 / 1");
 	assert.notEqual(search.getAttribute("aria-invalid"), "true");
-	assert.deepEqual(terminalCalls(page), [attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("retries a refused attach into read-only mode without issuing terminal commands", async () => {
-	page = await openWebtermPane({ access: "read", failFirstAttach: true });
+it("retries a refused attach into read-only mode without issuing terminal commands", async (test) => {
+	const page = await openWebtermPane(test, { access: "read", failFirstAttach: true });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 
 	const retry = await screen.findByRole("button", { name: "Retry connection" });
 	assert.match(screen.getByRole("alert").textContent ?? "", /Attach ticket refused/);
-	assert.deepEqual(terminalCalls(page), [attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
 	retry.focus();
 	await user.keyboard("{Enter}");
 	const area = screen.getByRole("region", { name: "Terminal area" });
@@ -383,16 +377,14 @@ it("retries a refused attach into read-only mode without issuing terminal comman
 	await user.keyboard("{Escape}");
 	assert.ok(document.activeElement === area, "Escape returns read-only focus without activating PTY input");
 	assert.equal(terminal.value, "");
-	assert.deepEqual(terminalCalls(page), [attachCall(), attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall()]);
 	assert.deepEqual(page.errors, []);
 });
 
 it("resumes without taking over, and takes over only on explicit activation", async (test) => {
-	page = await openWebtermPane();
+	const page = await openWebtermPane(test);
 	const { screen, user } = page;
-	// Use a local BroadcastChannel peer for driver handoff, keeping Ghostty's jsdom renderer fallback.
-	const fixtureNavigator = { ...navigator, userAgent: "Webterm driver fixture" };
-	test.mock.getter(globalThis, "navigator", () => fixtureNavigator);
+	// Exercise actual browser driver handoff with a same-origin peer; there is no remote terminal.
 	const peer = new BroadcastChannel(`rcarmo.webterm:driver:${testSession}:${sampleSummary.id}`);
 	test.after(() => peer.close());
 	page.render(<PaneHarness />);
@@ -408,7 +400,7 @@ it("resumes without taking over, and takes over only on explicit activation", as
 	await input();
 	assert.ok(document.activeElement === area, "focus stays in the pane when Resume disappears");
 	assert.ok(!resume.isConnected);
-	assert.deepEqual(terminalCalls(page), [attachCall(), attachCall()]);
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall()]);
 
 	pause();
 	const takeover = await screen.findByRole("button", { name: "Take over" });
@@ -416,24 +408,24 @@ it("resumes without taking over, and takes over only on explicit activation", as
 	await user.keyboard("{Enter}");
 	await input();
 	assert.ok(document.activeElement === area);
-	assert.deepEqual(terminalCalls(page), [attachCall(), attachCall(), attachCall(true)]);
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(), attachCall(true)]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("opens one terminal with no startup command from the empty state and keeps focus in the pane", async () => {
-	page = await openWebtermPane({ rows: [], allowOpen: true });
+it("opens one terminal with no startup command from the empty state and keeps focus in the pane", async (test) => {
+	const page = await openWebtermPane(test, { rows: [], allowOpen: true });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 
 	const open = await screen.findByRole("button", { name: "New" });
-	assert.deepEqual(terminalCalls(page), []);
+	assert.deepEqual(page.terminalCalls(), []);
 	open.focus();
 	await user.keyboard("{Enter}");
 	const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
 	assert.ok(document.activeElement === screen.getByRole("region", { name: "Terminal area" }));
 	assert.ok(!open.isConnected);
 	assert.equal(terminal.value, "");
-	assert.deepEqual(terminalCalls(page), [
+	assert.deepEqual(page.terminalCalls(), [
 		{ method: "openTerminal", args: { session: testSession, scheme: "light" } },
 		attachCall(),
 	]);
@@ -445,8 +437,8 @@ function WebtermSettings() {
 	return Section === undefined ? null : <Section onPiece={NOOP} piece={EMPTY_PIECE} />;
 }
 
-function openWebtermPreferences() {
-	return pageStandIns(
+async function openWebtermPreferences(test: TestContext) {
+	const page = await fixturePage(
 		{
 			builtIns: ["things", "preferences", "transcript"],
 			facets: [{ name: "rcarmo.webterm", facet: webtermWeb }],
@@ -458,13 +450,17 @@ function openWebtermPreferences() {
 		},
 		context,
 	);
+	test.after(() => page.close(context));
+	return page;
 }
 
-it("keeps the renderer dropdown on phones and persists one pick without changing BiDi", async () => {
-	page = await openWebtermPreferences();
+it("keeps the renderer dropdown on phones and persists one pick without changing BiDi", async (test) => {
+	const page = await openWebtermPreferences(test);
 	const { screen, user, frames, log } = page;
 	page.render(<WebtermSettings />);
-	const writes = () => log.calls.filter(({ contract }) => contract === MyPreferences.name);
+	const writes = () => log.calls.filter(({ contract, method }) => contract === MyPreferences.name && method === "set");
+	const initialRenderer = await page.readPreference(WebtermRendererPreference);
+	const initialBidi = await page.readPreference(WebtermBidiPreference);
 	const trigger = await screen.findByRole("combobox", { name: "Terminal renderer Canvas 2D" });
 	const bidi = screen.getByRole("checkbox", { name: "Enable row-local RTL / BiDi ordering", checked: false });
 	trigger.focus();
@@ -481,7 +477,7 @@ it("keeps the renderer dropdown on phones and persists one pick without changing
 	});
 	assert.deepEqual(writes(), []);
 
-	frames.gate("");
+	frames.gate("webgpu");
 	try {
 		await user.click(trigger);
 		await user.click(await screen.findByRole("option", { name: "WebGPU (fallback to Canvas)" }));
@@ -495,7 +491,9 @@ it("keeps the renderer dropdown on phones and persists one pick without changing
 		await user.keyboard("w{Enter}");
 		await waitFor(() => assert.ok(screen.queryByRole("listbox") === null, "picker is closed"));
 		assert.equal(frames.held().filter(({ kind }) => kind === "call").length, 1);
-		assert.deepEqual(writes(), []);
+		assert.equal(writes().length, 1, "only the first pick was attempted");
+		assert.deepEqual(await page.readPreference(WebtermRendererPreference), initialRenderer);
+		assert.deepEqual(await page.readPreference(WebtermBidiPreference), initialBidi);
 	} finally {
 		frames.release();
 	}
@@ -513,6 +511,11 @@ it("keeps the renderer dropdown on phones and persists one pick without changing
 			},
 		],
 	);
+	assert.deepEqual(await page.readPreference(WebtermRendererPreference), {
+		version: WebtermRendererPreference.version,
+		value: "webgpu",
+	});
+	assert.deepEqual(await page.readPreference(WebtermBidiPreference), initialBidi);
 	page.render(<WebtermSettings key="reopened" />);
 	await waitFor(() =>
 		assert.ok(screen.getByRole("combobox", { name: savedName }) !== trigger, "settings are remounted"),
@@ -520,9 +523,10 @@ it("keeps the renderer dropdown on phones and persists one pick without changing
 	assert.deepEqual(page.errors, []);
 });
 
-it("keeps the previous renderer and reports a failed save when preferences are unavailable", async () => {
-	page = await openWebtermPreferences();
-	page.behavior.failHolds(MyPreferences, "Preferences unavailable");
+it("keeps the previous renderer and reports a failed save when preferences are unavailable", async (test) => {
+	const page = await openWebtermPreferences(test);
+	const initialRenderer = await page.readPreference(WebtermRendererPreference);
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
 	page.render(<WebtermSettings />);
 	const { screen, user } = page;
 	const trigger = await screen.findByRole("combobox", { name: "Terminal renderer Canvas 2D" });
@@ -539,5 +543,6 @@ it("keeps the previous renderer and reports a failed save when preferences are u
 		page.log.calls.filter(({ contract }) => contract === MyPreferences.name),
 		[],
 	);
+	assert.deepEqual(await page.readPreference(WebtermRendererPreference), initialRenderer);
 	assert.deepEqual(page.errors, []);
 });

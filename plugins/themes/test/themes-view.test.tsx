@@ -1,15 +1,15 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
-import { runInNewContext } from "node:vm";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandInsOptions, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { Theme as ChromeTheme } from "@earendil-works/pi-roam/v1/web/chrome";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { PalettePreference, StripedTablesPreference, TintPreference } from "../contract.ts";
 import { THEME_HEAD_SCRIPT } from "../head-script.ts";
 import { REMEMBERED_KEY, readRememberedTheme } from "../remembered.ts";
@@ -23,8 +23,8 @@ function Root() {
 	return Page === undefined ? null : <Page />;
 }
 
-async function openGallery(test: TestContext, options: Partial<PageStandInsOptions> = {}) {
-	const page = await pageStandIns(
+async function openGallery(test: TestContext) {
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -51,7 +51,6 @@ async function openGallery(test: TestContext, options: Partial<PageStandInsOptio
 			builtIns: ["things", "chrome", "commands", "preferences"],
 			facets: [{ name: "rcarmo.themes", facet: themesWeb }],
 			address: "/?modal=pi.chrome.me/themes",
-			...options,
 		},
 		context,
 	);
@@ -214,19 +213,34 @@ it("persists the Striped tables checkbox independently of the palette", async (t
 });
 
 it("applies remembered stripes before live preferences arrive and removes the attribute on teardown", async (test) => {
-	const page = await openGallery(test, {
-		storage: { [REMEMBERED_KEY]: JSON.stringify({ palette: "default", stripedTables: true }) },
-	});
+	const page = await openGallery(test);
+	localStorage.setItem(REMEMBERED_KEY, JSON.stringify({ palette: "default", stripedTables: true }));
 	const root = document.documentElement;
-	runInNewContext(THEME_HEAD_SCRIPT, { document, localStorage });
+	const head = document.createElement("script");
+	head.text = THEME_HEAD_SCRIPT;
+	document.head.append(head);
+	head.remove();
 	assert.equal(root.hasAttribute(STRIPES_ATTR), true, "applies stripes before React mounts");
 
 	page.frames.gate(StripedTablesPreference.name);
-	page.render(<Root />);
-	await waitFor(() => assert.ok(page.frames.held().length > 0));
-	assert.equal(root.hasAttribute(STRIPES_ATTR), true, "keeps stripes while the preference hold is pending");
-
-	page.frames.release();
+	try {
+		page.render(<Root />);
+		await waitFor(() =>
+			assert.ok(
+				page.frames
+					.held()
+					.some(
+						(frame) =>
+							frame.kind === "hold" &&
+							frame.contract === MyPreferences.name &&
+							frame.params.includes(StripedTablesPreference.name),
+					),
+			),
+		);
+		assert.equal(root.hasAttribute(STRIPES_ATTR), true, "keeps stripes while the preference hold is pending");
+	} finally {
+		page.frames.release();
+	}
 	const checkbox = await page.screen.findByRole("checkbox", { name: "Striped tables" });
 	await waitFor(() => {
 		assert.equal(checkbox.getAttribute("aria-checked"), "false");
@@ -234,12 +248,13 @@ it("applies remembered stripes before live preferences arrive and removes the at
 		assert.equal(localStorage.getItem(REMEMBERED_KEY), null);
 	});
 
-	page.behavior.setPreference(StripedTablesPreference, true);
+	await page.behavior.setPreference(StripedTablesPreference, true);
 	await waitFor(() => {
 		assert.equal(checkbox.getAttribute("aria-checked"), "true");
 		assert.equal(root.hasAttribute(STRIPES_ATTR), true);
 	});
 	assert.deepEqual(page.errors, []);
-	// openGallery registered the page close first. Check the former root after its hold has unmounted.
-	test.after(() => assert.equal(root.hasAttribute(STRIPES_ATTR), false));
+	// Close the fixture to unmount its page-level hold before checking the root.
+	await page.close(context);
+	assert.equal(root.hasAttribute(STRIPES_ATTR), false);
 });

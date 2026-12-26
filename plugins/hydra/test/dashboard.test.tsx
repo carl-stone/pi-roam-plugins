@@ -1,9 +1,11 @@
+// roam-test: server shared/test/scheme.node.ts
+// catalogue-test: preferences
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
-import { fireEvent, waitFor } from "@testing-library/dom";
+import { waitFor } from "@testing-library/dom";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { Hydra } from "../contract.ts";
 import { HydraDashboard } from "../dashboard.tsx";
 import { LinkMetrics, windows } from "../metrics.ts";
@@ -16,7 +18,7 @@ for (const width of [375, 1280])
 		const thing = ids.thing("labbox", Hydra);
 		const viewport = { width, height: 820, phone: width < 600 };
 		const queries: string[] = [];
-		const page = await pageStandIns(
+		const page = await fixturePage(
 			{
 				viewport,
 				tree: {
@@ -86,18 +88,18 @@ for (const width of [375, 1280])
 		try {
 			page.render(<HydraDashboard session={session} />);
 			await page.screen.findByText("Connected · Relay");
-			assert.equal(page.screen.queryByText("No access"), null);
+			assert.ok(page.screen.queryByText("No access") === null);
 			assert.equal(page.screen.getAllByRole("slider").length, 8);
 			const chart = page.screen.getByRole("slider", { name: "Lab machine · RTT" });
 			chart.focus();
-			fireEvent.input(chart, { target: { value: "94" } });
-			page.behavior.setViewport(viewport, "dark");
+			await page.user.keyboard("{End}{ArrowLeft}");
+			await page.behavior.setViewport(viewport, "dark");
 			await waitFor(() => assert.ok(document.activeElement === chart));
 			assert.match(chart.getAttribute("aria-valuetext") ?? "", /5 ms/);
 			await page.user.keyboard("{Escape}");
 			await page.user.click(page.screen.getByRole("button", { name: "Week" }));
 			await waitFor(() => assert.ok(queries.includes("week")));
-			page.behavior.setViewport(viewport, "light");
+			await page.behavior.setViewport(viewport, "light");
 			await page.screen.findByText("Iroh · 60 min averages");
 			assert.equal(queries[0], "day");
 			assert.deepEqual(page.errors, []);
