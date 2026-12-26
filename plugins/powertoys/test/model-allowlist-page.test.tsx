@@ -8,9 +8,9 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
-import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
+import { CommandMenuButton, useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
 import { openModalRoute, PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
-import { ModelChoices, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
+import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { waitFor } from "@testing-library/dom";
 import { type ModelAllowlistConfig, ModelAllowlistPreference } from "../contract.ts";
 import powertoysWeb from "../web.tsx";
@@ -42,24 +42,28 @@ function Root({
 		<>
 			{picker}
 			{commandModels === undefined ? null : (
-				<button
-					data-open-model-choices=""
-					onClick={() =>
-						openMenu?.({
-							title: "Change model",
-							page: (
-								<ModelChoices
-									models={commandModels}
-									onPick={(choice) => onChange?.(choice)}
-									value={value ?? null}
-								/>
-							),
-						})
-					}
-					type="button"
-				>
-					Open model choices
-				</button>
+				<>
+					<ModelCommands models={commandModels} onChange={(choice) => onChange?.(choice)} value={value ?? null} />
+					<CommandMenuButton />
+					<button
+						data-open-model-choices=""
+						onClick={() =>
+							openMenu?.({
+								title: "Change model",
+								page: (
+									<ModelChoices
+										models={commandModels}
+										onPick={(choice) => onChange?.(choice)}
+										value={value ?? null}
+									/>
+								),
+							})
+						}
+						type="button"
+					>
+						Open model choices
+					</button>
+				</>
 			)}
 			<button data-open-powertoys="" onClick={() => openModalRoute(MeModalRoute, ["powertoys"])} type="button">
 				Open PowerToys preferences
@@ -306,14 +310,19 @@ function commandChoice(label: string): HTMLElement {
 	return matches[0]!;
 }
 
-it("does not silently bypass the allowlist in command-menu model choices", async () => {
+async function openModelCommand(activePage: PageStandIns, title = "Change model…") {
+	await activePage.user.click(await activePage.screen.findByRole("button", { name: "Search Pi" }));
+	await activePage.user.click(await waitFor(() => commandChoice(title)));
+}
+
+it("does not silently bypass the allowlist in the built-in Change model command", async () => {
 	const picks: ModelChoice[] = [];
 	const activePage = await mount({
 		pref: { enabled: true, models: [haikuItem] },
 		commandModels: [openaiRow],
 		onChange: (choice) => picks.push(choice),
 	});
-	await activePage.user.click(await waitFor(() => required("[data-open-model-choices]")));
+	await openModelCommand(activePage);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /None of your allowlisted models/));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
 	commandChoice("Edit model allowlist…");
@@ -324,19 +333,65 @@ it("does not silently bypass the allowlist in command-menu model choices", async
 	// The bypass is for this opening only: reopening the menu shows the notice again.
 	await activePage.user.keyboard("{Escape}");
 	await waitFor(() => assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/));
-	await activePage.user.click(required("[data-open-model-choices]"));
+	await openModelCommand(activePage);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /None of your allowlisted models/));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
 	assert.ok(!activePage.log.calls.some((call) => call.contract === MyPreferences.name && call.method === "set"));
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("lists only allowlisted models in command-menu model choices", async () => {
+it("lists only allowlisted models in the built-in Change model command", async () => {
 	const activePage = await mount({ pref: { enabled: true, models: [haikuItem] }, commandModels: modelRows });
-	await activePage.user.click(await waitFor(() => required("[data-open-model-choices]")));
+	await openModelCommand(activePage);
 	await waitFor(() => assert.match(document.body.textContent ?? "", new RegExp(haiku.name)));
 	assert.doesNotMatch(document.body.textContent ?? "", new RegExp(sonnet.name));
 	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
 	assert.doesNotMatch(document.body.textContent ?? "", /None of your allowlisted models/);
+	assert.deepEqual(activePage.errors, []);
+});
+
+it("also filters a command page that renders ModelChoices directly", async () => {
+	const activePage = await mount({ pref: { enabled: true, models: [haikuItem] }, commandModels: [openaiRow] });
+	await activePage.user.click(await activePage.screen.findByRole("button", { name: "Open model choices" }));
+	await activePage.screen.findByText(/None of your allowlisted models/);
+	assert.doesNotMatch(document.body.textContent ?? "", /GPT-5\.2/);
+	await activePage.user.click(commandChoice("Edit model allowlist…"));
+	await waitFor(() => assert.match(activePage.history.url, /modal=pi\.chrome\.me\/powertoys/));
+	assert.deepEqual(activePage.errors, []);
+});
+
+it("uses current workspace offers and callback while the Change model command menu is open", async () => {
+	const previous: ModelChoice[] = [];
+	const current: ModelChoice[] = [];
+	const choice: ModelChoice = { provider: openai, model: gpt.model, thinking: "high" };
+	const activePage = await mount({
+		pref: { enabled: true, models: [haikuItem] },
+		commandModels: [openaiRow],
+		value: choice,
+		onChange: (selection) => previous.push(selection),
+	});
+	await openModelCommand(activePage);
+	await activePage.screen.findByText(/None of your allowlisted models/);
+	activePage.render(
+		<Root commandModels={modelRows} value={choice} onChange={(selection) => current.push(selection)} />,
+	);
+	await activePage.user.click(await waitFor(() => commandChoice(haiku.name)));
+	await waitFor(() => assert.deepEqual(current, [{ provider: anthropic, model: haiku.model, thinking: "high" }]));
+	assert.deepEqual(previous, []);
+	assert.deepEqual(activePage.errors, []);
+});
+
+it("keeps Thinking level available on the current model even if it is not allowlisted", async () => {
+	const picks: ModelChoice[] = [];
+	const value: ModelChoice = { provider: openai, model: gpt.model, thinking: "medium" };
+	const activePage = await mount({
+		pref: { enabled: true, models: [haikuItem] },
+		commandModels: modelRows,
+		value,
+		onChange: (choice) => picks.push(choice),
+	});
+	await openModelCommand(activePage, "Thinking level…");
+	await activePage.user.click(await waitFor(() => commandChoice("high")));
+	await waitFor(() => assert.deepEqual(picks, [{ ...value, thinking: "high" }]));
 	assert.deepEqual(activePage.errors, []);
 });

@@ -2,7 +2,7 @@
 
 ## [0.7.17] - 2026-12-26
 
-- Stop the command menu silently listing every workspace model when none of your allowlisted models are offered there. It now says so, like the model picker, and only shows workspace models after you choose **Show all workspace models**.
+- Apply the active model allowlist in **Change model…** and the session defaults model menu. If none of your allowlisted models are offered, choose **Show all workspace models** to see the rest for that menu opening.
 
 ## [0.7.16] - 2026-12-26
 
