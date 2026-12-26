@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import {
 	type MakeState,
 	PageView,
 	ThingPart,
+	useHeld,
 	useHostedRoute,
 	usePageView,
 	useRegistry,
@@ -218,11 +220,16 @@ function StandalonePortainerPane() {
 
 function PreferencesProbe() {
 	const Root = useRegistry(PageRoot);
+	const minutes = useHeld(MyPreferences, { key: PortainerRefreshMinutesPreference.name }, ["current"]);
 	const parts = useRegistry(SessionParts);
 	const side = parts?.find((p) => p.slot === "side" && p.part === "rcarmo.portainer.pane");
 	return (
 		<>
 			<span data-portainer-opens={side?.slot === "side" ? side.opens : "none"} hidden />
+			<span
+				data-saved-refresh-minutes={minutes.kind === "ready" ? String(minutes.held.data.current.value) : undefined}
+				hidden
+			/>
 			<span data-portainer-icon-probe="">
 				<PortainerIcon size={16} />
 			</span>
@@ -1035,6 +1042,11 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		assert.equal(document.querySelector("[data-portainer-preferences]") !== null, true);
 		assert.equal(document.querySelector("[data-portainer-opens]")?.getAttribute("data-portainer-opens"), "menu");
 		assert.match(document.querySelector("[data-portainer-global-endpoints]")?.textContent ?? "", /Homelab Portainer/);
+		// The input renders the default before the preference connection can accept writes.
+		assert.equal(
+			document.querySelector("[data-saved-refresh-minutes]")?.getAttribute("data-saved-refresh-minutes"),
+			"5",
+		);
 	});
 
 	const minutes = await screen.findByRole<HTMLInputElement>("spinbutton", {
@@ -1046,16 +1058,19 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	await user.keyboard("0{Tab}");
 	await screen.findByText("Enter a whole number from 1 to 60.");
 	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
-	// Number inputs do not guarantee select() will clear the previous draft on every Chromium build.
 	minutes.focus();
-	assert.equal(document.activeElement === minutes, true);
-	fireEvent.change(minutes, { target: { value: "7" } });
-	await waitFor(() => assert.equal(minutes.value, "7"));
+	assert.ok(document.activeElement === minutes);
+	await user.keyboard("{Control>}a{/Control}7");
+	assert.equal(minutes.value, "7");
 	// Loading the page is not a barrier for preference writes. Observe both sides of the save.
 	page.frames.gate('"value":7');
 	try {
 		await user.keyboard("{Enter}");
-		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1));
+		await waitFor(
+			() =>
+				assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1, "refresh write sent"),
+			{ timeout: 5000 },
+		);
 		assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
 	} finally {
 		page.frames.release();
