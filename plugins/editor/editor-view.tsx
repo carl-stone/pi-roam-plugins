@@ -2,7 +2,7 @@
 // with debounced workspace file typeahead, PiClaw-style cursor-aware Live Preview, YAML syntax-highlighted
 // frontmatter in Source and typed properties in Live preview.
 
-import { Button, EmptyState, IconButton, SegmentedControl } from "@earendil-works/elanor-react";
+import { Button, Chip, EmptyState, IconButton, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	isFullPath,
@@ -25,13 +25,15 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { type SessionTabs, useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import { FilePane, FilesPane, type FileViewerProps } from "@earendil-works/pi-roam/v1/web/files";
-import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
+import { type PaneId, usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
@@ -56,7 +58,7 @@ import {
 	parseMarkdownLinkTarget,
 	resolveRelativeMarkdownImagePath,
 } from "./contract.ts";
-import { EditorPane, editorPaneKey } from "./contract.web.ts";
+import { EditorPane, editorPaneKey, editorPaneRoute } from "./contract.web.ts";
 import styles from "./editor.module.css";
 import { applyFrontmatterEdit, type FrontmatterEdit } from "./frontmatter-edit.ts";
 import { EditableFrontmatterProperties, type PropertyInput } from "./frontmatter-properties.tsx";
@@ -158,7 +160,7 @@ export function EditorFileViewer({
 	explicitMachine,
 	explicitFolder,
 	onNavigateWorkspaceFile,
-	onDraftChange,
+	onGuardChange,
 	sendTarget,
 	closeKey,
 }: FileViewerProps & {
@@ -166,7 +168,7 @@ export function EditorFileViewer({
 	readonly explicitFolder?: string | undefined;
 	readonly closeKey?: string | undefined;
 	readonly sendTarget?: SendTarget | undefined;
-	readonly onDraftChange?: (blocked: boolean) => void;
+	readonly onGuardChange?: (guard: (() => boolean) | undefined) => void;
 	readonly onNavigateWorkspaceFile?: (targetPath: string, resolvedMachine?: MachineId, targetLine?: number) => void;
 }) {
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -468,9 +470,9 @@ export function EditorFileViewer({
 	usePaneCloseProtection(EditorPane.part, closeKey, blocked);
 	useLayoutEffect(() => {
 		draftProtection.current = protection;
-		onDraftChange?.(blocked);
-		return () => onDraftChange?.(false);
-	}, [blocked, onDraftChange, protection]);
+		onGuardChange?.(blocked ? refuseReplacingFile : undefined);
+		return () => onGuardChange?.(undefined);
+	}, [blocked, onGuardChange, protection, refuseReplacingFile]);
 
 	const refusePending = useCallback(() => {
 		if (!pending) return false;
@@ -628,12 +630,12 @@ export function EditorFileViewer({
 		) : null;
 
 	const statusBar = loaded && (
-		<div className={isMd ? styles.footer : styles.fileInfo}>
-			<div className={styles.metaCluster}>
+		<Stack direction="row" align="center" wrap="wrap" gap="small" className={isMd ? styles.footer : styles.fileInfo}>
+			<Stack direction="row" gap="small" align="center" wrap="wrap" className={styles.metaCluster}>
 				{!isMd && (
-					<span className={styles.langBadge} data-editor-lang="">
-						{language ?? "text"}
-					</span>
+					<Chip.Root density="compact" variant="soft" data-editor-lang="">
+						<Chip.Label>{language ?? "text"}</Chip.Label>
+					</Chip.Root>
 				)}
 				<span className={styles.cursorPos} data-editor-cursor="">
 					Ln {cursor.line}, Col {cursor.col}
@@ -658,11 +660,11 @@ export function EditorFileViewer({
 								? t("statusSaved")
 								: ""}
 				</output>
-			</div>
-			<div className={styles.headTools}>
+			</Stack>
+			<Stack direction="row" gap="xSmall" align="center" wrap="wrap" className={styles.headTools}>
 				<Button
 					density="compact"
-					hierarchy="tertiary"
+					hierarchy={prefs.lineWrap ? "secondary" : "tertiary"}
 					className={styles.preference}
 					aria-pressed={prefs.lineWrap}
 					data-editor-toggle-wrap=""
@@ -673,7 +675,7 @@ export function EditorFileViewer({
 				</Button>
 				<Button
 					density="compact"
-					hierarchy="tertiary"
+					hierarchy={prefs.vimMode ? "secondary" : "tertiary"}
 					className={styles.preference}
 					aria-pressed={prefs.vimMode}
 					data-editor-toggle-vim=""
@@ -693,8 +695,8 @@ export function EditorFileViewer({
 				>
 					<SearchIcon />
 				</IconButton>
-			</div>
-		</div>
+			</Stack>
+		</Stack>
 	);
 
 	return (
@@ -732,15 +734,15 @@ export function EditorFileViewer({
 								}}
 							>
 								<SegmentedControl.Item value="source" data-editor-mode="source">
-									<CodeIcon size={16} /> {t("sourceMode")}
+									<CodeIcon size={14} /> {t("sourceMode")}
 								</SegmentedControl.Item>
 								<SegmentedControl.Item value="live" data-editor-mode="live">
-									<EditIcon size={16} /> {t("liveMode")}
+									<EditIcon size={14} /> {t("liveMode")}
 								</SegmentedControl.Item>
 							</SegmentedControl.Root>
 						)}
 						{!isMd && statusBar}
-						<div className={styles.headTools}>
+						<Stack direction="row" gap="xSmall" align="center" wrap="wrap" className={styles.headTools}>
 							{sendTarget && (
 								<SendToAgent
 									compact
@@ -774,7 +776,7 @@ export function EditorFileViewer({
 							{loaded.writable && (dirty || pending) ? (
 								<span data-editor-revert="" style={{ display: "contents" }}>
 									<Button
-										className={styles.quiet}
+										className={styles.action}
 										density="compact"
 										disabled={busy}
 										hierarchy="tertiary"
@@ -788,8 +790,10 @@ export function EditorFileViewer({
 							{loaded.writable ? (
 								<span data-editor-save="" style={{ display: "contents" }}>
 									<Button
+										className={styles.action}
 										density="compact"
-										disabled={busy || (!dirty && !pending && conflict === null)}
+										pending={busy}
+										disabled={!dirty && !pending && conflict === null}
 										hierarchy={dirty ? "primary" : "secondary"}
 										onClick={() => void saveBuffer(false)}
 									>
@@ -797,7 +801,7 @@ export function EditorFileViewer({
 									</Button>
 								</span>
 							) : null}
-						</div>
+						</Stack>
 					</header>
 
 					<ErrorLine text={error ?? (blockedTarget ? t("discardBeforeOpen") : undefined)} />
@@ -807,12 +811,23 @@ export function EditorFileViewer({
 							<span>{t("statusConflict")}</span>
 							<div className={styles.conflictActions}>
 								<span data-editor-reload-disk="" style={{ display: "contents" }}>
-									<Button density="compact" disabled={busy} hierarchy="secondary" onClick={handleReloadRemote}>
+									<Button
+										className={styles.action}
+										density="compact"
+										disabled={busy}
+										hierarchy="secondary"
+										onClick={handleReloadRemote}
+									>
 										{t("reloadDiskButton")}
 									</Button>
 								</span>
 								<span data-editor-overwrite="" style={{ display: "contents" }}>
-									<Button density="compact" disabled={busy} onClick={() => void saveBuffer(true)}>
+									<Button
+										className={styles.action}
+										density="compact"
+										disabled={busy}
+										onClick={() => void saveBuffer(true)}
+									>
 										{t("overwriteButton")}
 									</Button>
 								</span>
@@ -859,6 +874,20 @@ export function EditorFileViewer({
 	);
 }
 
+// A file can arrive as a segmented address or a single encoded agent spot. Compare
+// decoded routes (including machine and line), never just a filename or tab title.
+function editorTabs(tabs: SessionTabs, spot: EditorSpot | undefined) {
+	if (!spot)
+		return tabs.views
+			.filter((view) => view.closable && view.pane === `side:${EditorPane.part}`)
+			.map((view) => view.pane);
+	const key = editorPaneKey(spot);
+	return closableSidePaneIds(tabs.views, EditorPane.part, (piece) => {
+		const parsed = editorPaneRoute.parse(piece);
+		return !!parsed && editorPaneKey(parsed.value) === key;
+	});
+}
+
 /**
  * Companion splittable **Editor** side-pane (`~side/rcarmo.editor.pane[/<machine>/<path…>]`)
  * featuring workspace fuzzy file typeahead and full support for extensionless files.
@@ -867,6 +896,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 	const { t } = useMessages(messages);
 	const hold = useHeld(EditorService, {}, EMPTY_READ);
 	const client = hold.kind === "ready" ? hold.held.plain : undefined;
+	const tabs = useSessionTabs();
 	const side = useSessionSide();
 	const convLoc = useConversationLocation(session, conversation);
 	const sessionMachine = convLoc.kind === "ready" ? (convLoc.chosen?.machine ?? undefined) : undefined;
@@ -880,11 +910,20 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 	}>();
 	const [loadErr, setLoadErr] = useState<string>();
 	const [loadingFile, setLoadingFile] = useState(false);
-	const draftBlocked = useRef(false);
+	const guard = useRef<(() => boolean) | undefined>(undefined);
 	const opening = useRef(0);
-	const onDraftChange = useCallback((blocked: boolean) => {
-		draftBlocked.current = blocked;
+	const replacing = useRef<{ from: PaneId; to: EditorSpot } | null>(null);
+	const onGuardChange = useCallback((next: (() => boolean) | undefined) => {
+		guard.current = next;
 	}, []);
+	// With tabs: "each", even route.replace changes the address but keeps the old tab.
+	// Retire only this clean tab once the host confirms the requested destination.
+	useEffect(() => {
+		const move = replacing.current;
+		if (!tabs || !move || tabs.shown === move.from) return;
+		replacing.current = null;
+		if (!guard.current && editorTabs(tabs, move.to).includes(tabs.shown)) tabs.close([move.from]);
+	}, [tabs]);
 	const onStatus = useCallback((status: Parameters<FileViewerProps["onStatus"]>[0]) => {
 		setLoadingFile(status.kind === "loading");
 		setLoadErr(status.kind === "failed" ? status.text : undefined);
@@ -927,11 +966,8 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 
 	function openFile(path: string, machine = effectiveMachine, line?: number) {
 		const request = ++opening.current;
-		if (!side) {
-			if (draftBlocked.current) {
-				setLoadErr(t("discardBeforeOpen"));
-				return;
-			}
+		if (guard.current?.()) return;
+		if (!side || !tabs) {
 			setLoadErr(undefined);
 			setPathInput(path);
 			setLocalSpot({ path, machine, line });
@@ -939,8 +975,21 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 		}
 		const spotLine = line === undefined ? {} : { line };
 		setLoadErr(undefined);
+		const replace = (spot: EditorSpot) => {
+			if (request !== opening.current || guard.current?.()) return;
+			const sources = editorTabs(tabs, route.value);
+			// Never guess which tab to retire if an address has two different encodings.
+			const from = sources.length === 1 ? sources[0] : undefined;
+			if (!from) return;
+			setPathInput(spot.path);
+			if (editorPaneKey(route.value) === editorPaneKey(spot)) return;
+			replacing.current = { from, to: spot };
+			const existing = editorTabs(tabs, spot)[0];
+			if (existing) tabs.show(existing);
+			else route.replace(spot);
+		};
 		if (machine && isFullPath(path)) {
-			side.open(EditorPane, { machine, path, ...spotLine });
+			replace({ machine, path, ...spotLine });
 			return;
 		}
 		void client
@@ -957,7 +1006,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 				(resolved) => {
 					if (request !== opening.current) return;
 					if (resolved.kind !== "file") setLoadErr(t("missingFile"));
-					else side.open(EditorPane, { machine: resolved.machine, path: resolved.resolvedPath, ...spotLine });
+					else replace({ machine: resolved.machine, path: resolved.resolvedPath, ...spotLine });
 				},
 				(err) => {
 					if (request === opening.current) setLoadErr(err instanceof Error ? err.message : String(err));
@@ -999,6 +1048,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 				findFiles={hold.held.plain.findFiles}
 				folder={effectiveFolder}
 				machine={effectiveMachine}
+				folderLabel={t("typeaheadFolder")}
 				noMatchesLabel={t("typeaheadNoMatches")}
 				openLabel={t("openFileButton")}
 				placeholder={t("pathPlaceholder")}
@@ -1019,7 +1069,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 					key={`${effectiveMachine ?? "auto"}:${activePath}`}
 					line={active?.line}
 					closeKey={editorPaneKey(route.value)}
-					onDraftChange={onDraftChange}
+					onGuardChange={onGuardChange}
 					onNavigateWorkspaceFile={openFile}
 					onStatus={onStatus}
 					sendTarget={{ session, conversation }}

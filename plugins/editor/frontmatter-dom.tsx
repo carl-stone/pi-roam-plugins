@@ -29,9 +29,10 @@ export function FrontmatterFieldIcon({ kind }: { readonly kind: FrontmatterField
 	return (
 		<svg
 			aria-hidden="true"
+			data-editor-field-mark=""
 			viewBox="0 0 16 16"
-			width="16"
-			height="16"
+			width="12"
+			height="12"
 			fill="none"
 			stroke="currentColor"
 			strokeWidth="1.5"
@@ -110,8 +111,9 @@ export function FrontmatterProperties({ frontmatter }: { readonly frontmatter: P
 function createTypeIconDom(doc: Document, kind: FrontmatterFieldKind): SVGSVGElement {
 	const svg = doc.createElementNS(SVG_NS, "svg");
 	svg.setAttribute("viewBox", "0 0 16 16");
-	svg.setAttribute("width", "16");
-	svg.setAttribute("height", "16");
+	svg.setAttribute("data-editor-field-mark", "");
+	svg.setAttribute("width", "12");
+	svg.setAttribute("height", "12");
 	svg.setAttribute("fill", "none");
 	svg.setAttribute("stroke", "currentColor");
 	svg.setAttribute("stroke-width", "1.5");

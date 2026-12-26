@@ -103,6 +103,7 @@ export const messages = editorPlugin.messages({
 		overwriteButton: "Overwrite remote",
 		openFileButton: "Open",
 		pathPlaceholder: "Find file in workspace or enter /path…",
+		typeaheadFolder: "Folder",
 		typeaheadNoMatches: "No matching files in workspace.",
 		statusSaved: "Saved",
 		statusModified: "Modified",
