@@ -24,20 +24,20 @@ it("evaluates quiet hours at epoch minutes, with a quiet start and an open end",
 	assert.equal(nextCronFireMs("* * * * *", "UTC", lateUtc - 1), lateUtc);
 });
 
-it("checks both New York copies of a repeated hour and skips missing wall minutes", () => {
+it("fires only the first New York copy of a repeated minute and skips missing wall minutes", () => {
 	const zone = "America/New_York";
 	assert.equal(
 		nextCronFireMs("10 1 * * *", zone, Date.parse("2026-11-01T05:10:00Z")),
-		Date.parse("2026-11-01T06:10:00Z"),
+		Date.parse("2026-11-02T06:10:00Z"),
 	);
 	assert.equal(
 		nextCronFireMs("30 2 * * *", zone, Date.parse("2026-03-08T06:30:00Z")),
 		Date.parse("2026-03-09T06:30:00Z"),
 	);
-	// The quiet end jump used to land back inside quiet hours and skip this opening.
+	// A quiet window applies to both copies; the only permissible minutes before 02:50 already passed.
 	assert.equal(
 		nextCronFireMs("* * * * *", zone, Date.parse("2026-11-01T05:58:59.999Z"), { start: "01:10", end: "02:50" }),
-		Date.parse("2026-11-01T06:00:00Z"),
+		Date.parse("2026-11-01T07:50:00Z"),
 	);
 });
 
@@ -45,7 +45,7 @@ it("fences both half-hour changes on Lord Howe, including a narrow opening after
 	const zone = "Australia/Lord_Howe";
 	assert.equal(
 		nextCronFireMs("45 1 * * *", zone, Date.parse("2026-04-04T14:45:00Z")),
-		Date.parse("2026-04-04T15:15:00Z"),
+		Date.parse("2026-04-05T15:15:00Z"),
 	);
 	assert.equal(
 		nextCronFireMs("10 2 * * *", zone, Date.parse("2026-10-03T15:25:00Z")),
