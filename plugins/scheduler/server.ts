@@ -42,6 +42,11 @@ import { schedulerPlugin } from "./plugin.ts";
 import { SchedulerStore } from "./store.ts";
 
 const TICK_INTERVAL_MS = 15_000;
+// Bounded concurrency: a long script occupies one slot instead of blocking every due
+// task and registered job behind it for up to its full timeout.
+const MAX_CONCURRENT_TASKS = 4;
+const LEASE_HEARTBEAT_MS = 20_000;
+const LEASE_HEARTBEAT_EXTENSION_MS = 120_000;
 const WORKER_READY_TIMEOUT_MS = 15_000;
 const ROOT_MAIN_CONVERSATION = "1" as ConversationKey;
 async function assertModelOfferedToWorkspace(
@@ -103,7 +108,7 @@ export default defineFacet((host, self) => {
 	let registeredJobs: readonly RegisteredServerJob[] = [];
 	const jobNextFire = new Map<string, number | null>();
 
-	const executeTaskAttempt = async (
+	const executeTaskAttemptInner = async (
 		serverHost: Host<PiRoamPrincipal>,
 		thingsRef: {
 			archivedOf(
@@ -278,6 +283,29 @@ export default defineFacet((host, self) => {
 		}
 	};
 
+	// Heartbeat the claim lease while an attempt runs, so an execution that outlives its
+	// initial lease estimate cannot be re-claimed underneath itself.
+	const executeTaskAttempt = async (
+		...args: Parameters<typeof executeTaskAttemptInner>
+	): Promise<ScheduledTaskRun> => {
+		const [, , activeStore, task, opts] = args;
+		if (!opts.leaseToken) return executeTaskAttemptInner(...args);
+		const leaseToken = opts.leaseToken;
+		const heartbeat = setInterval(() => {
+			try {
+				activeStore.renewLease(task.id, leaseToken, Date.now() + LEASE_HEARTBEAT_EXTENSION_MS);
+			} catch {
+				// Store closed during shutdown; the initial lease still bounds re-claims.
+			}
+		}, LEASE_HEARTBEAT_MS);
+		heartbeat.unref?.();
+		try {
+			return await executeTaskAttemptInner(...args);
+		} finally {
+			clearInterval(heartbeat);
+		}
+	};
+
 	// Background scheduler loop on the server.
 	contribute(host, schedulerPlugin.id("runner"), (runnerSelf) => {
 		const runtime = runnerSelf.registry(ServerRuntime);
@@ -291,22 +319,35 @@ export default defineFacet((host, self) => {
 		syncJobs();
 
 		runnerSelf.onLive(async (ctx) => {
-			let busy = false;
+			let ticking = false;
+			let activeTasks = 0;
+			const runningJobs = new Set<string>();
 			const tick = async () => {
-				if (busy || ctx.abortSignal?.aborted) return;
-				busy = true;
+				if (ticking || ctx.abortSignal?.aborted) return;
+				ticking = true;
 				try {
 					const nowMs = Date.now();
 					const s = ensureStore(runtime.value.dataDir);
-					const due = s.claimDueTasks(nowMs);
-					for (const claimed of due) {
-						if (ctx.abortSignal?.aborted) break;
-						await executeTaskAttempt(runtime.value.host, things, s, claimed.task, {
-							runId: claimed.runId,
-							requestId: claimed.requestId,
-							trigger: "schedule",
-							leaseToken: claimed.leaseToken,
-						});
+					// Claim only as many due tasks as there are free execution slots, and do not
+					// await them here: the next tick can claim more as slots free up, and
+					// registered jobs below are never queued behind a long script.
+					const slots = MAX_CONCURRENT_TASKS - activeTasks;
+					if (slots > 0) {
+						for (const claimed of s.claimDueTasks(nowMs, undefined, slots)) {
+							activeTasks += 1;
+							void executeTaskAttempt(runtime.value.host, things, s, claimed.task, {
+								runId: claimed.runId,
+								requestId: claimed.requestId,
+								trigger: "schedule",
+								leaseToken: claimed.leaseToken,
+							})
+								.catch((err) =>
+									reportError(`rcarmo.scheduler: task ${claimed.task.id} failed`, err, BACKGROUND_CONTEXT),
+								)
+								.finally(() => {
+									activeTasks -= 1;
+								});
+						}
 					}
 
 					for (const job of registeredJobs) {
@@ -318,17 +359,20 @@ export default defineFacet((host, self) => {
 						}
 						if (nextFire !== null && nowMs >= nextFire) {
 							jobNextFire.set(job.id, nextCronFireMs(job.cron, tz, nowMs));
-							try {
-								await job.run(nowMs);
-							} catch (err) {
-								reportError(`rcarmo.scheduler: job ${job.id} failed`, err, BACKGROUND_CONTEXT);
-							}
+							// A job still running from its previous fire skips this one rather than
+							// overlapping itself; other jobs and tasks are unaffected.
+							if (runningJobs.has(job.id)) continue;
+							runningJobs.add(job.id);
+							void job
+								.run(nowMs)
+								.catch((err) => reportError(`rcarmo.scheduler: job ${job.id} failed`, err, BACKGROUND_CONTEXT))
+								.finally(() => runningJobs.delete(job.id));
 						}
 					}
 				} catch (err) {
 					reportError("rcarmo.scheduler: tick failed", err, BACKGROUND_CONTEXT);
 				} finally {
-					busy = false;
+					ticking = false;
 				}
 			};
 

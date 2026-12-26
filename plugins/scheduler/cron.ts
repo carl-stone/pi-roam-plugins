@@ -25,13 +25,54 @@ export interface QuietHoursWindow {
 	readonly end: string;
 }
 
-function parseField(raw: string, min: number, max: number, allowSundaySeven = false): Set<number> {
+const MONTH_NAMES: Readonly<Record<string, number>> = {
+	jan: 1,
+	feb: 2,
+	mar: 3,
+	apr: 4,
+	may: 5,
+	jun: 6,
+	jul: 7,
+	aug: 8,
+	sep: 9,
+	oct: 10,
+	nov: 11,
+	dec: 12,
+};
+const WEEKDAY_NAMES: Readonly<Record<string, number>> = {
+	sun: 0,
+	mon: 1,
+	tue: 2,
+	wed: 3,
+	thu: 4,
+	fri: 5,
+	sat: 6,
+};
+
+function parseField(
+	raw: string,
+	min: number,
+	max: number,
+	allowSundaySeven = false,
+	names?: Readonly<Record<string, number>>,
+): Set<number> {
+	const tokenValue = (token: string): number => {
+		if (/^\d+$/.test(token)) return Number(token);
+		const named = names?.[token];
+		if (named !== undefined) return named;
+		throw new Error(`Invalid cron value "${token}" in "${raw}"`);
+	};
 	const out = new Set<number>();
 	const parts = raw.split(",");
 	for (const part of parts) {
 		const trimmed = part.trim();
 		if (!trimmed) throw new Error(`Invalid empty cron segment in "${raw}"`);
-		const [rangePart, stepPart] = trimmed.split("/");
+		const stepSegments = trimmed.split("/");
+		if (stepSegments.length > 2) throw new Error(`Invalid cron segment "${trimmed}"`);
+		const [rangePart, stepPart] = stepSegments as [string, string?];
+		if (stepPart !== undefined && !/^\d+$/.test(stepPart)) {
+			throw new Error(`Invalid cron step "${trimmed}"`);
+		}
 		const step = stepPart === undefined ? 1 : Number(stepPart);
 		if (!Number.isInteger(step) || step <= 0) {
 			throw new Error(`Invalid cron step "${trimmed}"`);
@@ -40,12 +81,13 @@ function parseField(raw: string, min: number, max: number, allowSundaySeven = fa
 		let start = min;
 		let end = max;
 		if (rangePart !== "*") {
-			if (rangePart!.includes("-")) {
-				const [aRaw, bRaw] = rangePart!.split("-");
-				start = Number(aRaw);
-				end = Number(bRaw);
+			const rangeSegments = rangePart.split("-");
+			if (rangeSegments.length > 2) throw new Error(`Invalid cron range "${trimmed}"`);
+			if (rangeSegments.length === 2) {
+				start = tokenValue(rangeSegments[0]!);
+				end = tokenValue(rangeSegments[1]!);
 			} else {
-				start = Number(rangePart);
+				start = tokenValue(rangePart);
 				end = stepPart === undefined ? start : max;
 			}
 		}
@@ -75,8 +117,8 @@ export function parseCronExpression(expression: string): ParsedCron {
 		minutes: parseField(minRaw, 0, 59),
 		hours: parseField(hourRaw, 0, 23),
 		daysOfMonth: parseField(domRaw, 1, 31),
-		months: parseField(monRaw, 1, 12),
-		daysOfWeek: parseField(dowRaw, 0, 6, true),
+		months: parseField(monRaw, 1, 12, false, MONTH_NAMES),
+		daysOfWeek: parseField(dowRaw, 0, 6, true, WEEKDAY_NAMES),
 		domWildcard: domRaw === "*",
 		dowWildcard: dowRaw === "*",
 	};
@@ -205,6 +247,27 @@ function matchesCronDay(cron: ParsedCron, day: number, weekday: number): boolean
 }
 
 /**
+ * On a DST fall-back day a wall-clock minute occurs twice. Only the first occurrence
+ * may fire, so a candidate whose zoned parts also match an earlier instant (the clock
+ * was set back by 30m-2h) is the repeated second occurrence and must be skipped.
+ */
+function isRepeatedWallMinute(candidateMs: number, parts: ZonedDateParts, timeZone: string): boolean {
+	for (const backMs of [30, 60, 90, 120]) {
+		const earlier = getZonedParts(candidateMs - backMs * 60_000, timeZone);
+		if (
+			earlier.year === parts.year &&
+			earlier.month === parts.month &&
+			earlier.day === parts.day &&
+			earlier.hour === parts.hour &&
+			earlier.minute === parts.minute
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
  * Computes the next firing epoch timestamp strictly after `afterMs` in `timeZone`,
  * skipping quiet-hour windows when configured. Searches up to 366 days ahead.
  */
@@ -243,6 +306,10 @@ export function nextCronFireMs(
 			continue;
 		}
 		if (!cron.minutes.has(p.minute)) {
+			candidateMs += MINUTE_MS;
+			continue;
+		}
+		if (isRepeatedWallMinute(candidateMs, p, timeZone)) {
 			candidateMs += MINUTE_MS;
 			continue;
 		}

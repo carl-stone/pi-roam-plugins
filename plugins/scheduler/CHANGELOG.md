@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Due tasks now run with bounded concurrency, so a long script no longer blocks every other task and registered job. Script claims stay leased for at least the script timeout (with a heartbeat while running), so a restart cannot re-run a task that is still executing.
+- Cron schedules fire a fall-back daylight-saving wall-clock time once instead of twice, accept month and weekday names such as `JAN` and `MON-FRI`, and reject malformed fields such as `1-2-3` instead of silently truncating them.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading the Scheduler pane or its settings.

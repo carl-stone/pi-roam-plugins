@@ -47,6 +47,89 @@ it("evaluates 5-field cron expressions in IANA timezones and skips overnight qui
 	assert.equal(next, Date.parse("2026-12-25T07:00:00Z"));
 });
 
+it("fires a fall-back wall-clock time once, supports month/weekday names, and rejects malformed fields", () => {
+	// America/New_York falls back 2026-11-01: 01:30 occurs at 05:30Z (EDT) and 06:30Z (EST).
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "America/New_York", Date.parse("2026-11-01T04:00:00Z")),
+		Date.parse("2026-11-01T05:30:00Z"),
+	);
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "America/New_York", Date.parse("2026-11-01T05:30:00Z")),
+		Date.parse("2026-11-02T06:30:00Z"),
+	);
+	// Europe/Lisbon falls back 2026-10-25: 01:30 occurs at 00:30Z (WEST) and 01:30Z (WET).
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "Europe/Lisbon", Date.parse("2026-10-25T00:30:00Z")),
+		Date.parse("2026-10-26T01:30:00Z"),
+	);
+	// A sub-hourly schedule also skips the repeated hour instead of double-firing each minute.
+	assert.equal(
+		nextCronFireMs("*/30 * * * *", "America/New_York", Date.parse("2026-11-01T05:30:00Z")),
+		Date.parse("2026-11-01T07:00:00Z"),
+	);
+
+	const named = parseCronExpression("0 9 * JAN MON");
+	assert.deepEqual([...named.months], [1]);
+	assert.deepEqual([...named.daysOfWeek], [1]);
+	const ranges = parseCronExpression("0 9 * jan-mar mon-fri");
+	assert.deepEqual([...ranges.months], [1, 2, 3]);
+	assert.deepEqual([...ranges.daysOfWeek], [1, 2, 3, 4, 5]);
+	assert.equal(
+		nextCronFireMs("0 9 * JAN MON", "UTC", Date.parse("2026-12-24T00:00:00Z")),
+		Date.parse("2027-01-04T09:00:00Z"),
+	);
+
+	for (const bad of [
+		"1-2-3 * * * *",
+		"1/2/3 * * * *",
+		"0 9 * FOO *",
+		"0 9 * * FUNDAY",
+		"0 9 5- * *",
+		"*/0 * * * *",
+		"1e1 * * * *",
+	]) {
+		assert.throws(() => parseCronExpression(bad), Error, bad);
+	}
+});
+
+it("leases a script claim for at least its timeout and renews only for the lease holder", () => {
+	const store = new SchedulerStore(":memory:");
+	try {
+		const baseMs = Date.parse("2026-12-24T08:00:00Z");
+		const task = store.createTask(
+			{
+				name: "Long script",
+				session: testSession,
+				conversation: mainConv,
+				kind: "cron",
+				cron: "* * * * *",
+				timezone: "UTC",
+				executionKind: "script",
+				command: "sleep 3600",
+				timeoutSec: 3_600,
+			},
+			baseMs,
+		);
+		const claimMs = Date.parse("2026-12-24T08:01:00Z");
+		const [claimed] = store.claimDueTasks(claimMs);
+		assert.ok(claimed);
+		assert.equal(claimed.task.id, task.id);
+		assert.ok(claimed.leaseUntilMs >= claimMs + 3_600_000, "lease must cover the script timeout");
+		// The next minute's occurrence is due but must not be claimed while this run may still execute.
+		assert.deepEqual(store.claimDueTasks(claimMs + 61_000), []);
+		// Heartbeat renewal is fenced by the lease token and never shortens the lease.
+		assert.equal(store.renewLease(task.id, "not-the-holder", claimMs + 7_200_000), false);
+		assert.equal(store.renewLease(task.id, claimed.leaseToken, claimMs + 1_000), true);
+		assert.deepEqual(store.claimDueTasks(claimMs + 61_000), []);
+		assert.equal(store.renewLease(task.id, claimed.leaseToken, claimMs + 7_200_000), true);
+		assert.deepEqual(store.claimDueTasks(claimMs + 3_700_000), []);
+		// The claim limit bounds how many due tasks one tick can take.
+		assert.deepEqual(store.claimDueTasks(claimMs + 7_300_000, undefined, 0), []);
+	} finally {
+		store.close();
+	}
+});
+
 it("migrates v1 SQLite schemas in-place, persists global defaults, and enforces atomic lease claims", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "sched-v1-"));
 	const dbFile = join(dir, "scheduler.sqlite");

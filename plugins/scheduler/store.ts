@@ -28,6 +28,10 @@ import {
 
 const MAX_RUN_HISTORY = 200;
 const DEFAULT_LEASE_MS = 60_000;
+// A script claim must stay leased for its whole possible runtime (worker-ready and
+// harness-open waits plus the script timeout), or a restart / the next cron occurrence
+// can claim and run the same task while the first execution is still going.
+const SCRIPT_LEASE_MARGIN_MS = 75_000;
 const SETTINGS_META_KEY = "settings_json";
 
 interface TaskRow {
@@ -78,6 +82,7 @@ interface RunRow {
 export interface ClaimedDueTask {
 	readonly task: ScheduledTask;
 	readonly leaseToken: string;
+	readonly leaseUntilMs: number;
 	readonly runId: string;
 	readonly requestId: string;
 }
@@ -578,7 +583,7 @@ export class SchedulerStore {
 		return Number(res.changes) > 0;
 	}
 
-	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS): ClaimedDueTask[] {
+	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS, limit = 16): ClaimedDueTask[] {
 		this.#db.exec("BEGIN IMMEDIATE;");
 		try {
 			const dueRows = this.#db
@@ -590,9 +595,11 @@ export class SchedulerStore {
 					   AND next_run_ms <= ?
 					   AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
 					 ORDER BY next_run_ms ASC
-					 LIMIT 16`,
+					 LIMIT ?`,
 				)
-				.all(nowMs, nowMs) as unknown as TaskRow[];
+				.all(nowMs, nowMs, Math.max(0, Math.floor(limit))) as unknown as TaskRow[];
+
+			const settings = this.getSettings();
 
 			const claimed: ClaimedDueTask[] = [];
 			for (const row of dueRows) {
@@ -605,6 +612,11 @@ export class SchedulerStore {
 						? nextCronFireMs(task.cron, task.timezone, nowMs, task.quietHours)
 						: null;
 				const nextEnabled = task.kind === "cron" ? 1 : 0;
+				const taskLeaseMs =
+					task.executionKind === "script"
+						? Math.max(leaseMs, (task.timeoutSec ?? settings.defaultTimeoutSec) * 1_000 + SCRIPT_LEASE_MARGIN_MS)
+						: leaseMs;
+				const leaseUntilMs = nowMs + taskLeaseMs;
 
 				this.#db
 					.prepare(
@@ -616,11 +628,12 @@ export class SchedulerStore {
 							updated_at_ms = MAX(updated_at_ms + 1, ?)
 						WHERE id = ?`,
 					)
-					.run(leaseToken, nowMs + leaseMs, nextEnabled, nextRunMs, nowMs, task.id);
+					.run(leaseToken, leaseUntilMs, nextEnabled, nextRunMs, nowMs, task.id);
 
 				claimed.push({
 					task: this.getTask(task.id)!,
 					leaseToken,
+					leaseUntilMs,
 					runId,
 					requestId,
 				});
@@ -635,6 +648,18 @@ export class SchedulerStore {
 			}
 			throw err;
 		}
+	}
+
+	/** Heartbeat: extend a live claim's lease. Never shortens it; a stale token renews nothing. */
+	renewLease(taskId: string, leaseToken: string, leaseUntilMs: number): boolean {
+		const res = this.#db
+			.prepare(
+				`UPDATE scheduled_tasks
+				 SET lease_until_ms = MAX(COALESCE(lease_until_ms, 0), ?)
+				 WHERE id = ? AND lease_token = ?`,
+			)
+			.run(leaseUntilMs, taskId, leaseToken);
+		return Number(res.changes) > 0;
 	}
 
 	completeRun(entry: {
