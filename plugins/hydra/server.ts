@@ -247,14 +247,19 @@ export default defineFacet((host, self) => {
 		({ workspace, machine }, principal, _admitted, self) => {
 			const parent = self.get(Parent, {});
 			const work = targetWork(self, workspace, machine, principal);
+			// A fresh worker pool entry gets a distinct reference, never a new pin
+			// on an old environment's reconnect. The binding is not authority.
+			let boundPin: string | undefined;
+			const current = () => {
+				if (!work.value) return false;
+				const next = pinVersion(parent.path.value, machine);
+				boundPin ??= next;
+				return !!next && boundPin === next;
+			};
 			const channels = self.open(
 				(ctx) =>
-					broker(
-						join(parent.path.value, "connect"),
-						machine,
-						() => work.value,
-						ctx.abortSignal,
-						() => pinVersion(parent.path.value, machine),
+					broker(join(parent.path.value, "connect"), machine, current, ctx.abortSignal, () =>
+						pinVersion(parent.path.value, machine),
 					),
 				(opened) => opened.close(),
 			);
@@ -266,7 +271,7 @@ export default defineFacet((host, self) => {
 			});
 			return {
 				open: (ctx) => channels.value.open(ctx.abortSignal),
-				check: async () => work.value,
+				check: async () => current(),
 			};
 		},
 		{

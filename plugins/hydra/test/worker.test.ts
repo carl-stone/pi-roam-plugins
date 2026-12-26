@@ -118,7 +118,8 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 				for (const principal of wrong) {
 					await assert.rejects(
 						server.host.root(
-							async (c) => (await c.get(Targets, { workspace: h.workspace, machine })).open(c),
+							async (c) =>
+								(await c.get(Targets, { workspace: h.workspace, machine, binding: "denied" })).open(c),
 							ctx,
 							{ principal },
 						),
@@ -195,9 +196,15 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 				assert.ok((await fresh.readTextFile(file, ctx)).ok);
 				assert.equal((await env.readTextFile(file, ctx)).ok, false, "the old environment cannot reconnect");
 				assert.equal(streams, 2);
+				await writeFile(join(dir, slotOf(machine), "peer"), "replacement");
+				await assert.rejects(entry.env(machine, h.workspace, location, ctx));
+				assert.equal((await fresh.readTextFile(file, ctx)).ok, false);
+				const replacement = await entry.env(machine, h.workspace, location, ctx);
+				assert.ok((await replacement.readTextFile(file, ctx)).ok);
+				assert.equal(streams, 3);
 				await things.remove({ thing: machine, workspace: h.workspace }, ctx);
 				await assert.rejects(entry.env(machine, h.workspace, location, ctx));
-				assert.equal(streams, 2);
+				assert.equal(streams, 3);
 				assert.deepEqual(h.errors, []);
 			} finally {
 				await h.close(ctx);

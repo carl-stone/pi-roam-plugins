@@ -60,7 +60,11 @@ function sessions(host: WorkerRuntime["host"], lifetime: Context) {
 		if (live.size + closing.size >= MAX_TARGETS) throw new Error("Too many Hydra targets on this worker");
 		const stop = new AbortController();
 		const context = withAbortSignal(stop.signal, lifetime);
-		const target = host.hold(Targets, { machine: machine as HydraId, workspace }, context);
+		const target = host.hold(
+			Targets,
+			{ machine: machine as HydraId, workspace, binding: crypto.randomUUID() },
+			context,
+		);
 		const connection = new Connection({
 			transport: async (token, events, signal) => {
 				const active = withAbortSignal(signal, context);

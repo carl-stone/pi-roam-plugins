@@ -58,9 +58,13 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		await assert.rejects(diagnostics(editor));
 		await k.role(k.pi, thing, { kind: "person", person: editor.person }, "editor");
 		const grantForWorker = () =>
-			k.host.root(async (c) => (await c.get(Targets, { workspace: k.pi, machine: thing })).open(c), ctx, {
-				principal,
-			});
+			k.host.root(
+				async (c) => (await c.get(Targets, { workspace: k.pi, machine: thing, binding: "fixture" })).open(c),
+				ctx,
+				{
+					principal,
+				},
+			);
 		await k.role(k.pi, thing, { kind: "agent", session }, "none");
 		await assert.rejects(grantForWorker());
 		await k.role(k.pi, thing, { kind: "agent", session }, "editor");
@@ -70,7 +74,7 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		await writeFile(initialPin, "temporary pairing", { mode: 0o600 });
 		await k.host.root(
 			async (c) => {
-				const target = await c.get(Targets, { workspace: k.pi, machine: thing });
+				const target = await c.get(Targets, { workspace: k.pi, machine: thing, binding: "fixture" });
 				const grant = await target.open(c);
 				assert.ok((await stat(grant)).isSocket());
 				await k.role(k.pi, thing, { kind: "agent", session }, "none");
