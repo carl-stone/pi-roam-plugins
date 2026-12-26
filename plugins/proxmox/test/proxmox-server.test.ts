@@ -28,7 +28,6 @@ import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import {
 	executeProxmoxRequestCall,
-	isPublicProxmoxAddress,
 	type ProxmoxLowLevelRequest,
 	probeProxmoxConnection,
 	runProxmoxWorkflow,

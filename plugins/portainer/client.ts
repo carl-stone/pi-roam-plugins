@@ -34,6 +34,15 @@ import {
 	type PortainerWorkflowResult,
 } from "./contract.ts";
 
+import {
+	containsEnvironmentPreview,
+	DIAGNOSTIC_COMPOSE_HEADER,
+	environmentNames,
+	publicEnvironmentView,
+	publicRawBody,
+	STACK_FILE_OMITTED,
+} from "./env-response.server.ts";
+
 export const DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_PORTAINER_RESPONSE_BYTES = 16 * 1024 * 1024;
 /** Aggregate cap on serialized response bodies retained by one raw-request batch. */
@@ -374,13 +383,37 @@ function makeSecretRedactor(config: PortainerAuthConfig): (text: string) => stri
 	return (text) => ordered.reduce((out, variant) => out.replaceAll(variant, "[REDACTED]"), text);
 }
 
-function redactJson(value: JsonValue, redact: (text: string) => string): JsonValue {
+type ResponsePurpose = "public-response" | "stack-list" | "stack-file" | "container-inspect";
+
+/** Retain only the exact server-to-server deployment fields that the client reads later. */
+function deploymentFields(value: JsonValue, purpose: ResponsePurpose | undefined): WeakMap<object, string> | undefined {
+	if (!purpose || purpose === "public-response" || value === null || typeof value !== "object") return undefined;
+	const fields = new WeakMap<object, string>();
+	if (purpose === "stack-list" && Array.isArray(value)) {
+		for (const stack of value) {
+			if (stack !== null && typeof stack === "object" && !Array.isArray(stack)) fields.set(stack, "Env");
+		}
+	} else if (purpose === "stack-file") {
+		fields.set(value, "StackFileContent");
+	} else if (purpose === "container-inspect" && !Array.isArray(value)) {
+		const config = value.Config;
+		if (config !== null && typeof config === "object" && !Array.isArray(config)) fields.set(config, "Env");
+	}
+	return fields;
+}
+
+function redactJson(
+	value: JsonValue,
+	redact: (text: string) => string,
+	preserved?: WeakMap<object, string>,
+): JsonValue {
 	if (typeof value === "string") return redact(value);
 	if (value === null || typeof value !== "object") return value;
 	const stack: object[] = [value];
 	while (stack.length > 0) {
 		const record = stack.pop()! as Record<string, JsonValue>;
 		for (const [key, child] of Object.entries(record)) {
+			if (preserved?.get(record) === key) continue;
 			const nextKey = Array.isArray(record) ? key : redact(key);
 			if (child !== null && typeof child === "object") stack.push(child);
 			const nextChild = typeof child === "string" ? redact(child) : child;
@@ -433,6 +466,7 @@ async function requestPortainerApiInternal(
 		readonly transport?: PortainerHttpTransport;
 		readonly requirePublicAddress?: boolean;
 	},
+	purpose?: ResponsePurpose,
 ): Promise<InternalPortainerResponse> {
 	options?.signal?.throwIfAborted();
 	assertPortainerJsonBounds(request.query, "query", MAX_PORTAINER_QUERY_BYTES);
@@ -518,11 +552,13 @@ async function requestPortainerApiInternal(
 
 	const redact = makeSecretRedactor(config);
 	const rawBytes = rawRes.bodyBytes ?? new TextEncoder().encode(rawRes.bodyText);
+	const decoded = parseBodyText(rawRes.bodyText);
+	const body = purpose === "public-response" ? publicRawBody(subPath, decoded) : decoded;
 	return {
 		status: rawRes.status,
 		method: request.method,
 		path: redact(canonicalPath),
-		body: redactJson(parseBodyText(rawRes.bodyText), redact),
+		body: redactJson(body, redact, deploymentFields(body, purpose)),
 		rawBytes,
 	};
 }
@@ -536,8 +572,19 @@ export async function requestPortainerApi(
 		readonly requirePublicAddress?: boolean;
 	},
 ): Promise<PortainerSingleResponse> {
-	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(config, request, options);
+	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(
+		config,
+		request,
+		options,
+		"public-response",
+	);
 	return publicResponse;
+}
+
+function assertNotDiagnosticConfig(value: JsonValue | undefined): void {
+	if (containsEnvironmentPreview(value)) {
+		throw invalid("args", "A Portainer diagnostic export is not deployable. Supply the original configuration.");
+	}
 }
 
 export async function executePortainerRequestCall(
@@ -556,6 +603,7 @@ export async function executePortainerRequestCall(
 			assertRawRequestAllowed(config, item.method ?? "GET");
 			assertPortainerJsonBounds(item.query, "query", MAX_PORTAINER_QUERY_BYTES);
 			assertPortainerJsonBounds(item.body, "body", MAX_PORTAINER_BODY_BYTES);
+			if ((item.method ?? "GET") !== "GET") assertNotDiagnosticConfig(item.body);
 			return normalizePortainerApiPath(item.path);
 		});
 		const redact = makeSecretRedactor(config);
@@ -751,6 +799,7 @@ export async function executePortainerRequestCall(
 	assertRawRequestAllowed(config, method);
 	assertPortainerJsonBounds(call.query, "query", MAX_PORTAINER_QUERY_BYTES);
 	assertPortainerJsonBounds(call.body, "body", MAX_PORTAINER_BODY_BYTES);
+	if (method !== "GET") assertNotDiagnosticConfig(call.body);
 	const response = await requestPortainerApi(
 		config,
 		{
@@ -1212,15 +1261,14 @@ function requireText(value: string | undefined, field: string, workflow: Portain
 	return trimmed;
 }
 
-function yamlQuote(value: string): string {
-	return JSON.stringify(value);
+function requireStackFileContent(value: string | undefined, workflow: PortainerWorkflowName): string {
+	if (value === undefined || !value.trim()) return requireText(value, "stack_file_content", workflow);
+	assertNotDiagnosticConfig(value);
+	return value;
 }
 
-function yamlScalar(value: unknown): string {
-	if (typeof value === "string") return yamlQuote(value);
-	if (typeof value === "number" || typeof value === "boolean") return String(value);
-	if (value == null) return '""';
-	return yamlQuote(String(value));
+function yamlQuote(value: string): string {
+	return JSON.stringify(value);
 }
 
 function pushYamlList(lines: string[], title: string, values: readonly string[]): void {
@@ -1267,7 +1315,7 @@ function parseComposeMappings(content: string, stackId: number, stackName: strin
 }
 
 function buildContainerComposeService(container: JsonRecord): string {
-	const lines: string[] = ["services:"];
+	const lines: string[] = [DIAGNOSTIC_COMPOSE_HEADER, "services:"];
 	const rawName = typeof container.Name === "string" ? normalizeContainerName(container.Name) : "container";
 	const serviceName = rawName.replace(/[^A-Za-z0-9_.-]+/g, "-") || "container";
 	const cfg = asObjectRecord(container.Config);
@@ -1277,7 +1325,6 @@ function buildContainerComposeService(container: JsonRecord): string {
 	const image = typeof cfg.Image === "string" ? cfg.Image : "";
 	const hostname = typeof cfg.Hostname === "string" ? cfg.Hostname : "";
 	const restart = typeof restartPolicy.Name === "string" ? restartPolicy.Name : "";
-	const env = asStringArray(cfg.Env);
 	const binds = asStringArray(hostCfg.Binds);
 	const portBindings = asObjectRecord(hostCfg.PortBindings);
 
@@ -1316,11 +1363,6 @@ function buildContainerComposeService(container: JsonRecord): string {
 		lines,
 		"volumes",
 		binds.map((entry) => yamlQuote(entry)),
-	);
-	pushYamlList(
-		lines,
-		"environment",
-		env.map((entry) => yamlScalar(entry)),
 	);
 
 	return `${lines.join("\n")}\n`;
@@ -1460,7 +1502,10 @@ export class PortainerClient {
 		this.#options = options;
 	}
 
-	async #request(req: PortainerApiRequestInput): Promise<InternalPortainerResponse> {
+	async #request(
+		req: PortainerApiRequestInput,
+		purpose?: Exclude<ResponsePurpose, "public-response">,
+	): Promise<InternalPortainerResponse> {
 		return requestPortainerApiInternal(
 			this.#config,
 			{
@@ -1468,6 +1513,7 @@ export class PortainerClient {
 				timeoutMs: req.timeoutMs ?? this.#options?.timeoutMs,
 			},
 			this.#options,
+			purpose,
 		);
 	}
 
@@ -1531,7 +1577,7 @@ export class PortainerClient {
 	}
 
 	async listStacks(endpointId?: number): Promise<JsonRecord[]> {
-		const res = await this.#request({ method: "GET", path: "/api/stacks" });
+		const res = await this.#request({ method: "GET", path: "/api/stacks" }, "stack-list");
 		const stacks = Array.isArray(res.body) ? (res.body as JsonRecord[]) : [];
 		if (!endpointId) return stacks;
 		return stacks.filter((entry) => Number(entry.EndpointId) === endpointId);
@@ -1563,7 +1609,7 @@ export class PortainerClient {
 	}
 
 	async getStackFile(stackId: number): Promise<string> {
-		const res = await this.#request({ method: "GET", path: `/api/stacks/${stackId}/file` });
+		const res = await this.#request({ method: "GET", path: `/api/stacks/${stackId}/file` }, "stack-file");
 		const body = asObjectRecord(res.body);
 		const content = typeof body.StackFileContent === "string" ? body.StackFileContent : "";
 		if (!content) {
@@ -1627,10 +1673,13 @@ export class PortainerClient {
 	}
 
 	async inspectContainer(endpointId: number, containerId: string): Promise<JsonRecord> {
-		const res = await this.#request({
-			method: "GET",
-			path: `/api/endpoints/${endpointId}/docker/containers/${encodeURIComponent(containerId)}/json`,
-		});
+		const res = await this.#request(
+			{
+				method: "GET",
+				path: `/api/endpoints/${endpointId}/docker/containers/${encodeURIComponent(containerId)}/json`,
+			},
+			"container-inspect",
+		);
 		return asObjectRecord(res.body);
 	}
 
@@ -1843,12 +1892,16 @@ export class PortainerClient {
 	async buildContainerCompose(
 		endpointId: number,
 		input: { readonly container_id?: string; readonly name?: string },
-	): Promise<{ id: string; compose: string }> {
+	): Promise<{ id: string; compose: string; environmentNames: string[] }> {
 		const container = await this.resolveContainer(endpointId, input);
 		const id = typeof container.Id === "string" ? container.Id : "";
 		if (!id) throw new Error(`Container on environment ${endpointId} has no ID.`);
 		const inspected = await this.inspectContainer(endpointId, id);
-		return { id, compose: buildContainerComposeService(inspected) };
+		return {
+			id,
+			compose: buildContainerComposeService(inspected),
+			environmentNames: environmentNames(asObjectRecord(inspected.Config).Env),
+		};
 	}
 
 	async resolveContainerStack(
@@ -2273,7 +2326,7 @@ export async function runPortainerWorkflow(
 		workflow,
 		...(endpointId !== undefined ? { endpointId } : {}),
 		summary: formatWorkflowSummary(workflow, endpointId),
-		result: redactJson((result ?? null) as JsonValue, redact),
+		result: redactJson(publicEnvironmentView((result ?? null) as JsonValue), redact),
 	});
 
 	switch (workflow) {
@@ -2335,7 +2388,7 @@ export async function runPortainerWorkflow(
 			const stackId = requirePositiveInt(toNonNegInt(stack.Id), "stack_id", workflow);
 			const envId = toNonNegInt(stack.EndpointId);
 			return finish(
-				{ stack_id: stackId, content: await client.getStackFile(stackId) },
+				{ stack_id: stackId, content: null, reason: STACK_FILE_OMITTED },
 				envId > 0 ? envId : call.endpoint_id,
 			);
 		}
@@ -2343,14 +2396,14 @@ export async function runPortainerWorkflow(
 		case "stack.create_standalone": {
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const name = requireText(call.stack_name, "stack_name", workflow);
-			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
+			const content = requireStackFileContent(call.stack_file_content, workflow);
 			return finish(await client.createStandaloneStack(endpointId, name, content), endpointId);
 		}
 
 		case "stack.update": {
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const stackId = requirePositiveInt(call.stack_id, "stack_id", workflow);
-			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
+			const content = requireStackFileContent(call.stack_file_content, workflow);
 			return finish(await client.updateStack(endpointId, stackId, content), endpointId);
 		}
 

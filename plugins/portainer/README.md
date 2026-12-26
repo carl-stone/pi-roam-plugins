@@ -83,6 +83,12 @@ Sealed API key`"]
   Endpoint <--> Portainer
 ```
 
+## Inspect environment settings safely
+
+Stack and container inspection, including raw JSON responses, shows environment variable names but not their values. **Stack file** withholds the authored Compose file. A generated **Container compose** preview omits the environment and is not deployable. Use Portainer itself to review an authored file or change its variables.
+
+**Pull and update** still uses the original file and environment stored by Portainer. Logs, command output and arbitrary raw response text are not a general secret filter; review them before sharing.
+
 ## Installation
 
 ```sh
