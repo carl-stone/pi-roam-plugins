@@ -2,13 +2,15 @@
 
 Edit code, configuration files and Markdown on a local machine or SSH host. Open files from **Files** or search for them in the **Editor** pane beside the conversation.
 
-[![Editor suggesting files that match “file-ops” above a TypeScript file, with Wrap and Vim enabled and Find, Revert and Save in the toolbar.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-pane.png)
+[![Editor showing a TypeScript file with the workspace picker, cursor position, Wrap, Vim, Find, Send to Agent and Save.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/editor-pane.png)
 
 ## Open and search a file
 
 In **Files**, open a source file, shell script, SQL query or Markdown document. If it opens in another view, choose **Show as → Edit** in the **File** pane.
 
 For files without an extension, such as `Makefile` and `Dockerfile`, choose **+ → Editor** or run **Open editor pane**. Type part of a name, use the arrow keys to select a match and press `Enter`. You can also type a path and choose **Open**. Use `Tab` to complete a path such as `/dir/prefix`.
+
+Choosing a file replaces the current Editor tab. If the file is already open, Editor switches to that tab. Apply or cancel any open property edit, then **Save** or **Revert** your changes before switching files.
 
 **Read** access to the machine lets you view permitted files with line numbers and search with **Find** (`Mod+F`). `Mod` means `Cmd` on macOS and `Ctrl` elsewhere. Editing requires **Use** access and a UTF-8 file no larger than 2 MiB.
 
@@ -34,7 +36,7 @@ Follow `./SPEC.md` to open another file, `../src/app.ts#L42` to jump to a line o
 
 ## Edit properties in Live preview
 
-Click a name to rename it. Click a value, type icon or tag to edit it in place. Dates and times use the browser’s picker. `Mod+Click` opens a property link instead of editing it.
+Property names, values, tags and inputs use the same font size as the document body. Click a name to rename it. Click a value, type icon or tag to edit it in place. Dates and times use the browser’s picker. `Mod+Click` opens a property link instead of editing it.
 
 Select **+** beside **Properties** to insert a row. Type a name, press `Tab` or `Enter`, then type the value. The icon on the left selects the field type. For lists, **+** beside the items appends another item.
 

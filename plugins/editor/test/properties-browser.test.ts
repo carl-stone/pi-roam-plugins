@@ -6,6 +6,7 @@ import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as ctx, type ViewId } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { Things } from "@earendil-works/pi-roam/v1/server";
 import {
 	BROWSER_SKIP,
@@ -19,6 +20,7 @@ import {
 	testHarness,
 } from "@earendil-works/pi-roam/v1/testing";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { EditorFontSizePreference } from "../contract.ts";
 import { editorPaneRoute } from "../contract.web.ts";
 
 const path = "/workspace/example.md";
@@ -28,15 +30,17 @@ const content =
 const fixture = `
 import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
-import { EditorService } from "./contract.ts";
-export default defineFacet((host) => {
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
+import { EditorService, EditorFontSizePreference, EditorVimPreference, EditorLineWrapPreference } from "./contract.ts";
+export default defineFacet((host, self) => {
+	self.contribute(Preferences, [EditorFontSizePreference, EditorVimPreference, EditorLineWrapPreference]);
 	const machine = ${JSON.stringify(machine)};
-	const path = ${JSON.stringify(path)};
+	const next = { path: "/workspace/next.ts", displayPath: "next.ts", kind: "file", marks: [0, 1, 2, 3] };
 	const content = ${JSON.stringify(content)};
 	host.serve(EditorService, () => ({
-		findFiles: async () => ({ machine, rootFolder: "/workspace", items: [], truncated: false }),
-		readFile: async () => ({ machine, path, content, size: content.length, mtimeMs: 1000, sha256: "editor_browser_fixture_1000", writable: true }),
-		resolveMarkdownTarget: async () => ({ machine, resolvedPath: path, kind: "file" }),
+		findFiles: async ({ query }) => ({ machine, rootFolder: "/workspace", items: query === "next" ? [next] : [], truncated: false }),
+		readFile: async ({ path }) => ({ machine, path, content, size: content.length, mtimeMs: 1000, sha256: "editor_browser_fixture_1000", writable: true }),
+		resolveMarkdownTarget: async ({ path }) => ({ machine, resolvedPath: path.startsWith("/") ? path : "/workspace/" + path, kind: "file" }),
 		readMarkdownAsset: async () => { throw new Error("Unused in this fixture"); },
 		saveFile: async () => { throw new Error("Save must refuse pending input"); },
 	}), { admit: admitOwner });
@@ -69,6 +73,12 @@ it(
 			const pi = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), ctx);
 			const harness = await testHarness(server, { plugins: [plugin], settings: "agent thing" }, ctx);
 			try {
+				const admin = await server.client(page.as, ctx);
+				const fontSize = (value: number) =>
+					admin.root(async (call) => {
+						const pref = await call.get(MyPreferences, { key: EditorFontSizePreference.name });
+						await pref.set({ version: EditorFontSizePreference.version, value }, call);
+					}, ctx);
 				const address = targetPath(
 					[pi, harness.workspace],
 					{ kind: "workspace", workspace: harness.workspace },
@@ -89,6 +99,65 @@ it(
 						const box = await browser.box(divider);
 						await browser.drag(divider, box.x - 180, box.y + box.height / 2);
 					}
+					const checkMetrics = async (size = 14) => {
+						const metrics = await browser.evaluate(`(() => {
+							const font = el => {
+								const style = getComputedStyle(el);
+								return [style.fontFamily, style.fontSize, style.fontWeight, style.lineHeight].join(' ');
+							};
+							const cursor = font(document.querySelector('[data-editor-cursor]'));
+							const cm = document.querySelector('[data-editor-cm]').shadowRoot;
+							const body = getComputedStyle(cm.querySelector('.cm-content')).fontSize;
+							const marks = [...document.querySelectorAll('[data-editor-frontmatter-icon] svg')];
+							const values = [...document.querySelectorAll('[data-editor-frontmatter-label], [data-editor-frontmatter-edit], [data-editor-frontmatter-pill], [data-editor-frontmatter-pending] input:not([type=hidden])')];
+							const bar = document.querySelector('[data-editor-bar]');
+							const finder = document.querySelector('[data-workspace-finder-input]').form;
+							const open = finder.querySelector('button');
+							const save = bar.querySelector('[data-editor-save] button');
+							return {
+								mono: /mono/i.test(cursor),
+								matches: ['wrap','vim'].every(k => font(document.querySelector('[data-editor-toggle-'+k+']')) === cursor),
+								body,
+								sizes: [...new Set(values.map(el => getComputedStyle(el).fontSize))],
+								icons: marks.length === 5 && marks.every(el => el.getBoundingClientRect().width === 12 && el.closest('button').offsetWidth >= 24),
+								compact: [finder, bar].every(row => row.offsetHeight <= 34 && row.scrollWidth <= row.clientWidth),
+								actions: open.offsetHeight === save.offsetHeight && font(open) === font(save),
+							};
+						})()`);
+						assert.deepEqual(metrics, {
+							mono: true,
+							matches: true,
+							body: `${size}px`,
+							sizes: [`${size}px`],
+							icons: true,
+							compact: true,
+							actions: true,
+						});
+					};
+					const typePath = async (text: string) => {
+						const pathField = select("[data-workspace-finder-input]");
+						await browser.evaluate(`${pathField}.focus();${pathField}.select()`);
+						await browser.call("Input.insertText", { text });
+					};
+					const pickFile = async (byKey = false) => {
+						await typePath("next");
+						const option = '[data-workspace-finder-option="next.ts"]';
+						await browser.wait(`!!${select(option)}`);
+						assert.equal(
+							await browser.evaluate(
+								`document.activeElement.getAttribute('aria-activedescendant') === ${select(option)}.id`,
+							),
+							true,
+						);
+						if (!byKey) return browser.click(option);
+						for (const type of ["keyDown", "keyUp"])
+							await browser.call("Input.dispatchKeyEvent", {
+								type,
+								key: "Enter",
+								code: "Enter",
+								windowsVirtualKeyCode: 13,
+							});
+					};
 					// A mode change keeps the mounted editor and swaps raw YAML for the property rows.
 					assert.deepEqual(
 						await browser.evaluate(
@@ -106,6 +175,17 @@ it(
 						`${select(toggle)}.getAttribute('aria-pressed') === 'true' && !${editor}.shadowRoot.querySelector('.cm-content').textContent.includes('rating: +4.50')`,
 					);
 					await browser.wait(`!!${select(root)}`);
+					await checkMetrics();
+					for (const control of ["wrap", "vim"]) {
+						const selector = `[data-editor-toggle-${control}]`;
+						const initial = `${select(selector)}.getAttribute('aria-pressed')`;
+						const state = await browser.evaluate(initial);
+						for (const target of [state === "true" ? "false" : "true", state]) {
+							await browser.click(selector);
+							await browser.wait(`${initial}==='${target}'`);
+							await checkMetrics();
+						}
+					}
 					await browser.click('[data-editor-frontmatter-icon="updated"]');
 					const timeInput = select('[data-editor-frontmatter-native="datetime-local"]');
 					await browser.wait(
@@ -121,6 +201,17 @@ it(
 					const trigger = select(triggerSelector);
 					await browser.wait(`document.activeElement === ${name}`);
 					await browser.call("Input.insertText", { text: "aliases" });
+					for (const size of [18, 14]) {
+						await fontSize(size);
+						await browser.wait(
+							`getComputedStyle(${editor}.shadowRoot.querySelector('.cm-content')).fontSize === '${size}px' && getComputedStyle(${name}).fontSize === '${size}px'`,
+						);
+						await checkMetrics(size);
+						assert.equal(
+							await browser.evaluate(`document.activeElement===${name} && ${name}.value==='aliases'`),
+							true,
+						);
+					}
 					assert.equal(
 						await browser.evaluate(`(() => {
 						const field=${name};
@@ -159,6 +250,7 @@ it(
 						await browser.colorScheme(scheme);
 						await browser.wait(`matchMedia('(prefers-color-scheme: ${scheme})').matches &&
 							(getComputedStyle(${input}).color === ${JSON.stringify(initialColor)}) === ${scheme === "light"}`);
+						await checkMetrics();
 						assert.equal(
 							await browser.evaluate(`(() => {
 							const input = ${input};
@@ -170,6 +262,9 @@ it(
 								return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
 							});
 							const bar = document.querySelector('[data-editor-bar]');
+							const finder = document.querySelector('[data-workspace-finder-input]').form;
+							const open = finder.querySelector('button');
+							const save = bar.querySelector('[data-editor-save] button');
 							return fits && bar.scrollWidth <= bar.clientWidth && row.scrollWidth <= row.clientWidth &&
 								document.activeElement === input && input.value === 'Unapplied note' && input.selectionStart === 2 && input.selectionEnd === 5;
 						})()`),
@@ -236,6 +331,22 @@ it(
 					await browser.wait(
 						`!${shadow}.querySelector('[data-table-editor]') && ${shadow}.querySelector('.cm-content').textContent.includes('Jess\\\\|Lee')`,
 					);
+					await pickFile();
+					await browser.wait(`document.body.textContent.includes('Save or revert your changes')`);
+					assert.equal(await browser.evaluate(`document.querySelectorAll('[data-editor-pane]').length`), 1);
+					await browser.click("[data-editor-revert] button");
+					await browser.wait(`!!${select('[data-editor-status="clean"]')}`);
+					await pickFile(viewport.width === PHONE.width);
+					await browser.wait(
+						`!!${select('[data-editor-viewer="/workspace/next.ts"] [data-editor-status="clean"]')}`,
+					);
+					assert.equal(await browser.evaluate(`document.querySelectorAll('[data-editor-pane]').length`), 1);
+					assert.equal(await browser.evaluate(`location.pathname.includes('next.ts')`), true);
+					await typePath("example.md");
+					await browser.click("[data-workspace-finder-open] button");
+					await browser.wait(`!!${select(root)}`);
+					assert.equal(await browser.evaluate(`document.querySelectorAll('[data-editor-pane]').length`), 1);
+					await checkMetrics();
 				}
 				assert.deepEqual(browser.errors, []);
 			} finally {

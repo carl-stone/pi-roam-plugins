@@ -1433,7 +1433,12 @@ it("protects unfinished edits in a background pane; Save, keyboard Save and Sour
 	try {
 		await user.click(saveButton());
 		await waitFor(() => assert.equal(saves(), 1));
-		assert.equal(saveButton().disabled, true);
+		// Elanor keeps a pending button focusable but refuses further submissions.
+		assert.equal(saveButton().getAttribute("aria-busy"), "true");
+		assert.equal(saveButton().getAttribute("aria-disabled"), "true");
+		await user.click(saveButton());
+		await user.keyboard("{Control>}s{/Control}");
+		assert.equal(saves(), 1);
 		await requestClose(false);
 	} finally {
 		finish.resolve();
