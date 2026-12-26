@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.17] - 2026-12-26
+
+- Apply the active model allowlist in **Change model…** and the session defaults model menu. If none of your allowlisted models are offered, choose **Show all workspace models** to see the rest for that menu opening.
+
 ## [0.7.16] - 2026-12-26
 
 - Show progress while loading the Session timing pane, including older entries.
