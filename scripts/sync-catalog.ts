@@ -139,7 +139,7 @@ function detectFacets(pluginDir: string): string[] {
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 const SINGLE_WORD_SLUG_RE = /^[a-z][a-z0-9]*$/;
 const RAW_HTML_TAG_RE =
-	/<\/?(?:picture|source|img|div|span|p|a|details|summary|table|thead|tbody|tr|td|th|br|hr|script|style|iframe|svg)\b/i;
+	/<\/?(?:picture|source|img|div|span|p|a|details|summary|table|thead|tbody|tr|td|th|br|hr|script|style|iframe|svg|math|form|object|base|meta|link|embed|input|button|video|audio|title|head|body|html)\b/i;
 
 /**
  * Pi Roam's `<Markdown>` renderer on the Plugins page renders pure CommonMark without

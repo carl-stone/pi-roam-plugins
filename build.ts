@@ -27,6 +27,7 @@ import {
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { CATALOG_COLOURS, CATALOG_FONTS, publishCatalogFonts } from "./scripts/lib/catalog-theme.ts";
 import { OG_HEIGHT, OG_WIDTH, type SocialCard, writeSocialCards } from "./scripts/lib/social-cards.ts";
+import { escapeRawHtml, sanitizeHtml } from "./scripts/lib/sanitize-html.ts";
 import { collectComponents, publishExamples } from "./scripts/site/components.ts";
 import { componentPage, designPage } from "./scripts/site/pages.ts";
 import type { Catalog, CatalogEntry, CatalogPerson } from "./scripts/sync-catalog.ts";
@@ -75,7 +76,7 @@ function inlineIcon(slug: string, size: number, cls = "icon-svg"): string {
 
 /** Rewrites site-absolute asset URLs to relative paths and wraps Markdown tables in `.table-wrap`. */
 function postProcessMarkdownHtml(html: string, rootRel: string): string {
-	return html
+	return sanitizeHtml(html)
 		.replaceAll(`${SITE_URL}/assets/`, `${rootRel}assets/`)
 		.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="table-wrap"><table>$1</table></div>');
 }
@@ -85,6 +86,11 @@ let diagramCounter = 0;
 
 marked.use({
 	renderer: {
+		// Plugin Markdown is pure CommonMark: raw HTML renders as visible text,
+		// never as markup, on the catalog site (as on Pi Roam's Plugins page).
+		html(token) {
+			return escapeRawHtml(token.text);
+		},
 		image(token) {
 			// READMEs stay CommonMark. A paired 2× capture can follow the reader's scheme on the site.
 			const prefix = `${SITE_URL}/assets/screenshots/`;

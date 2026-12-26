@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { marked, type Tokens } from "marked";
+import { sanitizeHtml } from "../lib/sanitize-html.ts";
 import type { Gallery } from "./components.ts";
 
 const source = "https://github.com/rcarmo/pi-roam-plugins/blob/main/";
@@ -21,7 +22,7 @@ function markdown(text: string, path: string, localExamples = false) {
 		}
 		token.href = url;
 	});
-	return marked.parser(tokens);
+	return sanitizeHtml(marked.parser(tokens));
 }
 const tables = marked.lexer(index).filter((token): token is Tokens.Table => token.type === "table");
 
@@ -55,7 +56,7 @@ export function designPage(design: string, gallery: Gallery) {
 	${reference
 		.map((part) => {
 			const [label, ...body] = part.trim().split("\n");
-			return `<details class="manual"><summary>${marked.parseInline(label!)}</summary>${markdown(body.join("\n").replace(/\n---\s*$/, ""), "DESIGN.md")}</details>`;
+			return `<details class="manual"><summary>${sanitizeHtml(marked.parseInline(label!) as string)}</summary>${markdown(body.join("\n").replace(/\n---\s*$/, ""), "DESIGN.md")}</details>`;
 		})
 		.join("")}
 	</article>`;
@@ -70,11 +71,11 @@ function entry(item: Gallery["entries"][number]) {
 		)
 		.join(", ");
 	return `<section class="example-row" id="${name}" data-component aria-labelledby="heading-${name}">
-	<div class="component-copy"><h3 id="heading-${name}"><a href="#${name}">${marked.parseInline(title)}</a></h3>
+	<div class="component-copy"><h3 id="heading-${name}"><a href="#${name}">${sanitizeHtml(marked.parseInline(title) as string)}</a></h3>
 	${markdown(summary, path)}${examples ? `<div class="consumers"><b>Used by</b> ${examples}</div>` : ""}
 	<details><summary>How to use it</summary>${markdown(intro, path)}${markdown(entry, path)}<a href="${source}shared/${name}/preview/index.ts">Preview source ↗</a></details>
 	<a class="guide-link" href="${source}${path}">Adoption guide ↗</a></div>
-	<figure class="specimen" data-example="${name}" data-clarity-mask="true"><div class="demo">${html}</div><figcaption><strong>${item.interactive ? "Try it" : "Example"}</strong> · ${marked.parseInline(caption)}</figcaption></figure>
+	<figure class="specimen" data-example="${name}" data-clarity-mask="true"><div class="demo">${html}</div><figcaption><strong>${item.interactive ? "Try it" : "Example"}</strong> · ${sanitizeHtml(marked.parseInline(caption) as string)}</figcaption></figure>
 	</section>`;
 }
 
