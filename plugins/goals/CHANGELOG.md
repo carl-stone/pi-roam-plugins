@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.6] - 2026-12-26
+
+- Activating or resuming a goal in an idle conversation now starts the first turn immediately; no manual message is needed. A busy conversation still hands over at its turn boundary, without queueing a duplicate continuation.
+- Every run ending is now accounted: length and error endings count as turns, check budgets and the no-progress breaker, and continue or block instead of leaving the goal active forever. Aborting a turn pauses the goal rather than auto-continuing behind the abort.
+- Runs are charged to the goal that was active when they started, so replacing a goal mid-run no longer bills the old run to the new goal. Budgets are rechecked when a continuation is admitted and when it starts.
+- Linked Plan progress is derived from the checklist itself, so completed counts, percentages, and goal auto-completion work; a timed-out Plan read is treated as unknown rather than zero progress.
+- The live goal view no longer loses a mutation that lands during a refresh, and a delayed refresh cannot overwrite a newer goal revision.
+
 ## [0.2.4] - 2026-12-26
 
 - Show progress while loading the Goals pane or its settings.

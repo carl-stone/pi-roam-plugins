@@ -28,6 +28,70 @@ export interface LinkedPlanProgress {
 	readonly nextStep: string | null;
 }
 
+/** Raw `rcarmo.plan` `readPlan` payload shape (`StructuredSessionPlanSchema`): there is no summary. */
+export interface RawLinkedPlan {
+	readonly adopted?: unknown;
+	readonly revision?: unknown;
+	readonly plan?: unknown;
+}
+
+/**
+ * Derive progress from the Plan checklist itself. `readPlan` returns only
+ * `plan[]` items with statuses; reading a `summary` field that does not exist
+ * pinned `completed`/`percent` at 0, which killed goal auto-completion and
+ * would trip a completed-step circuit breaker regardless of real progress.
+ * Returns `null` (unknown, not zero) for a malformed payload.
+ */
+export function deriveLinkedPlanProgress(raw: unknown): LinkedPlanProgress | null {
+	if (!raw || typeof raw !== "object") return null;
+	const { adopted, revision, plan } = raw as RawLinkedPlan;
+	if (!Array.isArray(plan)) return null;
+	const items = plan.filter(
+		(item): item is { readonly step?: unknown; readonly status?: unknown } =>
+			Boolean(item) && typeof item === "object",
+	);
+	if (items.length !== plan.length) return null;
+	const completed = items.filter((item) => item.status === "completed").length;
+	const total = items.length;
+	const nextItem =
+		items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status === "pending");
+	return {
+		adopted: Boolean(adopted),
+		revision: Number.isFinite(Number(revision)) ? Math.max(0, Math.trunc(Number(revision))) : 0,
+		completed,
+		total,
+		percent: total > 0 ? Math.round((completed / total) * 100) : 0,
+		nextStep: typeof nextItem?.step === "string" ? nextItem.step : null,
+	};
+}
+
+/**
+ * Identity of the goal a run started under. A set/reset stamps a new
+ * `startedAtMs`; tightening budgets or checkpointing keeps it, so a run is
+ * charged only to the goal that was active when it began (or that the agent
+ * itself activated mid-run), never to a replacement goal.
+ */
+export interface GoalIdentity {
+	readonly objective: string;
+	readonly startedAtMs: number | null;
+}
+
+export function goalIdentityOf(doc: Pick<StoredGoalState, "objective" | "startedAtMs">): GoalIdentity {
+	return { objective: doc.objective, startedAtMs: doc.startedAtMs };
+}
+
+export function sameGoalIdentity(
+	identity: GoalIdentity | null | undefined,
+	doc: Pick<StoredGoalState, "objective" | "startedAtMs">,
+): boolean {
+	return identity != null && identity.objective === doc.objective && identity.startedAtMs === doc.startedAtMs;
+}
+
+/** Live-cell publication guard: a delayed refresh must not undo a newer revision. */
+export function shouldPublishGoalSnapshot(currentRevision: number, nextRevision: number): boolean {
+	return nextRevision > currentRevision;
+}
+
 export type StoredGoalState = {
 	revision: number;
 	objective: string;
@@ -93,21 +157,65 @@ export interface TurnBoundaryOutcome {
 }
 
 /**
- * Evaluates a finished assistant turn (`stopReason === "stop"`) against:
+ * The budget a goal has already reached, if any. Checked at the turn
+ * boundary and again when a continuation is admitted (and when it starts),
+ * because token charging between evaluation and admission — or plain elapsed
+ * time while a follow-up sits queued — can cross a limit in between.
+ */
+export function budgetLimitReason(
+	doc: Pick<StoredGoalState, "budgets" | "tokensUsed" | "turnsUsed" | "startedAtMs">,
+	nowMs = Date.now(),
+): string | null {
+	if (doc.budgets.maxTokens !== null && doc.tokensUsed >= doc.budgets.maxTokens) {
+		return `Token budget reached (${doc.tokensUsed} / ${doc.budgets.maxTokens} tokens).`;
+	}
+	if (doc.budgets.maxTurns !== null && doc.turnsUsed >= doc.budgets.maxTurns) {
+		return `Turn budget reached (${doc.turnsUsed} / ${doc.budgets.maxTurns} turns).`;
+	}
+	if (doc.budgets.maxDurationMinutes !== null && doc.startedAtMs !== null) {
+		const elapsedMinutes = (nowMs - doc.startedAtMs) / 60_000;
+		if (elapsedMinutes >= doc.budgets.maxDurationMinutes) {
+			return `Time budget reached (${elapsedMinutes.toFixed(1)} / ${doc.budgets.maxDurationMinutes} min).`;
+		}
+	}
+	return null;
+}
+
+export interface TurnBoundaryOptions {
+	/**
+	 * How the run ended: `answered` (stop/length/terminate), `failed`
+	 * (model error, no model, faulted, …), or `aborted` by the operator.
+	 * A failed run counts as a turn and a no-progress strike unless the Plan
+	 * completed new steps, so repeated errors trip the breaker instead of
+	 * leaving the goal active forever. An aborted run counts as a turn but
+	 * pauses the goal: never auto-continue work the operator just cancelled.
+	 */
+	readonly ending?: "answered" | "failed" | "aborted";
+	/** The Plan read timed out: progress is unknown, so strikes neither reset nor increment. */
+	readonly planUnknown?: boolean;
+}
+
+/**
+ * Evaluates a finished run against:
  * 1. Explicit completion via `rcarmo.plan` when all adopted plan steps are `completed`
  * 2. Token, turn, and wall-clock time budgets (`budget_limited`)
- * 3. Progress detection across `rcarmo.plan` revisions/completions + `goal__checkpoint`, tripping the
+ * 3. Progress detection across `rcarmo.plan` completions + `goal__checkpoint`, tripping the
  *    3-strike no-progress circuit breaker (`blocked`) after 3 consecutive unadvancing turns!
+ *
+ * Response tokens are charged as each response lands; `turnTokens` here is
+ * only for callers that still hold an uncharged remainder.
  */
 export function evaluateTurnBoundary(
 	doc: StoredGoalState,
 	turnTokens: number,
 	plan: LinkedPlanProgress | null,
 	nowMs = Date.now(),
+	options: TurnBoundaryOptions = {},
 ): TurnBoundaryOutcome {
 	if (doc.status !== "active") {
 		return { shouldContinue: false, nextStatus: doc.status, stopReason: doc.stopReason };
 	}
+	const ending = options.ending ?? "answered";
 
 	doc.tokensUsed += Math.max(0, Math.round(turnTokens));
 	doc.turnsUsed += 1;
@@ -133,44 +241,46 @@ export function evaluateTurnBoundary(
 		}
 	}
 
-	const madeProgress = doc.turnCheckpointProgress || planProgressed;
+	const checkpointProgress = doc.turnCheckpointProgress;
 	doc.turnCheckpointProgress = false;
+	if (ending === "aborted") {
+		// The operator cancelled this run; record the turn, honour budgets,
+		// then pause instead of queueing another continuation behind them.
+		const limit = budgetLimitReason(doc, nowMs);
+		if (limit !== null) {
+			doc.status = "budget_limited";
+			doc.stopReason = limit;
+			return { shouldContinue: false, nextStatus: "budget_limited", stopReason: doc.stopReason };
+		}
+		doc.status = "paused";
+		doc.stopReason = "Turn aborted; resume the goal to continue.";
+		return { shouldContinue: false, nextStatus: "paused", stopReason: doc.stopReason };
+	}
 
+	// A failed run's self-attested checkpoint progress does not clear strikes;
+	// only completed Plan steps prove the retry is getting anywhere.
+	const madeProgress = planProgressed || (ending !== "failed" && checkpointProgress);
 	if (madeProgress) {
 		doc.consecutiveNoProgress = 0;
-	} else {
+	} else if (!options.planUnknown) {
 		doc.consecutiveNoProgress += 1;
 	}
 
-	// Check 1: Token budget
-	if (doc.budgets.maxTokens !== null && doc.tokensUsed >= doc.budgets.maxTokens) {
+	const limit = budgetLimitReason(doc, nowMs);
+	if (limit !== null) {
 		doc.status = "budget_limited";
-		doc.stopReason = `Token budget reached (${doc.tokensUsed} / ${doc.budgets.maxTokens} tokens).`;
+		doc.stopReason = limit;
 		return { shouldContinue: false, nextStatus: "budget_limited", stopReason: doc.stopReason };
 	}
 
-	// Check 2: Turn budget
-	if (doc.budgets.maxTurns !== null && doc.turnsUsed >= doc.budgets.maxTurns) {
-		doc.status = "budget_limited";
-		doc.stopReason = `Turn budget reached (${doc.turnsUsed} / ${doc.budgets.maxTurns} turns).`;
-		return { shouldContinue: false, nextStatus: "budget_limited", stopReason: doc.stopReason };
-	}
-
-	// Check 3: Wall-clock duration budget
-	if (doc.budgets.maxDurationMinutes !== null && doc.startedAtMs !== null) {
-		const elapsedMinutes = (nowMs - doc.startedAtMs) / 60_000;
-		if (elapsedMinutes >= doc.budgets.maxDurationMinutes) {
-			doc.status = "budget_limited";
-			doc.stopReason = `Time budget reached (${elapsedMinutes.toFixed(1)} / ${doc.budgets.maxDurationMinutes} min).`;
-			return { shouldContinue: false, nextStatus: "budget_limited", stopReason: doc.stopReason };
-		}
-	}
-
-	// Check 4: 3-strike no-progress circuit breaker!
+	// 3-strike no-progress circuit breaker!
 	const strikeLimit = Math.max(1, doc.maxNoProgressStrikes || DEFAULT_MAX_NO_PROGRESS_STRIKES);
 	if (doc.consecutiveNoProgress >= strikeLimit) {
 		doc.status = "blocked";
-		doc.stopReason = `Circuit breaker tripped after ${doc.consecutiveNoProgress} consecutive turns without progress.`;
+		doc.stopReason =
+			ending === "failed"
+				? `Circuit breaker tripped after ${doc.consecutiveNoProgress} consecutive turns without progress (last run failed).`
+				: `Circuit breaker tripped after ${doc.consecutiveNoProgress} consecutive turns without progress.`;
 		return { shouldContinue: false, nextStatus: "blocked", stopReason: doc.stopReason };
 	}
 
@@ -207,7 +317,10 @@ export function applyCheckpointMutation(
 	doc.revision += 1;
 }
 
-export function buildGoalContinuationPrompt(doc: StoredGoalState, plan: LinkedPlanProgress | null): string {
+export function buildGoalContinuationPrompt(
+	doc: Pick<StoredGoalState, "objective" | "rubric" | "turnsUsed" | "budgets">,
+	plan: LinkedPlanProgress | null,
+): string {
 	const lines: string[] = [
 		`[Autonomous Goal Continuation — turn ${doc.turnsUsed + 1}${doc.budgets.maxTurns ? `/${doc.budgets.maxTurns}` : ""}]`,
 		"",

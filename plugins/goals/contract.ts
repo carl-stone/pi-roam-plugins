@@ -24,13 +24,20 @@ import { goalsPlugin } from "./plugin.ts";
 
 export {
 	applyCheckpointMutation,
+	budgetLimitReason,
 	buildGoalContinuationPrompt,
 	DEFAULT_MAX_NO_PROGRESS_STRIKES,
+	deriveLinkedPlanProgress,
 	emptyStoredGoalState,
 	evaluateTurnBoundary,
 	formatGoalModelLabel,
+	type GoalIdentity,
+	goalIdentityOf,
 	type LinkedPlanProgress,
 	type StoredGoalState,
+	sameGoalIdentity,
+	shouldPublishGoalSnapshot,
+	type TurnBoundaryOptions,
 } from "./engine.ts";
 export { messages } from "./messages.ts";
 

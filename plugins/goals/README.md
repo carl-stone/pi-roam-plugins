@@ -10,7 +10,7 @@ You need session `send` access to change a goal. With `read` access you can foll
 
 1. Choose **Set goal** and enter an **Objective**. Use **Acceptance rubric** to specify how the agent should check its work.
 2. Set **Max turns** (12 by default), **Max tokens** and **Max minutes**. A blank field leaves that limit unset.
-3. Choose **Activate goal**. If the conversation is idle, send a message to start the first turn.
+3. Choose **Activate goal**. If the conversation is idle, the first turn starts immediately; if a turn is already running, Goals takes over when it ends.
 
 The session saves one goal and up to 30 checkpoints. **Edit** followed by **Activate goal** resets the counters and start time. If the goal changes while your form is open, the worker refuses the stale edit and keeps your draft visible. An agent’s close request also leaves the editor open.
 
@@ -18,7 +18,7 @@ Use **Send to Agent** to review and send the saved objective, status and turn co
 
 ## Check why work stopped
 
-After a turn finishes normally, Goals checks the active goal before sending a follow-up to the same conversation. The message includes the objective, any acceptance criteria and the next step from the session’s Plan, if available.
+After every run ends — normally, at the output limit, or with an error — Goals checks the active goal before sending a follow-up to the same conversation. Length and error endings count as turns, so repeated failures trip the limits below instead of stalling. Aborting a turn pauses the goal; resume it when you want work to continue. The message includes the objective, any acceptance criteria and the next step from the session’s Plan, if available.
 
 ```mermaid
 ---
@@ -41,7 +41,7 @@ sender kind=plugin`"]
 - `budget_limited`: The agent has reached a limit. Goals counts input, output and cache writes. It checks limits between turns, so a turn can exceed a token or time limit.
 - `blocked`: The agent marks a checkpoint as blocked, no model is available, or three consecutive turns show no progress. The first turn after activation counts as progress. Revising the Plan, completing more steps or recording progress in a checkpoint clears the strikes.
 
-**Pause** and **Stop** prevent further follow-ups. Neither cancels work already queued or running. **Resume** clears the strikes but keeps the counters and original start time, including time spent paused. If you reached a limit, edit the goal before continuing.
+**Pause** and **Stop** prevent further follow-ups. Neither cancels work already queued or running, and a queued follow-up can still run once after you pause. **Resume** clears the strikes but keeps the counters and original start time, including time spent paused, and starts immediately if the conversation is idle. Budgets are rechecked before each follow-up is queued, so resuming a goal that already reached a limit returns it to `budget_limited`; edit the goal before continuing.
 
 ## Choose a model for follow-ups
 
