@@ -189,9 +189,11 @@ it("retains terminal switching, bell and progress badges, and the find field's f
 	assert.ok(document.querySelector("[data-webterm-bell]") !== null, "shows unread bell badge");
 	assert.equal(document.querySelector("[data-webterm-program-status]")?.textContent, "building 75%");
 	const list = within(screen.getByRole("complementary", { name: "Terminal windows" }));
-	assert.equal(list.getAllByRole("button").length, 3, "New and two terminal tabs; exports stay in the palette");
+	list.getByRole("button", { name: "New Ghostty terminal" });
+	await list.findByRole("button", { name: "Send to Agent" });
 	const tab1 = list.getByRole("button", { name: /^1: cargo test/ });
 	const tab2 = list.getByRole("button", { name: "2: cargo test" });
+	assert.equal(list.getAllByRole("button").length, 4, "New, Send to Agent and two tabs; exports stay in the palette");
 	await user.click(tab1);
 	assert.ok(document.querySelector("[data-webterm-bell]") === null, "acknowledges the bell");
 
@@ -239,9 +241,12 @@ it("shares only the active terminal reference without accessing scrollback, send
 		await waitFor(() => assert.ok(!screen.queryByRole("dialog", { name: "Send to Agent" })));
 	};
 	await showPreview("Ghostty window 1 (terminal ID: wt_demo_1)");
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
 	await user.click(screen.getByRole("button", { name: "2: cargo test" }));
+	const attached = [attachCall(), attachCall(false, second.id)];
+	await waitFor(() => assert.deepEqual(page.terminalCalls(), attached));
 	await showPreview("Ghostty window 2 (terminal ID: wt_demo_2)");
-	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(false, second.id)]);
+	assert.deepEqual(page.terminalCalls(), attached);
 	assert.deepEqual(page.errors, []);
 });
 
