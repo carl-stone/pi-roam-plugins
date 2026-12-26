@@ -42,6 +42,12 @@ struct Link {
     history: Mutex<metrics::History>,
 }
 
+// Iroh may clear the selection while a direct-only reconnect still has
+// a single usable path. Never guess between multiple open paths.
+fn current_path<'a>(paths: &'a iroh::endpoint::PathList<'_>) -> Option<iroh::endpoint::Path<'a>> {
+    paths.iter().find(|p| p.is_selected() || paths.len() == 1)
+}
+
 struct Parent {
     state: State,
     links: Mutex<HashMap<String, Arc<Link>>>,
@@ -117,14 +123,12 @@ impl Parent {
         let Ok(link) = self.current(id) else {
             return b"offline\n";
         };
-        for path in link.conn.paths().iter() {
-            if path.is_selected() {
-                if path.is_ip() {
-                    return b"direct\n";
-                }
-                if path.is_relay() {
-                    return b"relay\n";
-                }
+        if let Some(path) = current_path(&link.conn.paths()) {
+            if path.is_ip() {
+                return b"direct\n";
+            }
+            if path.is_relay() {
+                return b"relay\n";
             }
         }
         b"connecting\n"

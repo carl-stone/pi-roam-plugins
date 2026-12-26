@@ -287,6 +287,9 @@ impl Transaction<'_> {
                 same_inode(&dir.0.metadata()?, &self.root.subdir(id)?.0.metadata()?),
                 "slot replaced"
             );
+            // A new pairing must never inherit an old pin’s counters, even
+            // if the filesystem later reuses the same inode.
+            dir.remove("history.v1")?;
             dir.publish(".peer.tmp", PEER, peer.as_bytes(), false)?;
         }
         let entry = dir.read(PEER, 64)?.context("missing pin")?;

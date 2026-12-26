@@ -8,6 +8,7 @@ import { BACKGROUND_CONTEXT as ctx, type SessionId, until } from "@earendil-work
 import { builtInPlugin, kindServer, pluginFacet, within } from "@earendil-works/pi-roam/v1/testing";
 import { Hydra, type HydraId } from "../contract.ts";
 import { invite, slotOf } from "../invite.ts";
+import { LinkMetrics } from "../metrics.ts";
 import { Targets } from "../own.ts";
 import { hydraPlugin } from "../plugin.ts";
 import server from "../server.ts";
@@ -41,6 +42,19 @@ it("only owners pair machines; deleting one retires the grant", async (t) => {
 		const thing = (await make(admin.person)) as HydraId;
 		const session = "test-worker" as SessionId;
 		const principal = { kind: "worker", session } as const;
+		const diagnostics = (caller: typeof principal | typeof editor) =>
+			k.host.root(
+				async (c) => {
+					const metrics = await c.get(LinkMetrics, { workspace: k.pi, machine: thing, scale: "day" });
+					await until(metrics.report, (report) => report.path === "unpaired", within("an unpaired status", c));
+				},
+				ctx,
+				{ principal: caller },
+			);
+		await diagnostics(editor);
+		await k.role(k.pi, thing, { kind: "person", person: editor.person }, "none");
+		await assert.rejects(diagnostics(editor));
+		await k.role(k.pi, thing, { kind: "person", person: editor.person }, "editor");
 		const grantForWorker = () =>
 			k.host.root(async (c) => (await c.get(Targets, { workspace: k.pi, machine: thing })).open(c), ctx, {
 				principal,
@@ -48,6 +62,7 @@ it("only owners pair machines; deleting one retires the grant", async (t) => {
 		await k.role(k.pi, thing, { kind: "agent", session }, "none");
 		await assert.rejects(grantForWorker());
 		await k.role(k.pi, thing, { kind: "agent", session }, "editor");
+		await assert.rejects(diagnostics(principal));
 		await k.host.root(
 			async (c) => {
 				const target = await c.get(Targets, { workspace: k.pi, machine: thing });

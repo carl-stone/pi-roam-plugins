@@ -73,7 +73,7 @@ function History({ report, name, scale }: { report: Report; name: string; scale:
 				const format = (n: number | null | undefined) => (n == null ? "–" : decimal.format(n / 1024 ** power));
 				const spoken = (n: number | null | undefined) =>
 					n == null ? t("noSample") : `${format(n)} ${unit}`.trim();
-				const now = readings.at(-1);
+				const now = readings[points.findLastIndex((point) => point !== undefined)];
 				const label = t(key);
 				const path = sparklinePath(readings, WIDTH, HEIGHT, {
 					min: 0,
@@ -99,13 +99,14 @@ function History({ report, name, scale }: { report: Report; name: string; scale:
 									const at = clock.format((times[i] ?? last) * 1000);
 									const reading = spoken(readings[i]);
 									const point = points[i];
-									const via = point ? t(point.path) : t("noSample");
+									const via = point ? ` · ${t(point.path)}` : "";
 									return {
-										valueText: `${at} · ${via} · ${reading}`,
+										valueText: `${at}${via} · ${reading}`,
 										tooltip: (
 											<>
 												<span>
-													{at} · {via}
+													{at}
+													{via}
 												</span>
 												<span>
 													{label} · {reading}

@@ -252,8 +252,14 @@
         "web"
       ],
       "requires": [
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
         "pi.environments",
-        "pi.harness"
+        "pi.harness",
+        "pi.preferences",
+        "pi.sessions",
+        "pi.transcript"
       ],
       "tags": [
         "iroh",

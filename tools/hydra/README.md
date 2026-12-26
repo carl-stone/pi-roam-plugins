@@ -6,22 +6,26 @@ The parent accepts outbound Iroh connections from machines. Run one parent besid
 
 The first field of `distribution` selects the route. Hydra copies it into the one-use command. Restart the parent after changing it. The installer stores the route with the pinned parent key, so do not change it for existing machines without arranging their migration.
 
+- `public`: use n0’s built-in Iroh relay map without publishing or looking up rendezvous records. This is the setup example’s default. The agent tries the parent’s pinned identity through the built-in relays.
 - `https://relay.example.org`: replace this with the HTTPS origin of a compatible Iroh relay both sides can reach. An optional port is fine. Use a valid TLS certificate. A reverse proxy must support the Iroh relay protocol and long-lived WebSocket connections. There is no public discovery or second relay if this one fails.
 - `auto`: explicitly use n0’s public Iroh relay network and discovery. Iroh selects a home relay. The parent publishes a signed record with its public endpoint ID and relay location, not its direct addresses. Agents look up the pinned ID via DNS and pkarr without publishing their own discovery records. Relay operators can observe client addresses, endpoint IDs, timing and traffic volume. Do not select this mode if that disclosure is unacceptable.
+- `auto+https://relay.example.org`: use your relay with the same signed public rendezvous as `auto`. This publishes your private relay’s location. Do not select it for a confidential relay.
 - `192.0.2.10:42860`: replace this example with a reachable IPv4 address and UDP port. Only this legacy, direct-only mode needs a reachable parent port. Bind the parent to `0.0.0.0:42860` instead of `0.0.0.0:0`. No route is automatically upgraded to public infrastructure.
 
-With either relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct paths, punch through NAT and move the same encrypted QUIC connection between paths. The endpoint key, not the route, authenticates the parent. Allow outbound HTTPS and DNS. Allow outbound UDP where possible for faster direct paths. Use `relay-only` instead of the bind address to disable the parent’s IP transports explicitly. The relay cannot read the pairing ticket or the command stream.
+The parent sets the maximum discovery policy. Machine settings can disable lookup independently or select a different client home relay. The installer stores that override as a comma and an HTTPS origin after the parent route. Never put a client override in `distribution`. Changing a machine’s lookup setting does not stop parent publication. Relay operators can observe endpoint IDs, client addresses, timing and traffic volume even without discovery.
+
+With any relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct paths, punch through NAT and move the same encrypted QUIC connection between paths. The endpoint key, not the route, authenticates the parent. Allow outbound HTTPS and DNS. Allow outbound UDP where possible for faster direct paths. Use `relay-only` instead of the bind address to disable the parent’s IP transports explicitly. The relay cannot read the pairing ticket or the command stream.
 
 ## Set up the parent once
 
 Use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.2.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
-First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to your own relay origin or explicitly select `auto`. Persist the state directory if Pi runs in a container.
+First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the state directory if Pi runs in a container.
 
 ```sh
 set -eu
 umask 077
-: "${route:?Set the Hydra route}" "${tag:?Set the verified release tag}"
+: "${route:=public}" "${tag:?Set the verified release tag}"
 export PI_HYDRA_DIR="$HOME/.local/share/pi-roam-hydra"
 mkdir -p "$PI_HYDRA_DIR"
 base=https://github.com/rcarmo/pi-roam-plugins/releases/download/$tag
@@ -49,6 +53,12 @@ The private parent socket accepts `?` followed by the 32 hexadecimal characters 
 : "${slot:?Set the machine slot name}"
 printf '?%s' "$slot" | socat -t 2 - "UNIX-CONNECT:$PI_HYDRA_DIR/connect"
 ```
+
+## Link history
+
+Every 15 seconds the parent samples active connections independently of the revocation check. Only the previous counters and monotonic timestamp remain in memory per link. The slot’s private `history.v1` file uses 36,288 bytes: 60 one-minute, 96 quarter-hour and 168 hourly records. Records roll over in place. Queries ignore expired records even while the machine is offline. Reconnecting starts a fresh rate baseline. An abrupt shutdown can lose recent writes. History is diagnostic data, not an audit log or an input to admission.
+
+The private socket also accepts `H`, `T` or `W` followed by a slot for the hour, day or week. Each reply starts with the current path, then at most 168 lines of interval averages. Pi polls only while a viewer holds that window and checks the viewer’s native read access. Deleting the machine removes the slot. A new pairing cannot inherit the previous history.
 
 ## Test a native package
 

@@ -15,6 +15,10 @@
 .head {
 	justify-content: space-between;
 }
+.head strong {
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
 .status,
 .meta {
 	color: var(--semantic-color-text-secondary);
@@ -47,6 +51,8 @@
 	align-items: center;
 	padding-block: 2px;
 	text-align: end;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
 }
 .line > :first-child {
 	text-align: start;

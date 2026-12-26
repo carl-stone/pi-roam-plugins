@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { invite, slotOf } from "../../plugins/hydra/invite.ts";
+import { readReport } from "../../plugins/hydra/metrics.server.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "hydra-"));
 const socket = join(dir, "env");
@@ -48,8 +49,8 @@ async function exists(path) {
 		},
 	);
 }
-async function wait(check) {
-	for (let i = 0; i < 100; i++) {
+async function wait(check, attempts = 100) {
+	for (let i = 0; i < attempts; i++) {
 		if (await check()) return;
 		await delay(50);
 	}
@@ -98,7 +99,8 @@ try {
 	await once(server, "listening");
 	await writeFile(join(parent, "distribution"), `${addr} https://example.invalid ${"a".repeat(64)} ${"b".repeat(64)}`);
 	// Removing both IP transports proves these sessions cannot bypass the relay.
-	start("parent", parent, relayFixture ? "relay-only" : addr);
+	const runParent = () => start("parent", parent, relayFixture ? "relay-only" : addr);
+	const daemon = runParent();
 	await wait(() => exists(join(parent, "public")));
 	const slot = slotOf("fixture");
 	assert.equal(await pathStatus(parent, slot), "offline");
@@ -135,7 +137,7 @@ try {
 	assert.ok(await exists(join(dir, "replay", "invite")));
 	await stop(replay);
 	assert.equal(await readFile(pin, "utf8"), peer);
-	await agent("a");
+	const connected = await agent("a");
 	const expected = relayFixture ? "relay" : "direct";
 	await wait(async () => (await pathStatus(parent, slot)) === expected);
 	console.log(`Hydra package: selected Iroh path: ${expected}`);
@@ -145,7 +147,26 @@ try {
 		timeout: 30000,
 	});
 	assert.equal((await once(tests, "exit"))[0], 0);
+	const history = join(parent, slot, "history.v1");
+	await wait(async () => (await stat(history).catch(() => null))?.size === 36288, 400);
+	assert.equal((await stat(history)).size, 36288);
+	const report = (scale) => readReport(parent, "fixture", scale, AbortSignal.timeout(2500));
+	for (const scale of ["hour", "day", "week"]) {
+		const live = await report(scale);
+		assert.equal(live.path, expected);
+		assert.equal(live.samples.at(-1)?.path, expected);
+	}
+	const before = await report("week");
+	await stop(connected);
+	await stop(daemon);
+	runParent();
+	// The old socket file may still exist until the new daemon has bound.
+	await wait(async () => (await pathStatus(parent, slot).catch(() => null)) === "offline");
+	assert.deepEqual(await report("week"), { ...before, path: "offline" });
+	await agent("a");
+	await wait(async () => (await pathStatus(parent, slot)) === expected);
 	await rm(pin);
+	assert.equal((await report("day")).path, "unpaired");
 	await wait(async () => (await pathStatus(parent, slot)) === "offline");
 } finally {
 	for (const p of children) await stop(p);

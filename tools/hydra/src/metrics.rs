@@ -14,7 +14,7 @@ use tokio::time::Instant;
 const WINDOWS: [(usize, u64); 3] = [(60, 60), (96, 900), (168, 3600)];
 const WORDS: usize = 14;
 const SIZE: usize = WORDS * 8;
-const FILE_SIZE: u64 = ((60 + 96 + 168) * SIZE) as u64;
+const FILE_SIZE: u64 = ((WINDOWS[0].0 + WINDOWS[1].0 + WINDOWS[2].0) * SIZE) as u64;
 const RATE_FIELDS: std::ops::Range<usize> = 2..7;
 
 #[derive(Default)]
@@ -117,7 +117,8 @@ fn history(file: &File, inode: u64, time: u64, level: usize, out: &mut String) -
 impl Link {
     fn sample(&self, time: u64) -> anyhow::Result<()> {
         let paths = self.conn.paths();
-        let Some(path) = paths.iter().find(|p| p.is_selected()) else {
+        let Some(path) = crate::current_path(&paths) else {
+            self.history.lock().unwrap().previous = None;
             return Ok(());
         };
         let stats = self.conn.stats();
@@ -143,7 +144,7 @@ impl Link {
         if let Some((then, old)) = previous {
             let dt = stamp.duration_since(then);
             if dt >= Duration::from_secs(1)
-                && dt <= Duration::from_secs(45)
+                && dt <= Duration::from_secs(23)
                 && counters.iter().zip(old).all(|(n, o)| *n >= o)
             {
                 rates = true;

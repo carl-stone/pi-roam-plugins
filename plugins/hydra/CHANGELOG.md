@@ -1,6 +1,8 @@
 ## [0.2.0] - 2026-12-26
 
-- Connect without publishing a UDP port. Choose a private Iroh relay, opt into public discovery or keep a direct IPv4 route.
+- Connect without publishing a UDP port. Choose public or private relays independently of rendezvous discovery, or keep a direct IPv4 route.
+- Inspect accessible machines, connection paths and persistent Hour, Day and Week charts in the Hydra session pane.
+- Guide an agent through setup and recovery with the bundled hydra-provision skill.
 - Close active channels when a machine loses its pairing. Reconnecting never repeats input from an earlier connection.
 - Upgrade, roll back or remove managed services without deleting the machine identity or remote files.
 - Use the Pi data directory when the server has no explicit parent path.

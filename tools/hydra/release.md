@@ -47,4 +47,4 @@ done
 sha256sum --strict -c SHA256SUMS
 ```
 
-The archives contain `RELEASE.json`, the Hydra and `pi-env` licences, and dependency notices for the native Cargo graph, Rust standard library and pinned daemon. If upgrading `pi-env`, review its upstream package and notices, update the checks in `release.mjs` with the lockfile, and test both architectures before tagging.
+The archives contain `SKILL.md` (the optional hydra-provision agent skill), `RELEASE.json`, the Hydra and `pi-env` licences, and dependency notices for the native Cargo graph, Rust standard library and pinned daemon. If upgrading `pi-env`, review its upstream package and notices, update the checks in `release.mjs` with the lockfile, and test both architectures before tagging.

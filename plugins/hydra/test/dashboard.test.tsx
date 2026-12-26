@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { Hydra } from "../contract.ts";
 import { HydraDashboard } from "../dashboard.tsx";
 import { LinkMetrics, windows } from "../metrics.ts";
@@ -90,7 +90,7 @@ for (const width of [375, 1280])
 			assert.equal(page.screen.getAllByRole("slider").length, 8);
 			const chart = page.screen.getByRole("slider", { name: "Lab machine · RTT" });
 			chart.focus();
-			await page.user.keyboard("{End}{ArrowLeft}");
+			fireEvent.input(chart, { target: { value: "94" } });
 			page.behavior.setViewport(viewport, "dark");
 			await waitFor(() => assert.ok(document.activeElement === chart));
 			assert.match(chart.getAttribute("aria-valuetext") ?? "", /5 ms/);

@@ -26,7 +26,6 @@ export const messages = hydraPlugin.messages({
 		noMatches: "No matching machines.",
 		matches: (shown: string, total: string) => `${shown} of ${total}`,
 		historyWindow: "History window",
-
 		irohHistory: (minutes: string) => `Iroh · ${minutes} min averages`,
 		now: "Latest",
 		peak: "Peak",
