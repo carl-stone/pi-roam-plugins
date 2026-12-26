@@ -168,11 +168,11 @@ function xlsxFormulaBudget() {
 	let rows = 0;
 	let cells = 0;
 	let arrayFormulas = 0;
-	let largestShared = 0;
+	let sharedUnits = 0;
 	let sheetData = false;
 	let formulaSeen = false;
 	let formula: { tag: SaxesTagNS; type: string | undefined; text: boolean; sharedId?: string } | undefined;
-	const shared = new Set<string>();
+	const shared = new Map<string, number>();
 	const bad = () => gridLimit("XLSX formula markup is unsupported or ambiguous");
 	const worksheetTag = (tag: SaxesTagNS | undefined, local: string) =>
 		tag?.local === local && SPREADSHEET_NS.has(tag.uri) && (!tag.prefix || /^\w+$/.test(tag.prefix));
@@ -198,10 +198,13 @@ function xlsxFormulaBudget() {
 				if (ref !== undefined) checkedRange(ref);
 			}
 			if (!/^(?:\w+:)?f\b/.test(tag.name) && tag.local !== "f") return;
+			// The cell parser receives only sheetData. Extension formulas in
+			// other parts of the worksheet do not feed shared or array expansion.
+			if (!worksheetTag(parents[1], "sheetData")) return;
 			if (!worksheetTag(tag, "f") || !worksheetTag(parent, "c") || parents.length !== 4 || formulaSeen) bad();
 			formulaSeen = true;
 			const type = parserAttr(tag, "t");
-			if (type !== undefined && !["normal", "array", "shared"].includes(type)) bad();
+			if (type !== undefined && !["normal", "array", "shared", "dataTable"].includes(type)) bad();
 			for (const attr of Object.values(tag.attributes)) {
 				// SheetJS recognizes formula type and array ref by substring, not XML identity.
 				if (
@@ -233,9 +236,15 @@ function xlsxFormulaBudget() {
 				const ref = parserAttr(tag, "ref");
 				if (formula.text) {
 					if (ref === undefined || shared.has(id)) bad();
-					shared.add(id);
-					largestShared = Math.max(largestShared, units);
-				} else if (ref !== undefined || !shared.has(id)) bad();
+					shared.set(id, units);
+				} else {
+					const masterUnits = shared.get(id);
+					if (ref !== undefined || masterUnits === undefined) return bad();
+					// Shifting a reference can lengthen it (e.g. A1 to XFD1048576).
+					sharedUnits += 6 * masterUnits;
+					if (sharedUnits > MAX_XLSX_SHEET_FORMULA_UNITS)
+						gridLimit("XLSX shared formula expansion exceeds 8 Mi character units per sheet");
+				}
 			} else if (formula.type === "array") {
 				if (!formula.text) bad();
 				arrayFormulas += 1;
@@ -247,12 +256,8 @@ function xlsxFormulaBudget() {
 			// well as each cell; charge them all even when only a few use formulas.
 			const candidates = cells + rows + 1;
 			const arrayChecks = arrayFormulas * candidates;
-			// Shifting a reference can lengthen it (e.g. A1 to XFD1048576).
-			const sharedUnits = 6 * largestShared * candidates;
 			if (arrayChecks > MAX_XLSX_ARRAY_CHECKS)
 				gridLimit("XLSX array formula lookup work exceeds 4,000,000 checks per sheet");
-			if (sharedUnits > MAX_XLSX_SHEET_FORMULA_UNITS)
-				gridLimit("XLSX shared formula expansion exceeds 8 Mi character units per sheet");
 			return { arrayChecks, sharedUnits };
 		},
 	};

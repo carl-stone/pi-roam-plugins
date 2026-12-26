@@ -454,7 +454,7 @@ it("bounds ODS number format lengths and budgets formats referenced by repeated 
 	);
 });
 
-function formulaWorkbook(rows: number, shared?: string) {
+function formulaWorkbook(rows: number, shared?: string, sharedRows = rows) {
 	const entries = unzipSync(generateXlsxBytes({ sheets: [{ name: "Budget", rows: [[2]] }] }).bytes);
 	const rowsXml: string[] = [];
 	for (let row = 1; row <= rows; row += 1) {
@@ -462,8 +462,10 @@ function formulaWorkbook(rows: number, shared?: string) {
 			shared === undefined
 				? `<f t="array" ref="B${row}:C${row}">A${row}*2</f>`
 				: row === 1
-					? `<f t="shared" si="0" ref="B1:B${rows}">${shared}</f>`
-					: `<f t="shared" si="0"/>`;
+					? `<f t="shared" si="0" ref="B1:B${sharedRows}">${shared}</f>`
+					: row <= sharedRows
+						? `<f t="shared" si="0"/>`
+						: `<f>A${row}*2</f>`;
 		rowsXml.push(
 			`<row r="${row}"><c r="A${row}"><v>2</v></c><c r="B${row}">${formula}<v>4</v></c><c r="C${row}"><v>4</v></c></row>`,
 		);
@@ -483,10 +485,40 @@ it("reads ordinary XLSX shared and array formulas within the formula work budget
 	assert.equal(array?.C1.F, "B1:C1");
 });
 
+it("budgets shared formulas only for their own followers", () => {
+	const formula = `SUM(${Array.from({ length: 125 }, () => "A1").join(",")})`;
+	const { workbook } = readOfficeWorkbook(formulaWorkbook(4000, formula, 2), "xlsx");
+	assert.equal(workbook.Sheets.Budget?.B1.f, formula);
+	assert.equal(workbook.Sheets.Budget?.B2.f, formula.replaceAll("A1", "A2"));
+	assert.equal(workbook.Sheets.Budget?.B4000.f, "A4000*2");
+});
+
+it("retains cached data-table values and accepts conditional formatting extensions", () => {
+	const entries = unzipSync(
+		generateXlsxBytes({
+			sheets: [
+				{
+					name: "Budget",
+					rows: [
+						[2, 4],
+						[3, 6],
+					],
+				},
+			],
+		}).bytes,
+	);
+	entries["xl/worksheets/sheet1.xml"] = strToU8(
+		`<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><dimension ref="A1:B2"/><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f t="dataTable" ref="B1:B2" r1="A1"/><v>4</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>6</v></c></row></sheetData><extLst><ext uri="{78C0D931-6437-407D-A8EE-F0AAD7539E65}"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression" priority="1" id="{00000000-0000-0000-0000-000000000001}"><xm:f>A1&gt;1</xm:f></x14:cfRule><xm:sqref>A1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>`,
+	);
+	const { workbook } = readOfficeWorkbook(zipSync(entries), "xlsx");
+	assert.equal(workbook.Sheets.Budget?.B1.v, 4);
+	assert.equal(workbook.Sheets.Budget?.B2.v, 6);
+});
+
 it("refuses oversized ordinary XLSX formula sheets before SheetJS expansion", () => {
 	const longSum = `SUM(${Array.from({ length: 125 }, () => "A1").join(",")})`;
 	assert.throws(
-		() => readOfficeWorkbook(formulaWorkbook(1500, longSum), "xlsx"),
+		() => readOfficeWorkbook(formulaWorkbook(4000, longSum), "xlsx"),
 		/XLSX shared formula expansion exceeds/,
 	);
 	assert.throws(() => readOfficeWorkbook(formulaWorkbook(1100), "xlsx"), /XLSX array formula lookup work exceeds/);
