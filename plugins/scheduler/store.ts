@@ -23,8 +23,9 @@ import {
 	type TaskExecutionKind,
 	type TaskRunStatus,
 } from "./contract.ts";
-import { assertCronSearchTime, cronHorizonError, prepareCronSchedule } from "./cron.ts";
+import { assertCronSearchTime, cronHorizonError, isRepeatedWallMinute, prepareCronSchedule } from "./cron.ts";
 
+const SCRIPT_LEASE_MARGIN_MS = 75_000;
 const MAX_RUN_HISTORY = 200;
 const DEFAULT_LEASE_MS = 60_000;
 const REPAIR_BATCH_SIZE = 4;
@@ -79,6 +80,7 @@ interface RunRow {
 export interface ClaimedDueTask {
 	readonly task: ScheduledTask;
 	readonly leaseToken: string;
+	readonly leaseUntilMs: number;
 	readonly runId: string;
 	readonly requestId: string;
 }
@@ -715,8 +717,17 @@ export class SchedulerStore {
 		return { changed, issues };
 	}
 
-	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS): DueClaim {
+	claimDueTasks(
+		nowMs = Date.now(),
+		leaseMs = DEFAULT_LEASE_MS,
+		limit = 16,
+		running: readonly string[] = [],
+	): DueClaim {
 		assertCronSearchTime(nowMs);
+		if (!Number.isSafeInteger(limit) || limit < 0 || limit > 16)
+			throw new RangeError("Expected a claim limit from 0 to 16.");
+		if (!limit) return { claimed: [], changed: false, issues: [] };
+		const blocked = running.length ? `AND id NOT IN (${running.map(() => "?").join(", ")})` : "";
 		this.#db.exec("BEGIN IMMEDIATE;");
 		try {
 			const dueRows = this.#db
@@ -727,11 +738,13 @@ export class SchedulerStore {
 					   AND next_run_ms IS NOT NULL
 					   AND next_run_ms <= ?
 					   AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
-					 ORDER BY next_run_ms ASC
-					 LIMIT 16`,
+					 ${blocked}
+					 ORDER BY next_run_ms ASC, id ASC
+					 LIMIT ?`,
 				)
-				.all(nowMs, nowMs) as unknown as TaskRow[];
+				.all(nowMs, nowMs, ...running, limit) as unknown as TaskRow[];
 
+			const settings = this.getSettings();
 			const claimed: ClaimedDueTask[] = [];
 			const issues: ScheduleIssue[] = [];
 			let changed = false;
@@ -767,11 +780,26 @@ export class SchedulerStore {
 						// future projection instead of disabling the task.
 						issues.push({ taskId: row.id, error });
 					}
+					if (row.next_run_ms !== null && isRepeatedWallMinute(row.next_run_ms, task.timezone)) {
+						// A schedule saved before the once-per-wall-minute policy may have the second
+						// copy in SQLite. Project its next firing without claiming the duplicate.
+						this.#db
+							.prepare(`UPDATE scheduled_tasks SET next_run_ms = ?,
+       updated_at_ms = MAX(updated_at_ms + 1, ?) WHERE id = ?`)
+							.run(nextRunMs, nowMs, row.id);
+						changed = true;
+						continue;
+					}
 				}
 				const leaseToken = uuidv7();
 				const runId = uuidv7();
 				const requestId = `rcarmo.scheduler:${runId}`;
 				const nextEnabled = task.kind === "cron" ? 1 : 0;
+				const leaseUntilMs =
+					nowMs +
+					(task.executionKind === "script"
+						? Math.max(leaseMs, (task.timeoutSec ?? settings.defaultTimeoutSec) * 1000 + SCRIPT_LEASE_MARGIN_MS)
+						: leaseMs);
 
 				this.#db
 					.prepare(
@@ -783,11 +811,12 @@ export class SchedulerStore {
 							updated_at_ms = MAX(updated_at_ms + 1, ?)
 						WHERE id = ?`,
 					)
-					.run(leaseToken, nowMs + leaseMs, nextEnabled, nextRunMs, nowMs, task.id);
+					.run(leaseToken, leaseUntilMs, nextEnabled, nextRunMs, nowMs, task.id);
 
 				claimed.push({
 					task: this.getTask(task.id)!,
 					leaseToken,
+					leaseUntilMs,
 					runId,
 					requestId,
 				});
@@ -802,6 +831,18 @@ export class SchedulerStore {
 			}
 			throw err;
 		}
+	}
+
+	/** Heartbeat: extend a live claim's lease. Never shortens it; a stale token renews nothing. */
+	renewLease(taskId: string, leaseToken: string, leaseUntilMs: number): boolean {
+		const res = this.#db
+			.prepare(
+				`UPDATE scheduled_tasks
+				 SET lease_until_ms = MAX(COALESCE(lease_until_ms, 0), ?)
+				 WHERE id = ? AND lease_token = ?`,
+			)
+			.run(leaseUntilMs, taskId, leaseToken);
+		return Number(res.changes) > 0;
 	}
 
 	completeRun(entry: {

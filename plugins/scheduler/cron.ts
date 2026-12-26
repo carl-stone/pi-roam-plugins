@@ -25,27 +25,69 @@ export interface QuietHoursWindow {
 	readonly end: string;
 }
 
-function parseField(raw: string, min: number, max: number, allowSundaySeven = false): Set<number> {
+const MONTH_NAMES: Readonly<Record<string, number>> = {
+	jan: 1,
+	feb: 2,
+	mar: 3,
+	apr: 4,
+	may: 5,
+	jun: 6,
+	jul: 7,
+	aug: 8,
+	sep: 9,
+	oct: 10,
+	nov: 11,
+	dec: 12,
+};
+const WEEKDAY_NAMES: Readonly<Record<string, number>> = {
+	sun: 0,
+	mon: 1,
+	tue: 2,
+	wed: 3,
+	thu: 4,
+	fri: 5,
+	sat: 6,
+};
+
+function parseField(
+	raw: string,
+	min: number,
+	max: number,
+	allowSundaySeven = false,
+	names?: Readonly<Record<string, number>>,
+): Set<number> {
+	const tokenValue = (token: string): number => {
+		if (/^\d+$/.test(token)) return Number(token);
+		const named = names && Object.hasOwn(names, token) ? names[token] : undefined;
+		if (named !== undefined) return named;
+		throw new Error(`Invalid cron value "${token}" in "${raw}"`);
+	};
 	const out = new Set<number>();
 	const parts = raw.split(",");
 	for (const part of parts) {
 		const trimmed = part.trim();
 		if (!trimmed) throw new Error(`Invalid empty cron segment in "${raw}"`);
-		const [rangePart, stepPart] = trimmed.split("/");
+		const stepSegments = trimmed.split("/");
+		if (stepSegments.length > 2) throw new Error(`Invalid cron segment "${trimmed}"`);
+		const [rangePart, stepPart] = stepSegments as [string, string?];
+		if (stepPart !== undefined && !/^\d+$/.test(stepPart)) {
+			throw new Error(`Invalid cron step "${trimmed}"`);
+		}
 		const step = stepPart === undefined ? 1 : Number(stepPart);
-		if (!Number.isInteger(step) || step <= 0) {
+		if (!Number.isSafeInteger(step) || step <= 0) {
 			throw new Error(`Invalid cron step "${trimmed}"`);
 		}
 
 		let start = min;
 		let end = max;
 		if (rangePart !== "*") {
-			if (rangePart!.includes("-")) {
-				const [aRaw, bRaw] = rangePart!.split("-");
-				start = Number(aRaw);
-				end = Number(bRaw);
+			const rangeSegments = rangePart.split("-");
+			if (rangeSegments.length > 2) throw new Error(`Invalid cron range "${trimmed}"`);
+			if (rangeSegments.length === 2) {
+				start = tokenValue(rangeSegments[0]!);
+				end = tokenValue(rangeSegments[1]!);
 			} else {
-				start = Number(rangePart);
+				start = tokenValue(rangePart);
 				end = stepPart === undefined ? start : max;
 			}
 		}
@@ -75,8 +117,8 @@ export function parseCronExpression(expression: string): ParsedCron {
 		minutes: parseField(minRaw, 0, 59),
 		hours: parseField(hourRaw, 0, 23),
 		daysOfMonth: parseField(domRaw, 1, 31),
-		months: parseField(monRaw, 1, 12),
-		daysOfWeek: parseField(dowRaw, 0, 6, true),
+		months: parseField(monRaw, 1, 12, false, MONTH_NAMES),
+		daysOfWeek: parseField(dowRaw, 0, 6, true, WEEKDAY_NAMES),
 		domWildcard: domRaw === "*",
 		dowWildcard: dowRaw === "*",
 	};
@@ -247,6 +289,9 @@ const { Temporal } = globalThis as typeof globalThis & {
 		Instant: {
 			fromEpochMilliseconds(ms: number): {
 				toZonedDateTimeISO(zone: string): {
+					toPlainDateTime(): {
+						toZonedDateTime(zone: string, options: { disambiguation: "earlier" }): { epochMilliseconds: number };
+					};
 					getTimeZoneTransition(direction: "next"): { epochMilliseconds: number } | null;
 				};
 			};
@@ -259,6 +304,32 @@ function nextTransitionMinute(ms: number, timeZone: string): number {
 		.toZonedDateTimeISO(timeZone)
 		.getTimeZoneTransition("next");
 	return transition === null ? Infinity : Math.ceil(transition.epochMilliseconds / MINUTE_MS) * MINUTE_MS;
+}
+
+// Use the zone's actual offset change, rather than assuming a one-hour DST shift.
+export function isRepeatedWallMinute(epochMs: number, timeZone: string) {
+	const local = Temporal.Instant.fromEpochMilliseconds(epochMs).toZonedDateTimeISO(timeZone).toPlainDateTime();
+	const first = local.toZonedDateTime(timeZone, { disambiguation: "earlier" }).epochMilliseconds;
+	// Search is on an epoch-minute grid, so a historical seconds-based offset
+	// change can straddle two grid lines. Try both sides of the earlier instant.
+	if (first >= epochMs) return false;
+	const current = getZonedParts(epochMs, timeZone);
+	for (const sample of new Set([
+		Math.floor(first / MINUTE_MS) * MINUTE_MS,
+		Math.ceil(first / MINUTE_MS) * MINUTE_MS,
+	])) {
+		if (sample < -MAX_EPOCH_MS || sample >= epochMs) continue;
+		const earlier = getZonedParts(sample, timeZone);
+		if (
+			earlier.year === current.year &&
+			earlier.month === current.month &&
+			earlier.day === current.day &&
+			earlier.hour === current.hour &&
+			earlier.minute === current.minute
+		)
+			return true;
+	}
+	return false;
 }
 
 export function cronHorizonError(expression: string): Error {
@@ -308,7 +379,11 @@ export function prepareCronSchedule(
 					cron.months.has(p.month) && matchesCronDay(cron, p.day, p.weekday)
 						? allowed.find((minute) => minute >= time)
 						: undefined;
-				if (nextTime === time) return candidateMs;
+				if (nextTime === time) {
+					if (!isRepeatedWallMinute(candidateMs, timeZone)) return candidateMs;
+					candidateMs += MINUTE_MS;
+					continue;
+				}
 
 				// Wall minutes advance one-for-one with epoch minutes while the offset
 				// is constant. Recheck at the first epoch minute on the new offset,
