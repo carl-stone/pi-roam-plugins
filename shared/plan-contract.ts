@@ -21,13 +21,14 @@ import {
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 
 export const MAX_PLAN_BYTES = 65_536;
+export const MAX_PLAN_STEP_CHARS = 4_000;
 
 const planPlugin = plugin("rcarmo.plan");
 
 export const PlanItemStatusSchema = oneOf("pending", "in_progress", "completed");
 
 export const PlanItemSchema = obj({
-	step: str({ min: 1, max: 4_000 }),
+	step: str({ min: 1, max: MAX_PLAN_STEP_CHARS }),
 	status: PlanItemStatusSchema,
 });
 
@@ -47,12 +48,12 @@ export const PlanPatchPositionSchema = oneOf("start", "end");
 export const PlanPatchBlockSchema = obj({
 	operation: PlanPatchOperationSchema,
 	index: opt(int({ min: 1 })),
-	match: opt(str({ min: 1, max: 4_000 })),
-	step: opt(str({ min: 1, max: 4_000 })),
+	match: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
+	step: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
 	status: opt(PlanItemStatusSchema),
 	position: opt(PlanPatchPositionSchema),
-	before: opt(str({ min: 1, max: 4_000 })),
-	after: opt(str({ min: 1, max: 4_000 })),
+	before: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
+	after: opt(str({ min: 1, max: MAX_PLAN_STEP_CHARS })),
 });
 
 export const StructuredSessionPlanSchema = obj({

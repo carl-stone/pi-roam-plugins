@@ -23,7 +23,8 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, configure, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { SessionPlan } from "../../plan/contract.ts";
+import { MAX_PLAN_ITEMS, SessionPlan } from "../../plan/contract.ts";
+import { SessionPlanDoc } from "../../plan/worker.ts";
 import { formatGoalModelLabel, GoalsService, SessionGoal } from "../contract.ts";
 import { SessionGoalDoc, selectContinuationModel } from "../worker.ts";
 
@@ -458,7 +459,7 @@ it("uses the Plan worker’s real checklist to complete a goal", async (test) =>
 	const isolated = await mkdtemp(join(tmpdir(), "goals-checklist-"));
 	try {
 		const goals = await stagePlugin(isolated, "goals");
-		const plan = await stagePlugin(isolated, "plan");
+		const plan = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
 		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 		try {
 			const harness = await testHarness(server, { plugins: [goals, plan, TEST_PLACES] }, context);
@@ -492,6 +493,29 @@ it("uses the Plan worker’s real checklist to complete a goal", async (test) =>
 				assert.equal(goal.linkedPlan?.percent, 100);
 				assert.equal(goal.turnsUsed, 1);
 				assert.equal(requests, 1);
+
+				// Simulate data saved before the Plan write cap. The adopted checklist
+				// must include the last pending step even when all preceding steps are complete.
+				const open = await harness.harness(context);
+				await open.durable.commit(async (tx) => {
+					const doc = await tx.doc(SessionPlanDoc);
+					doc.markdown = [
+						...Array.from({ length: MAX_PLAN_ITEMS }, () => "- [x] Done"),
+						"- [ ] Still pending",
+					].join("\n");
+					doc.revision += 1;
+				}, context);
+				harness.respond([() => fauxAssistantMessage("No change to the old plan.")]);
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Keep the old pending step", maxTurns: 1 }, call);
+				}, context);
+				await waitForBudget(harness, test.signal);
+				const legacy = await readGoal(harness);
+				assert.equal(legacy.linkedPlan?.completed, MAX_PLAN_ITEMS);
+				assert.equal(legacy.linkedPlan?.total, MAX_PLAN_ITEMS + 1);
+				assert.equal(legacy.linkedPlan?.nextStep, "Still pending");
 			} finally {
 				await harness.close(context);
 			}

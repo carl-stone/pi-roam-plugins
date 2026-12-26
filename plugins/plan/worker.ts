@@ -50,6 +50,9 @@ import {
 	DEFAULT_PLAN,
 	defaultSessionPlanSnapshot,
 	MAX_PLAN_BYTES,
+	MAX_PLAN_EDITS,
+	MAX_PLAN_ITEMS,
+	MAX_PLAN_PATCHES,
 	normalizeStoredPlanMarkdown,
 	type PlanAction,
 	PlanContextEntry,
@@ -92,6 +95,14 @@ export const SessionPlanDoc = defineDoc<StoredSessionPlan>({
 });
 
 const PLAN_NAMESPACE = "rcarmo__plan";
+
+/**
+ * Upper bound on `beforeRequest` snapshot-commit retries under contention.
+ * Each retry means another entry landed first; if contention persists past
+ * this many attempts, skip materializing the snapshot for this request (the
+ * next request retries) instead of spinning inside generation indefinitely.
+ */
+const MAX_PLAN_CONTEXT_COMMIT_ATTEMPTS = 8;
 
 const PLAN_NAMESPACE_INSTRUCTIONS = [
 	"Tools operate on the active session's 3-state Plan checklist (`[ ]` pending, `[-]` in_progress, `[x]` completed; <= 64 KiB; at most one `in_progress` item).",
@@ -326,12 +337,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			parameters: obj({
 				action: opt(oneOf("read", "get", "patch", "update", "edit", "write", "set", "reset")),
 				explanation: opt(str({ max: MAX_PLAN_BYTES })),
-				plan: opt(arr(PlanItemSchema)),
+				plan: opt(arr(PlanItemSchema, { max: MAX_PLAN_ITEMS })),
 				markdown: opt(str({ max: MAX_PLAN_BYTES })),
-				edits: opt(arr(PlanEditBlockSchema, { min: 1 })),
+				edits: opt(arr(PlanEditBlockSchema, { min: 1, max: MAX_PLAN_EDITS })),
 				oldText: opt(str({ max: MAX_PLAN_BYTES })),
 				newText: opt(str({ max: MAX_PLAN_BYTES })),
-				patches: opt(arr(PlanPatchBlockSchema, { min: 1 })),
+				patches: opt(arr(PlanPatchBlockSchema, { min: 1, max: MAX_PLAN_PATCHES })),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			structuredOutputSchema: StructuredSessionPlanSchema,
@@ -357,7 +368,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			description:
 				"Applies batch `patches` (`add`, `update`, or `remove`) to the session's Plan checklist by 1-based `index` or unique `match`, normalizing at most one `in_progress` item.",
 			parameters: obj({
-				patches: arr(PlanPatchBlockSchema, { min: 1 }),
+				patches: arr(PlanPatchBlockSchema, { min: 1, max: MAX_PLAN_PATCHES }),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			structuredOutputSchema: StructuredSessionPlanSchema,
@@ -371,7 +382,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				"Replaces the session's Plan checklist with structured `{ explanation?, plan: [{ step, status }] }` items (`pending`, `in_progress`, or `completed`; at most one `in_progress`).",
 			parameters: obj({
 				explanation: opt(str({ max: MAX_PLAN_BYTES })),
-				plan: arr(PlanItemSchema),
+				plan: arr(PlanItemSchema, { max: MAX_PLAN_ITEMS }),
 				expectedRevision: opt(int({ min: 0 })),
 			}),
 			structuredOutputSchema: StructuredSessionPlanSchema,
@@ -384,7 +395,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			description:
 				"Applies atomic exact-text `edits` (`replace`, `delete`, `insert_after`, `insert_before`, `append`, `prepend`) to the session's Plan Markdown.",
 			parameters: obj({
-				edits: opt(arr(PlanEditBlockSchema, { min: 1 })),
+				edits: opt(arr(PlanEditBlockSchema, { min: 1, max: MAX_PLAN_EDITS })),
 				oldText: opt(str({ max: MAX_PLAN_BYTES })),
 				newText: opt(str({ max: MAX_PLAN_BYTES })),
 				expectedRevision: opt(int({ min: 0 })),
@@ -495,7 +506,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 						// Only the last visible Plan contribution counts. An older match can precede a
 						// different plan (A → B → A), and raw history includes omitted and pre-reset entries.
-						for (;;) {
+						for (let attempt = 0; attempt < MAX_PLAN_CONTEXT_COMMIT_ATTEMPTS; attempt += 1) {
 							const view = await conv.context(context);
 							const index = view.entries.findLastIndex(
 								(entry, i) => entry.kind === PlanContextEntry.kind && view.contributions[i]!.length > 0,
@@ -528,6 +539,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 							// Durable froze this request before the hook. Mirror only the committed suffix.
 							return { messages: [...request.messages, snapshotMessage] };
 						}
+						// Contention outlasted the retry cap: skip the snapshot for this
+						// request rather than spin; the next request materializes it.
+						return undefined;
 					},
 				}),
 			],
