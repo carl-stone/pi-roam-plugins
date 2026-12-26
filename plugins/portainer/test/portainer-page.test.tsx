@@ -881,6 +881,8 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 });
 
 it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async () => {
+	const lanHelp =
+		"Before saving, Portainer can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<PortainerEndpointInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
@@ -920,8 +922,8 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 									keyHint: "ptr_••••1234",
 								}),
 								dropKey: async () => ({ dropped: true }),
-								testDraft: async ({ allowInsecureTls }) => {
-									const ok = testTlsChoices.length > 0;
+								testDraft: async ({ baseUrl, allowInsecureTls }) => {
+									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
 									testTlsChoices.push(allowInsecureTls ?? false);
 									if (!ok) await firstProbe.promise;
 									return {
@@ -933,7 +935,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 										onlineEnvironmentCount: 0,
 										stackCount: ok ? 1 : 0,
 										containerCount: ok ? 3 : 0,
-										error: ok ? null : "ECONNREFUSED",
+										error: ok ? null : lanHelp,
 									};
 								},
 							}),
@@ -997,7 +999,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	} finally {
 		firstProbe.resolve();
 	}
-	await screen.findByText(/Connection test failed — ECONNREFUSED/);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	await user.click(screen.getByRole("button", { name: "Save anyway" }));
 	await waitFor(() => {
@@ -1013,15 +1015,21 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		}
 	});
 
-	// Changing TLS policy invalidates the accepted draft; retesting makes it ready again.
+	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
 	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	assert.ok(!screen.queryByText(/Connection test failed/));
 	await user.click(test);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
+	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+
+	// The stand-in accepts the ordinary public-host draft.
+	fireEvent.change(urlField, { target: { value: "portainer.example.net" } });
+	await user.click(test);
 	await screen.findByText(/Connected .*Portainer 2\.27\.6/);
 	assert.ok(screen.getByText(/key works, but Portainer returned no Docker environments/));
 	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true]);
+	assert.deepEqual(testTlsChoices, [false, true, true]);
 
 	page.render(<PreferencesProbe />);
 	await waitFor(() => {
