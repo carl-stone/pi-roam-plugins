@@ -129,6 +129,16 @@ it("links recent open work, hides inactive rows, provides exact daily values and
 	await waitFor(() => assert.equal(groups[0]?.querySelectorAll("tbody tr").length, 5));
 	assert.equal(groups[0]?.getAttribute("aria-label"), "team/one");
 	assert.equal(groups[1]?.querySelector("tbody a")?.getAttribute("href"), "https://github.com/team/second/issues/8");
+	for (const group of groups) {
+		const repo = group.getAttribute("aria-label")!;
+		const table = within(group).getByRole("table");
+		const charts = within(group).getAllByRole("slider");
+		assert.equal(charts.length, 3);
+		assert.ok(
+			charts.every((chart) => chart.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING),
+			`${repo}: all history charts precede the recent work table`,
+		);
+	}
 	assert.equal(document.querySelectorAll("section svg").length, 6);
 	assert.ok(!document.querySelector("details"));
 	const chart = getByRole(document.body, "slider", { name: "team/one: Stars, last 30 days" });
