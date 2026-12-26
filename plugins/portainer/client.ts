@@ -254,13 +254,37 @@ function makeSecretRedactor(config: PortainerAuthConfig): (text: string) => stri
 	return (text) => ordered.reduce((out, variant) => out.replaceAll(variant, "[REDACTED]"), text);
 }
 
-function redactJson(value: JsonValue, redact: (text: string) => string): JsonValue {
+type ResponsePurpose = "public-response" | "stack-list" | "stack-file" | "container-inspect";
+
+/** Retain only the exact server-to-server deployment fields that the client reads later. */
+function deploymentFields(value: JsonValue, purpose: ResponsePurpose | undefined): WeakMap<object, string> | undefined {
+	if (!purpose || purpose === "public-response" || value === null || typeof value !== "object") return undefined;
+	const fields = new WeakMap<object, string>();
+	if (purpose === "stack-list" && Array.isArray(value)) {
+		for (const stack of value) {
+			if (stack !== null && typeof stack === "object" && !Array.isArray(stack)) fields.set(stack, "Env");
+		}
+	} else if (purpose === "stack-file") {
+		fields.set(value, "StackFileContent");
+	} else if (purpose === "container-inspect" && !Array.isArray(value)) {
+		const config = value.Config;
+		if (config !== null && typeof config === "object" && !Array.isArray(config)) fields.set(config, "Env");
+	}
+	return fields;
+}
+
+function redactJson(
+	value: JsonValue,
+	redact: (text: string) => string,
+	preserved?: WeakMap<object, string>,
+): JsonValue {
 	if (typeof value === "string") return redact(value);
 	if (value === null || typeof value !== "object") return value;
 	const stack: object[] = [value];
 	while (stack.length > 0) {
 		const record = stack.pop()! as Record<string, JsonValue>;
 		for (const [key, child] of Object.entries(record)) {
+			if (preserved?.get(record) === key) continue;
 			const nextKey = Array.isArray(record) ? key : redact(key);
 			if (child !== null && typeof child === "object") stack.push(child);
 			const nextChild = typeof child === "string" ? redact(child) : child;
@@ -309,6 +333,7 @@ async function requestPortainerApiInternal(
 	config: PortainerAuthConfig,
 	request: PortainerApiRequestInput,
 	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
+	purpose?: ResponsePurpose,
 ): Promise<InternalPortainerResponse> {
 	if (config.readOnly !== false && request.method !== "GET") {
 		throw invalid("args", "portainer: endpoint is in read-only mode", {
@@ -386,11 +411,13 @@ async function requestPortainerApiInternal(
 
 	const redact = makeSecretRedactor(config);
 	const rawBytes = rawRes.bodyBytes ?? new TextEncoder().encode(rawRes.bodyText);
+	const decoded = parseBodyText(rawRes.bodyText);
+	const body = purpose === "public-response" ? publicRawBody(subPath, decoded) : decoded;
 	return {
 		status: rawRes.status,
 		method: request.method,
 		path: redact(canonicalPath),
-		body: redactJson(parseBodyText(rawRes.bodyText), redact),
+		body: redactJson(body, redact, deploymentFields(body, purpose)),
 		rawBytes,
 	};
 }
@@ -400,9 +427,13 @@ export async function requestPortainerApi(
 	request: PortainerApiRequestInput,
 	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
 ): Promise<PortainerSingleResponse> {
-	const subPath = normalizePortainerApiPath(request.path);
-	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(config, request, options);
-	return { ...publicResponse, body: publicRawBody(subPath, publicResponse.body) };
+	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(
+		config,
+		request,
+		options,
+		"public-response",
+	);
+	return publicResponse;
 }
 
 function assertNotDiagnosticConfig(value: JsonValue | undefined): void {
@@ -1232,7 +1263,10 @@ export class PortainerClient {
 		this.#options = options;
 	}
 
-	async #request(req: PortainerApiRequestInput): Promise<InternalPortainerResponse> {
+	async #request(
+		req: PortainerApiRequestInput,
+		purpose?: Exclude<ResponsePurpose, "public-response">,
+	): Promise<InternalPortainerResponse> {
 		return requestPortainerApiInternal(
 			this.#config,
 			{
@@ -1240,6 +1274,7 @@ export class PortainerClient {
 				timeoutMs: req.timeoutMs ?? this.#options?.timeoutMs,
 			},
 			this.#options,
+			purpose,
 		);
 	}
 
@@ -1303,7 +1338,7 @@ export class PortainerClient {
 	}
 
 	async listStacks(endpointId?: number): Promise<JsonRecord[]> {
-		const res = await this.#request({ method: "GET", path: "/api/stacks" });
+		const res = await this.#request({ method: "GET", path: "/api/stacks" }, "stack-list");
 		const stacks = Array.isArray(res.body) ? (res.body as JsonRecord[]) : [];
 		if (!endpointId) return stacks;
 		return stacks.filter((entry) => Number(entry.EndpointId) === endpointId);
@@ -1335,7 +1370,7 @@ export class PortainerClient {
 	}
 
 	async getStackFile(stackId: number): Promise<string> {
-		const res = await this.#request({ method: "GET", path: `/api/stacks/${stackId}/file` });
+		const res = await this.#request({ method: "GET", path: `/api/stacks/${stackId}/file` }, "stack-file");
 		const body = asObjectRecord(res.body);
 		const content = typeof body.StackFileContent === "string" ? body.StackFileContent : "";
 		if (!content) {
@@ -1399,10 +1434,13 @@ export class PortainerClient {
 	}
 
 	async inspectContainer(endpointId: number, containerId: string): Promise<JsonRecord> {
-		const res = await this.#request({
-			method: "GET",
-			path: `/api/endpoints/${endpointId}/docker/containers/${encodeURIComponent(containerId)}/json`,
-		});
+		const res = await this.#request(
+			{
+				method: "GET",
+				path: `/api/endpoints/${endpointId}/docker/containers/${encodeURIComponent(containerId)}/json`,
+			},
+			"container-inspect",
+		);
 		return asObjectRecord(res.body);
 	}
 

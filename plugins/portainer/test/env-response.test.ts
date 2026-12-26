@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { JsonValue } from "@earendil-works/pi-roam/v1";
 import { executePortainerRequestCall, type PortainerLowLevelRequest } from "../client.ts";
-import { DIAGNOSTIC_COMPOSE_HEADER, publicEnvironmentView } from "../env-response.server.ts";
+import { DIAGNOSTIC_COMPOSE_HEADER, publicEnvironmentView, STACK_FILE_OMITTED } from "../env-response.server.ts";
 
 const auth = {
 	baseUrl: "https://portainer.example.test/api",
@@ -18,6 +18,7 @@ it("exposes names only for structured environments without mutating the source",
 		Env: ["TZ=fixture-one", { Name: "DEPLOY_NOTE", Value: "fixture-two", Extra: "fixture-three" }, "fixture-four"],
 		services: [{ Environment: { REGION: "fixture-five", FEATURE: false } }, { eNV: "fixture-six" }],
 		StackFileContent: "fixture-seven",
+		Labels: { env: "ordinary label", environment: "another label" },
 		key: "non-environment metadata",
 	};
 	const original = structuredClone(data);
@@ -28,7 +29,8 @@ it("exposes names only for structured environments without mutating the source",
 			{ Environment: { names: ["REGION", "FEATURE"], environmentValuesWithheld: true } },
 			{ eNV: { names: [], environmentValuesWithheld: true } },
 		],
-		StackFileContent: null,
+		StackFileContent: { content: null, reason: STACK_FILE_OMITTED },
+		Labels: { env: "ordinary label", environment: "another label" },
 		key: "non-environment metadata",
 	});
 	assert.deepEqual(data, original);
@@ -40,6 +42,7 @@ it("withholds opaque configuration successes and stack files while keeping ordin
 		{ path: "/stacks/7/file" },
 		{ path: "/endpoints/1/docker/_ping" },
 		{ path: "/endpoints/1/docker/containers/json" },
+		{ path: "/api/endpoints/1/docker/v1.44/images/fixture-org%2Ffixture-image:stable/json" },
 	];
 	const read = await executePortainerRequestCall(
 		auth,
@@ -59,6 +62,7 @@ it("withholds opaque configuration successes and stack files while keeping ordin
 		{ content: null, reason: "Authored Compose content is not returned because it can contain environment values." },
 		"OK",
 		[{ Names: ["/fixture"] }],
+		{ content: null, reason: "Unrecognised configuration response; body withheld." },
 	]);
 });
 
@@ -96,6 +100,15 @@ it("does not alter submitted environment values and refuses to submit diagnostic
 					...write,
 					body: { StackFileContent: `${DIAGNOSTIC_COMPOSE_HEADER}\nservices: {}` },
 				},
+				{ transport },
+			),
+		/diagnostic export is not deployable/,
+	);
+	await assert.rejects(
+		() =>
+			executePortainerRequestCall(
+				auth,
+				{ ...write, body: { content: null, reason: STACK_FILE_OMITTED } },
 				{ transport },
 			),
 		/diagnostic export is not deployable/,

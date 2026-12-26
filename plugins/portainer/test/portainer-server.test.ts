@@ -490,6 +490,7 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 
 	// Standalone `container.upgrade` rolls back cleanly (deletes failed new container, restores name, restarts old container) if start fails
 	const upgradeSteps: string[] = [];
+	const storedContainerEnv = [...FIXTURE_CONTAINER_ENV, `FIXTURE_MARKER=${KEY}`];
 	await assert.rejects(
 		() =>
 			runPortainerWorkflow(
@@ -512,7 +513,7 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 							return { status: 204, bodyText: "" };
 						}
 						if (req.method === "POST" && sub === "/endpoints/1/docker/containers/create") {
-							assert.deepEqual(JSON.parse(req.body!).Env, FIXTURE_CONTAINER_ENV);
+							assert.deepEqual(JSON.parse(req.body!).Env, storedContainerEnv);
 							return { status: 201, bodyText: JSON.stringify({ Id: "new-broken-container-9999" }) };
 						}
 						if (
@@ -531,7 +532,15 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 						) {
 							return { status: 204, bodyText: "" };
 						}
-						return handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], KEY);
+						const response = handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], KEY);
+						if (req.method === "GET" && sub.endsWith("/json") && response.status === 200) {
+							const body = JSON.parse(response.bodyText);
+							if (body.Config) {
+								body.Config.Env = storedContainerEnv;
+								return { ...response, bodyText: JSON.stringify(body) };
+							}
+						}
+						return response;
 					},
 				},
 			),
@@ -1047,21 +1056,36 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 		readOnly: false,
 		allowDestructive: false,
 	};
+	const storedStackEnv = [...FIXTURE_STACK_ENV, { name: "FIXTURE_MARKER", value: `test:${auth.apiKey}` }];
+	const storedCompose = `${FIXTURE_COMPOSE}      FIXTURE_MARKER: ${auth.apiKey}\n`;
 	const writes: PortainerLowLevelRequest[] = [];
 	const transport = async (req: PortainerLowLevelRequest): Promise<PortainerLowLevelResponse> => {
 		if (req.method !== "GET") writes.push(req);
 		if (new URL(req.url).pathname.endsWith("/images/create")) {
 			return { status: 200, bodyText: '{"status":"Pulling image"}\n{"error":"registry denied the pull"}\n' };
 		}
-		return handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], auth.apiKey);
+		const response = handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], auth.apiKey);
+		const path = new URL(req.url).pathname;
+		if (req.method === "GET" && path.endsWith("/stacks")) {
+			const [stack] = JSON.parse(response.bodyText);
+			return { ...response, bodyText: JSON.stringify([{ ...stack, Env: storedStackEnv }]) };
+		}
+		if (req.method === "GET" && path.endsWith("/stacks/7/file")) {
+			return { ...response, bodyText: JSON.stringify({ StackFileContent: storedCompose }) };
+		}
+		if (req.method === "PUT" && path.endsWith("/stacks/7")) {
+			return { ...response, bodyText: JSON.stringify({ ...JSON.parse(response.bodyText), Env: storedStackEnv }) };
+		}
+		return response;
 	};
-	await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
+	const pulled = await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
+	assert.equal(JSON.stringify(pulled).includes(auth.apiKey), false);
 	assert.equal(writes.length, 1);
 	const update = writes.shift()!;
 	assert.equal(update.method, "PUT");
 	assert.equal(new URL(update.url).searchParams.get("endpointId"), "1");
 	const payload = JSON.parse(update.body!);
-	assert.deepEqual(payload, { env: FIXTURE_STACK_ENV, stackFileContent: FIXTURE_COMPOSE, pullImage: true });
+	assert.deepEqual(payload, { env: storedStackEnv, stackFileContent: storedCompose, pullImage: true });
 
 	const revised = "services:\n  gitea:\n    image: gitea/gitea:1.23";
 	const saved = await runPortainerWorkflow(
@@ -1069,8 +1093,11 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 		{ workflow: "stack.update", endpoint_id: 1, stack_id: 7, stack_file_content: revised },
 		{ transport },
 	);
-	assert.deepEqual(JSON.parse(writes.shift()!.body!), { env: FIXTURE_STACK_ENV, stackFileContent: revised });
-	assert.deepEqual((saved.result as { Env: unknown }).Env, PUBLIC_ENV);
+	assert.deepEqual(JSON.parse(writes.shift()!.body!), { env: storedStackEnv, stackFileContent: revised });
+	assert.deepEqual((saved.result as { Env: unknown }).Env, {
+		...PUBLIC_ENV,
+		names: [...PUBLIC_ENV.names, "FIXTURE_MARKER"],
+	});
 	assert.equal(JSON.stringify(saved).includes(FIXTURE_ENV_VALUES[0]!), false);
 
 	await assert.rejects(

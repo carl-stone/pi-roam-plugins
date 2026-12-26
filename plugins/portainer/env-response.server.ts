@@ -35,19 +35,19 @@ export function environmentNames(value: unknown): string[] {
 export function publicEnvironmentView(value: JsonValue): JsonValue {
 	if (value === null || typeof value !== "object") return value;
 	const copy: JsonValue = Array.isArray(value) ? [] : {};
-	const todo: [object, object][] = [[value, copy]];
+	const todo: [object, object, boolean][] = [[value, copy, false]];
 	while (todo.length > 0) {
-		const [source, target] = todo.pop()!;
+		const [source, target, insideLabels] = todo.pop()!;
 		for (const [key, child] of Object.entries(source) as [string, JsonValue][]) {
 			const field = key.toLowerCase();
 			let output = child;
-			if (field === "env" || field === "environment") {
+			if (!insideLabels && (field === "env" || field === "environment")) {
 				output = { names: environmentNames(child), environmentValuesWithheld: true };
-			} else if (field === "stackfilecontent") {
-				output = null;
+			} else if (!insideLabels && field === "stackfilecontent") {
+				output = { content: null, reason: STACK_FILE_OMITTED };
 			} else if (child !== null && typeof child === "object") {
 				output = Array.isArray(child) ? [] : {};
-				todo.push([child, output]);
+				todo.push([child, output, insideLabels || field === "labels"]);
 			}
 			Object.defineProperty(target, key, { value: output, enumerable: true, writable: true, configurable: true });
 		}
@@ -65,7 +65,7 @@ export function publicRawBody(subPath: string, value: JsonValue): JsonValue {
 	if (/^v\d+\.\d+$/.test(docker[0] ?? "")) docker = docker.slice(1);
 	// The collection route also ends in /json but legitimately returns an array.
 	const inspect =
-		docker.length === 3 && (docker[0] === "containers" || docker[0] === "images") && docker[2] === "json";
+		docker.length >= 3 && (docker[0] === "containers" || docker[0] === "images") && docker.at(-1) === "json";
 	const services = docker[0] === "services" || docker[0] === "tasks";
 	// Keep legitimate empty success bodies; do not pass through opaque config payloads.
 	if (
@@ -85,7 +85,11 @@ export function containsEnvironmentPreview(value: JsonValue | undefined): boolea
 	while (todo.length > 0) {
 		const child = todo.pop();
 		if (typeof child === "string" && child.includes(DIAGNOSTIC_COMPOSE_HEADER)) return true;
-		if (record(child) && child.environmentValuesWithheld === true && Array.isArray(child.names)) return true;
+		if (record(child)) {
+			if (child.environmentValuesWithheld === true && Array.isArray(child.names)) return true;
+			if (child.content === null && (child.reason === STACK_FILE_OMITTED || child.reason === CONFIG_BODY_OMITTED))
+				return true;
+		}
 		if (child !== null && typeof child === "object") {
 			for (const entry of Object.values(child)) todo.push(entry);
 		}
