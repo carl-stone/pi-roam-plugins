@@ -18,7 +18,7 @@ Choose **+ → Portainer** in a session. If several servers are available, selec
 
 Filter **Docker hosts**, **Compose stacks**, **Containers** and **Disk usage** independently. **All**, **Running** and **Standalone** apply only to containers. Disk usage covers images, volumes, writable container layers and the build cache.
 
-Open **Details** on a running container to see its **Docker stats snapshot**. CPU usage of 100% represents one core, so a container can exceed 100%. Network and disk I/O counters show totals since the container started. Choose **Refresh sample** for another reading. This view has no history.
+Open **Details** on a running container to see its **Docker stats snapshot**. CPU usage of 100% represents one core, so a container can exceed 100%. RAM uses decimal MB, GB or TB. Network and disk I/O use binary byte units (KiB, MiB, GiB and larger) and show totals since the container started, not rates. Disk usage uses the same binary units. Choose **Refresh sample** for another reading. This view has no history.
 
 ## Share a resource with the agent
 

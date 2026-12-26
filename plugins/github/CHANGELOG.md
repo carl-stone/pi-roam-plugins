@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.6] - 2026-12-26
+
+- Add an agent guide for `rcarmo.github:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.5] - 2026-12-26
 
 - Show each repository’s history charts above its issue and pull request list.

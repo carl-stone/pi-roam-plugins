@@ -1,0 +1,9 @@
+[Unit]
+Description=Hydra private pi-env socket
+[Socket]
+ListenStream=/run/pi-hydra-env.sock
+SocketUser=pi-hydra-link
+SocketMode=0600
+Accept=yes
+[Install]
+WantedBy=sockets.target

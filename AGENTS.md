@@ -2,6 +2,12 @@
 
 For plugin READMEs, changelogs and Mermaid diagrams, follow [the plugin docs skill](.pi/skills/plugin-docs/SKILL.md).
 
+## Plugin agent guides
+
+Every shipped plugin must include and maintain `plugins/<slug>/docs/agent-guide.md`, including plugins with no agent tools. Start with a `# Title` and a short paragraph for the Docs listing. Describe safe workflows and identify steps that only a person can take in the UI. Update the guide whenever tool names, inputs, permissions, side effects or UI-only boundaries change.
+
+Pi Roam's built-in Docs lists the topic with `pi__docs__tools__list({ prefix: "rcarmo.<slug>" })` and reads it with `pi__docs__tools__read({ doc: "rcarmo.<slug>:agent-guide" })`. Agents read it on demand, even when the discovered plugin is off. The file ships with the plugin and needs no manifest field or skill installation. Pi Roam does not load it automatically into the agent's prompt. `.pi/skills/plugin-docs/SKILL.md` is a contributor skill for this repository.
+
 ## Architecture Rules (Enforced by Pi Roam & CI)
 
 1. **Multi-plugin workspace:** Root `package.json` declares `"workspaces": ["plugins/*"]` and `"chord": { "plugins": ["plugins/*"] }`.

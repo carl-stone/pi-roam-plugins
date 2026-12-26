@@ -23,7 +23,7 @@ Choose **+ → Proxmox** in a session and select a cluster. Each section has its
 
 ## Read and refresh the charts
 
-Choose **Hour**, **Day** or **Week** for all charts. Give the token permission to read the resource’s history from the Proxmox round-robin database (RRD). Each point is an interval average. **Peak** is the highest of these averages. Gaps mark missing samples.
+Choose **Hour**, **Day** or **Week** for all charts. Give the token permission to read the resource’s history from the Proxmox round-robin database (RRD). Each point is an interval average. **Peak** is the highest of these averages. Gaps mark missing samples. **RAM** plots the used bytes Proxmox reports. Readings below 1 GB use MB; larger readings use GB or TB. The scale goes from zero to the largest reported capacity or reading in the window. **Root** plots the host root filesystem’s used bytes against its reported capacity. Storage amounts use binary units (KiB, MiB, GiB and larger), as do network and disk rates per second. For QEMU guests, the reading can include reclaimable cache; it is not the memory used by an individual process.
 
 Hover over or tap a chart for the reading and UTC timestamp. With the chart in focus, use the arrow keys to step between samples. The sample time can differ from the inventory timestamp in the header.
 

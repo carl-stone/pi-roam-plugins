@@ -1,10 +1,17 @@
 # Changelog
 
+## [0.2.10] - 2026-12-26
+
+- Add an agent guide for `rcarmo.proxmox:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.2.9] - 2026-12-26
+
+- Choose units per reading: RAM below 1 GB displays in MB, and network and disk rates use the right binary unit per second.
+- Plot used root storage on each host in binary byte units rather than as a percentage.
+
 ## [0.2.8] - 2026-12-26
 
-- Treat guest-agent exec as destructive-tier, allowlist create-workflow `config` keys with identity fields winning, and gate host-passthrough/backend-location keys behind Allow destructive workflows.
-- Fail workflows whose async task ends with a non-OK exit status, and restore backups through the correct QEMU/LXC guest endpoints with explicit guest type and force.
-- Refuse private, loopback, metadata and single-label hosts in the pre-save Test connection probe (saved clusters may still use private hosts), abort in-flight operations when the token or safety settings change, and bound raw batches by aggregate bytes, an overall deadline, capped retry waits and query/body sizes.
+- Plot RAM in MB or GB for nodes, VMs and containers. The chart, sample inspector and resource cards show used memory without converting it to a percentage.
 
 ## [0.2.7] - 2026-12-26
 

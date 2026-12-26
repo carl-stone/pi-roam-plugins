@@ -1,0 +1,63 @@
+name: Hydra Linux packages
+on:
+  pull_request:
+    paths: ['tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'bun.lock']
+  push:
+    tags: ['pi-roam-hydra-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - run: bun install --ignore-scripts --frozen-lockfile
+      - name: Build and verify the native archive
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(node -p 'require("./plugins/hydra/package.json").version')
+          grep -Fx "version = \"$version\"" tools/hydra/Cargo.toml
+          if [[ $GITHUB_REF_TYPE == tag ]]; then test "$GITHUB_REF_NAME" = "pi-roam-hydra-v$version"; fi
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --locked --release --manifest-path tools/hydra/Cargo.toml
+          tools/hydra/pack.sh packages "$ARCH" tools/hydra/target/release/pi-roam-hydra
+          node tools/hydra/smoke.mjs "packages/pi-roam-hydra-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pi-roam-hydra-linux-${{ matrix.arch }}
+          path: packages/*.tar.gz
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: pi-roam-hydra-linux-*
+          merge-multiple: true
+      - name: Attach both packages and checksums to the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum pi-roam-hydra-linux-{x64,arm64}.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes --latest=false \
+            pi-roam-hydra-linux-{x64,arm64}.tar.gz SHA256SUMS

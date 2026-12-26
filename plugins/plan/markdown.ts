@@ -1,7 +1,8 @@
 // Pure session Plan Markdown parser, 3-state checklist normaliser, atomic edit/patch/update engine,
 // and prompt helpers for `rcarmo.plan`.
 
-export const MAX_PLAN_BYTES = 65_536;
+import { MAX_PLAN_BYTES } from "../../shared/plan-contract.ts";
+export { MAX_PLAN_BYTES };
 
 export type PlanItemStatus = "pending" | "in_progress" | "completed";
 

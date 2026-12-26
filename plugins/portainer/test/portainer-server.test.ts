@@ -1142,7 +1142,7 @@ it(
 			await browser.click(`${card} button`);
 			await browser.wait(`document.querySelector('${stats} time')`);
 			assert.equal(countStats(), 1);
-			assert.match(await browser.text(stats), /256 MiB/);
+			assert.match(await browser.text(stats), /268\.44 MB/);
 			await browser.evaluate(
 				`Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});window.testAdvanceRefresh()`,
 			);
