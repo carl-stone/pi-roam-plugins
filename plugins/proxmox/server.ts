@@ -463,7 +463,7 @@ export default defineFacet((host, self) => {
 											allowInsecureTls: stored.allowInsecureTls,
 											readOnly: stored.readOnly,
 											allowDestructive: stored.allowDestructive,
-											beforeRequest: guard.beforeRequest,
+											dispatch: guard.dispatch,
 										},
 										stored,
 										guard.signal,
