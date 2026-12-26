@@ -3,6 +3,7 @@ import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { locked, slotOf } from "./grants.ts";
+import { validOrigin } from "./relay.ts";
 
 export { slotOf } from "./grants.ts";
 export function directory(dataDir?: string) {
@@ -11,36 +12,48 @@ export function directory(dataDir?: string) {
 	return dir;
 }
 
-// `auto` explicitly enables public Iroh relay selection and signed discovery.
-// A private relay is an origin, never a capability URL or a shell expression.
+// Keep the full relay origin in private parent state. The settings view
+// needs only the capabilities, never the download URL or endpoint identity.
 export function validRoute(route: string) {
-	if (route === "auto") return true;
+	if (route === "auto" || route === "public") return true;
 	const direct = /^([0-9.]+):([0-9]{1,5})$/.exec(route);
 	if (direct)
 		return direct[1] !== "0.0.0.0" && isIPv4(direct[1] ?? "") && Number(direct[2]) > 0 && Number(direct[2]) <= 65535;
-	if (
-		!/^(?:https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})$/.test(route) ||
-		route.length > 267
-	)
-		return false;
-	try {
-		const parsed = new URL(route);
-		return (
-			parsed.port !== "0" &&
-			parsed.hostname.length <= 253 &&
-			parsed.hostname === route.split("//")[1]?.split(":")[0]?.toLowerCase() &&
-			parsed.hostname
-				.split(".")
-				.every((label) => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-"))
-		);
-	} catch {
-		return false;
-	}
+	if (route.startsWith("auto+")) return route.startsWith("auto+https://") && validOrigin(route.slice(5));
+	return validOrigin(route);
+}
+function mode(route: string) {
+	if (!validRoute(route)) return "unavailable";
+	if (route === "auto" || route === "public") return route;
+	if (route.startsWith("auto+")) return "private-auto";
+	return route.includes("://") ? "private" : "direct";
+}
+export async function setupMode(dir: string) {
+	const config = await readFile(join(dir, "distribution"), "utf8");
+	return mode(config.trim().split(/\s+/)[0] ?? "");
+}
+interface Options {
+	mode: string;
+	rendezvous: boolean;
+	relay: string;
+}
+function clientRoute(parent: string, options?: Options) {
+	if (!options) return parent;
+	const current = mode(parent);
+	if (current !== options.mode || current === "unavailable")
+		throw new Error("Parent settings changed. Reopen machine settings.");
+	const { rendezvous, relay } = options;
+	if (rendezvous && current !== "auto" && current !== "private-auto")
+		throw new Error("Rendezvous is disabled on this parent.");
+	if (relay && (current === "direct" || !relay.startsWith("https://") || !validOrigin(relay)))
+		throw new Error("Use an HTTPS relay origin without a path, credentials or query.");
+	const route = rendezvous ? parent : parent === "auto" ? "public" : parent.replace(/^auto\+/, "");
+	return relay ? `${route},${relay}` : route;
 }
 
 // The sidecar and Pi run under the same trusted account. Never derive paths or
 // shell syntax from machine names. No invitation travels to the download site.
-export async function invite(dir: string, machine: string) {
+export async function invite(dir: string, machine: string, options?: Options) {
 	return locked(dir, async () => {
 		const slot = slotOf(machine);
 		const folder = join(dir, slot);
@@ -57,6 +70,7 @@ export async function invite(dir: string, machine: string) {
 			![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
 		)
 			throw new Error("Invalid Hydra distribution settings.");
+		const route = clientRoute(address, options);
 		// A stale request after deletion must never recreate an authorised slot.
 		const info = await lstat(folder);
 		if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
@@ -86,7 +100,7 @@ export async function invite(dir: string, machine: string) {
 			`if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle; else wget -qO bundle "$url"; fi`,
 			`echo "$h  bundle" | sha256sum -c -`,
 			`tar --no-same-owner --no-same-permissions -xzf bundle`,
-			`printf '%s\\n' '${peer} ${address} ${slot} ${ticket}' | sh install.sh)`,
+			`printf '%s\\n' '${peer} ${route} ${slot} ${ticket}' | sh install.sh)`,
 		].join("; ");
 	});
 }

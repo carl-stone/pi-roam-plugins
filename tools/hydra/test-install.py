@@ -229,7 +229,7 @@ exec "$@"
     def state(self):
         return json.loads(self.db.read_text())
 
-    def run_installer(self, *args, route="192.0.2.10:42860", token="d" * 64, code=0):
+    def run_installer(self, *args, route="public", token="d" * 64, code=0):
         record = f"{'a'*64} {route} {'b'*32} {token}\n" if not args else ""
         p = subprocess.run(["/bin/sh", "install.sh", *args], input=record, cwd=self.bundle,
                            text=True, capture_output=True, timeout=90)
@@ -261,6 +261,7 @@ exec "$@"
                       "https://relay.example#x", "https://rélay.example", "https://relay..example",
                       "https://-relay.example", "https://111.999.2.1", "https://relay.example:",
                       "http://relay.example:443", "http://127.0.0.1", "http://127.0.0.1:99/",
+                      "auto+", "auto,https://user@host", "public,", "auto,http://relay", "auto,https://a,https://b",
                       "AUTO", "x auto", "192.0.2.256:42860", "192:0.2.10:42860"):
             with self.subTest(route=route):
                 self.assertIn("Invalid", self.run_installer(route=route, code=1))
@@ -291,7 +292,7 @@ exec "$@"
 
     def test_arm64_retry_keeps_identity_and_does_not_restart(self):
         self.config(arch="aarch64")
-        route = "https://relay.example:443"
+        route = "auto+https://relay.example:443,https://client.example"
         self.run_installer(route=route)
         release = os.readlink(self.bin / "current")
         self.assert_deployment(release)
@@ -309,7 +310,7 @@ exec "$@"
 
     def test_fresh_group_partial_failure_and_invitation_retry(self):
         self.config(fail_useradd="pi-hydra-link", ack=False)
-        route = "http://127.0.0.1:41000"
+        route = "192.0.2.10:42860"
         self.run_installer(route=route, code=1)
         self.assertFalse(self.home.exists())
         self.assertEqual(list(self.state()["accounts"]), ["pi-hydra-link"])

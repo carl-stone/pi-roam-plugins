@@ -1,10 +1,11 @@
 //! The route tells Iroh *where to try*. Only the pinned endpoint ID identifies the parent.
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr,
     address_lookup::{
         AddrFilter, AddressLookupBuilder, DnsAddressLookup, PkarrPublisher, PkarrResolver,
     },
+    defaults::prod::default_relay_map,
     endpoint::{Builder, presets},
 };
 use std::net::SocketAddr;
@@ -13,15 +14,15 @@ use std::net::SocketAddr;
 pub(crate) enum Route {
     // Legacy configurations (and explicitly local deployments) stay offline from n0.
     Direct(Option<SocketAddr>),
-    Relay(RelayUrl),
-    Auto,
+    Relayed {
+        parent_home: Option<RelayUrl>,
+        client_home: Option<RelayUrl>,
+        rendezvous: bool,
+    },
 }
 
 impl Route {
     pub(crate) fn parse(text: &str) -> Result<Self> {
-        if text == "auto" {
-            return Ok(Self::Auto);
-        }
         if let Ok(addr) = text.parse::<SocketAddr>() {
             ensure!(
                 addr.port() != 0 && !addr.ip().is_unspecified(),
@@ -29,6 +30,32 @@ impl Route {
             );
             return Ok(Self::Direct(Some(addr)));
         }
+        let (route, client_home) = match text.split_once(',') {
+            None => (text, None),
+            Some((route, home)) => {
+                ensure!(
+                    home.starts_with("https://"),
+                    "expected an HTTPS client relay"
+                );
+                (route, Some(Self::origin(home)?))
+            }
+        };
+        let (parent_home, rendezvous) = match route {
+            "auto" => (None, true),
+            "public" => (None, false),
+            _ => match route.strip_prefix("auto+") {
+                Some(url) => (Some(Self::origin(url)?), true),
+                None => (Some(Self::origin(route)?), false),
+            },
+        };
+        Ok(Self::Relayed {
+            parent_home,
+            client_home,
+            rendezvous,
+        })
+    }
+
+    fn origin(text: &str) -> Result<RelayUrl> {
         // Accept an origin, never userinfo, tokens, a path or a query. Plain HTTP is
         // only for a test relay bound on this machine.
         let origin = text
@@ -70,18 +97,20 @@ impl Route {
                 || (origin.starts_with("127.0.0.1:") && url.host_str() == Some("127.0.0.1")),
             "relay requires HTTPS"
         );
-        Ok(Self::Relay(url))
+        Ok(url)
     }
 
     pub(crate) fn parent(distribution: Option<&str>) -> Result<Self> {
         match distribution {
             None => Ok(Self::Direct(None)),
-            Some(config) => Self::parse(
-                config
+            Some(config) => {
+                let field = config
                     .split_whitespace()
                     .next()
-                    .context("missing Hydra route")?,
-            ),
+                    .context("missing Hydra route")?;
+                ensure!(!field.contains(','), "client relay is not a parent setting");
+                Self::parse(field)
+            }
         }
     }
 
@@ -89,7 +118,23 @@ impl Route {
         let addr = EndpointAddr::new(id);
         match self {
             Self::Direct(Some(ip)) => addr.with_ip_addr(*ip),
-            Self::Relay(url) => addr.with_relay_url(url.clone()),
+            // Without rendezvous there is no public directory query. Try the
+            // parent's configured relay, or the built-in n0 set if it can roam.
+            Self::Relayed {
+                rendezvous: false,
+                parent_home: Some(url),
+                ..
+            } => addr.with_relay_url(url.clone()),
+            Self::Relayed {
+                rendezvous: false,
+                parent_home: None,
+                ..
+            } => addr.with_addrs(
+                default_relay_map()
+                    .urls::<Vec<_>>()
+                    .into_iter()
+                    .map(TransportAddr::Relay),
+            ),
             _ => addr,
         }
     }
@@ -98,14 +143,32 @@ impl Route {
         let base = Endpoint::builder(presets::Minimal);
         let builder = match self {
             Self::Direct(_) => base.relay_mode(RelayMode::Disabled),
-            Self::Relay(url) => base.relay_mode(RelayMode::custom([url.clone()])),
-            Self::Auto => discovery(
-                base.relay_mode(RelayMode::Default),
-                parent,
-                PkarrPublisher::n0_dns(),
-                PkarrResolver::n0_dns(),
-                DnsAddressLookup::n0_dns(),
-            ),
+            Self::Relayed {
+                parent_home,
+                client_home,
+                rendezvous,
+            } => {
+                let home = if parent {
+                    parent_home.as_ref()
+                } else {
+                    client_home.as_ref().or(parent_home.as_ref())
+                };
+                let base = base.relay_mode(match home {
+                    Some(url) => RelayMode::custom([url.clone()]),
+                    None => RelayMode::Default,
+                });
+                if *rendezvous {
+                    discovery(
+                        base,
+                        parent,
+                        PkarrPublisher::n0_dns(),
+                        PkarrResolver::n0_dns(),
+                        DnsAddressLookup::n0_dns(),
+                    )
+                } else {
+                    base
+                }
+            }
         };
         if bind == "relay-only" {
             ensure!(
@@ -187,6 +250,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rendezvous_and_relay_selection_are_independent() -> Result<()> {
+        let id = SecretKey::generate().public();
+        for (text, private, discovery) in [
+            ("public", false, false),
+            ("auto", false, true),
+            ("https://p.example", true, false),
+            ("auto+https://p.example", true, true),
+        ] {
+            let route = Route::parse(&format!("{text},https://client.example"))?;
+            let Route::Relayed {
+                ref parent_home,
+                ref client_home,
+                rendezvous,
+            } = route
+            else {
+                panic!("missing relay")
+            };
+            assert_eq!(rendezvous, discovery);
+            assert_eq!(parent_home.is_some(), private);
+            assert_eq!(
+                client_home.as_ref().unwrap().host_str(),
+                Some("client.example")
+            );
+            let target = route.destination(id);
+            assert_eq!(target.id, id);
+            assert_eq!(
+                target.relay_urls().count(),
+                if discovery {
+                    0
+                } else if private {
+                    1
+                } else {
+                    default_relay_map().urls::<Vec<_>>().len()
+                }
+            );
+            assert!(
+                target
+                    .relay_urls()
+                    .all(|url| url.host_str() != Some("client.example"))
+            );
+        }
+        assert!(Route::parent(Some("public,https://client.example")).is_err());
+        for bad in [
+            "auto+",
+            "public,",
+            "auto,https://a.example,https://b.example",
+            "auto,http://evil",
+            "auto,https://me@relay.example",
+        ] {
+            assert!(Route::parse(bad).is_err());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn lookup_by_id_only_announces_the_parents_relay() -> Result<()> {
         use iroh::test_utils::DnsPkarrServer;
@@ -235,7 +353,7 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 1, "missing DNS result for signed publication");
-        let target = Route::Auto.destination(parent.id());
+        let target = Route::parse("auto")?.destination(parent.id());
         let (client, server) = timeout(wait, async {
             tokio::join!(agent.connect(target, crate::ALPN), async {
                 parent.accept().await.unwrap().await

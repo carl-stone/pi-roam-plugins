@@ -101,15 +101,23 @@ if [ "$action" = pair ]; then
             }
             return 1
         }
-        /^auto$/ {ok = 1; next}
-        /^https:\/\// {
-            n = split(substr($0, 9), address, ":")
-            ok = hostname(address[1]) && (n == 1 || (n == 2 && port(address[2])))
-            next
+        function https(url, address, n) {
+            if (substr(url, 1, 8) != "https://") return 0
+            n = split(substr(url, 9), address, ":")
+            return hostname(address[1]) && (n == 1 || (n == 2 && port(address[2])))
         }
-        /^http:\/\/127[.]0[.]0[.]1:/ { ok = port(substr($0, 18)); next }
-        { n = split($0, address, ":"); ok = n == 2 && ipv4(address[1]) && port(address[2]) }
-        END { exit !ok }' || fail 'Invalid route. Use auto, IPv4:port, an HTTPS relay origin, or an explicit loopback HTTP relay port.'
+        {
+            count = split($0, route, ",")
+            if (count > 2 || (count == 2 && !https(route[2]))) next
+            parent = route[1]
+            if (parent == "auto" || parent == "public" || https(parent)) ok = 1
+            else if (substr(parent, 1, 5) == "auto+") ok = https(substr(parent, 6))
+            else if (count == 1) {
+                n = split(parent, address, ":")
+                ok = n == 2 && address[1] != "0.0.0.0" && ipv4(address[1]) && port(address[2])
+            }
+        }
+        END { exit !ok }' || fail 'Invalid Hydra route or HTTPS relay origin.'
     pairing="$1 $2 $3"
     ticket=$4
     unset record

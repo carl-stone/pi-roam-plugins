@@ -16,7 +16,8 @@ for (const width of [375, 1280])
 		const pi = ids.workspace("pi");
 		const thing = ids.thing("hydra", Hydra);
 		const paired = standInValue<boolean>(false);
-		let issued = 0;
+		const issued: unknown[] = [];
+		const mode = standInValue<string>("auto");
 		const viewport = { phone: width < 600, width, height: 800 };
 		const page = await pageStandIns(
 			{
@@ -34,8 +35,12 @@ for (const width of [375, 1280])
 							p ? ("ready" as const) : ("unavailable" as const),
 						),
 						paired: paired.watch(self),
+						setupMode: mode.watch(self),
 						invite: async () => {
-							issued++;
+							throw new Error("expected explicit options");
+						},
+						inviteWith: async (options) => {
+							issued.push(options);
 							return "stand-in only";
 						},
 					})),
@@ -49,12 +54,17 @@ for (const width of [375, 1280])
 		try {
 			page.render(<Page />);
 			const issue = await page.screen.findByRole("button", { name: "Create installation command" });
-			issue.focus();
+			const discovery = await page.screen.findByRole("checkbox", { name: "Rendezvous discovery" });
+			discovery.focus();
+			await page.user.keyboard(" ");
 			page.behavior.setViewport(viewport, "dark");
-			await waitFor(() => assert.ok(document.activeElement === issue));
+			await waitFor(() => assert.ok(document.activeElement === discovery));
+			assert.ok(page.screen.queryByText("Iroh public"));
+			assert.equal(page.screen.queryByRole("textbox", { name: "Relay URL" }) === null, true);
+			issue.focus();
 			await page.user.keyboard("{Enter}");
 			const copy = await page.screen.findByRole("button", { name: "Copy installation command" });
-			assert.equal(issued, 1);
+			assert.deepEqual(issued, [{ mode: "auto", rendezvous: false, relay: "" }]);
 			await waitFor(() => assert.ok(document.activeElement === copy));
 			page.behavior.setViewport(viewport, "light");
 			await waitFor(() => assert.ok(document.activeElement === copy));

@@ -129,7 +129,7 @@ impl State {
 
     pub(crate) fn config(&self) -> Result<String> {
         Ok(String::from_utf8(
-            self.read("parent", 512)?
+            self.read("parent", 768)?
                 .context("missing parent config")?
                 .bytes,
         )?)

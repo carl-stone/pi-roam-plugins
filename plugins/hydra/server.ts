@@ -32,7 +32,7 @@ import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra } from "./contract.ts";
 import { forgetSlot, makeSlot } from "./grants.ts";
-import { directory, invite, slotOf } from "./invite.ts";
+import { directory, invite, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { Targets } from "./own.ts";
 import { hydraPlugin } from "./plugin.ts";
@@ -46,7 +46,11 @@ async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
 	throw forbidden("Hydra pairing requires a Pi owner", { message: messages.message("owner") });
 }
 const Parent = hydraPlugin.local("parent", { version: 1, params: {}, members: { path: str() } });
-const Pairing = hydraPlugin.local("pairing", { version: 1, params: { machine: str() }, members: { paired: bool() } });
+const Pairing = hydraPlugin.local("pairing", {
+	version: 1,
+	params: { machine: str() },
+	members: { paired: bool(), setupMode: str() },
+});
 const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
 export default defineFacet((host) => {
@@ -56,9 +60,11 @@ export default defineFacet((host) => {
 	host.serve(Pairing, ({ machine }, self) => {
 		const parent = self.get(Parent, {});
 		const paired = self.writable(false);
+		const mode = self.writable("");
 		self.open(
 			async () => {
 				const folder = join(parent.path.value, slotOf(machine));
+				mode.set(await setupMode(parent.path.value).catch(() => "unavailable"));
 				const refresh = () => paired.set(existsSync(join(folder, "peer")));
 				const watcher = watch(folder, refresh);
 				watcher.on("error", () => paired.set(false));
@@ -67,7 +73,7 @@ export default defineFacet((host) => {
 			},
 			(watcher) => watcher.close(),
 		);
-		return { paired: self.derive([paired], ([value]) => value) };
+		return { paired: self.derive([paired], ([value]) => value), setupMode: self.derive([mode], ([value]) => value) };
 	});
 	thingServer(host, Hydra, {
 		policy: { restrict: {} },
@@ -77,12 +83,17 @@ export default defineFacet((host) => {
 		},
 		implement: ({ thing, self, caller }) => {
 			const parent = self.get(Parent, {});
-			const { paired } = self.get(Pairing, { machine: thing });
+			const { paired, setupMode: mode } = self.get(Pairing, { machine: thing });
 			return {
 				paired,
+				setupMode: mode,
 				status: self.derive([paired, machineStatus(self, thing)], ([ready, status]) =>
 					ready ? status : ("unavailable" as const),
 				),
+				inviteWith: async (options, ctx) => {
+					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
+					return invite(parent.path.value, thing, options);
+				},
 				invite: async (ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
 					return invite(parent.path.value, thing);
