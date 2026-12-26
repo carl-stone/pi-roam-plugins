@@ -129,8 +129,8 @@ const SAMPLE_OVERVIEW: ProxmoxClusterOverview = {
 			tags: "prod;k3s",
 			cpuRatio: 0.25,
 			maxCpu: 4,
-			memBytes: 2 * 1024 ** 3,
-			maxMemBytes: 8 * 1024 ** 3,
+			memBytes: 312_000_000,
+			maxMemBytes: 8_000_000_000,
 			diskBytes: 16 * 1024 ** 3,
 			maxDiskBytes: 64 * 1024 ** 3,
 			uptimeSeconds: 86_400,
@@ -319,13 +319,13 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 														netin: 4096,
 														netout: 256,
 														mem: 250_000_000,
-														maxmem: 500_000_000,
+														maxmem: 1_000_000_000,
 														freemem: 250_000_000,
 														diskread: 10,
 														diskwrite: 12,
 													},
 													{ time: 1_700_001_800, cpu: null },
-													{ time: 1_700_003_600, cpu: 0 },
+													{ time: 1_700_003_600, cpu: 0, memused: 312_000_000, memtotal: 4_000_000_000 },
 													{ time: 1_700_005_400, cpu: 0.45 },
 												],
 							},
@@ -346,7 +346,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 										{
 											time: 1_700_000_000,
 											cpu: 0.03,
-											mem: 3_000_000_000,
+											mem: 1_000_000_000,
 											maxmem: 4_000_000_000,
 											diskread: 2048,
 										},
@@ -420,9 +420,15 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	assert.ok(screen.getByText(/Stale · updated/));
 	const nodeCard = within(document.querySelector('[data-proxmox-node="pve1"]') as HTMLElement);
 	const ramInspector = nodeCard.getByRole("slider", { name: "Inspect RAM history" });
-	assert.equal(ramInspector.getAttribute("aria-description"), "RAM: mean 3 GB, peak 3 GB");
-	assert.match(ramInspector.getAttribute("aria-valuetext") ?? "", /3 GB$/);
+	assert.equal(ramInspector.getAttribute("aria-description"), "RAM: mean 1.66 GB, peak 3 GB");
+	assert.match(ramInspector.getAttribute("aria-valuetext") ?? "", /312 MB$/);
 	assert.ok(nodeCard.getByText("RAM · 0–4 GB"));
+	const networkDetails = nodeCard.getByText("I/O and network");
+	await user.click(networkDetails);
+	const netOut = nodeCard.getByRole("slider", { name: "Inspect Net out history" });
+	assert.equal(netOut.getAttribute("aria-description"), "Net out: mean 256 B/s, peak 256 B/s");
+	assert.ok(nodeCard.getByText("Network · 0–4 KiB/s"));
+	await user.click(networkDetails);
 	const inspector = nodeCard.getByRole("slider", { name: "Inspect CPU history" });
 	assert.equal(inspector.getAttribute("aria-description"), "CPU: mean 20%, peak 45%");
 	assert.match(inspector.getAttribute("aria-valuetext") ?? "", /45%$/);
@@ -436,6 +442,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		new Date(SAMPLE_SUMMARY.status.checkedAt!).toISOString(),
 	);
 	assert.equal(containerCalls.length, 0);
+	assert.ok(screen.getByText("RAM 312 MB / 8 GB"));
 	const vm = screen.getByRole("button", { name: "Show details for k3s-worker #117" });
 	vm.focus();
 	await user.keyboard("{Enter}");
@@ -451,7 +458,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	await user.click(screen.getByRole("button", { name: "Show details for dns-cache #201" }));
 	await waitFor(() => assert.ok(chart('guest="201"', "diskRead")));
 	assert.deepEqual(containerCalls, ["/nodes/pve1/lxc/201/rrddata"]);
-	assert.match(guestRam("201").getAttribute("aria-valuetext") ?? "", /3 GB$/);
+	assert.match(guestRam("201").getAttribute("aria-valuetext") ?? "", /1 GB$/);
 	assert.equal(vm.getAttribute("aria-expanded"), "false");
 	assert.ok(!chart('guest="117"', "cpu"));
 	await user.click(screen.getByRole("button", { name: "Hide details for dns-cache #201" }));

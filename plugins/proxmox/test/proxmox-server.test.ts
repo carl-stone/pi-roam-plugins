@@ -202,7 +202,7 @@ function handleMockPveRequest(
 						iowait: 0.02,
 						netin: 100,
 					},
-					{ time: 1_700_000_060, cpu: 0, memused: 1_200_000_000, memtotal: 4_294_967_296 },
+					{ time: 1_700_000_060, cpu: 0, memused: 312_000_000, memtotal: 4_294_967_296 },
 					{ time: 1_700_000_180, cpu: 0.42 },
 				],
 			}),
@@ -1095,7 +1095,7 @@ it(
 			const light = await browser.evaluate<{ stroke: string; contrast: number }>(colour);
 			assert.ok(light.contrast >= 3, `light chart contrast: ${light.contrast}`);
 			assert.equal(await browser.evaluate(`${query(ramSlider)}.getAttribute('aria-label')`), "Inspect RAM history");
-			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /1.2 GB$/);
+			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /312 MB$/);
 			await browser.evaluate(`${query(ramSlider)}.focus()`);
 			await key("ArrowLeft", 37);
 			await show("RAM · 3.9 GB");
@@ -1130,7 +1130,7 @@ it(
 			await browser.evaluate(`${query(ramSlider)}.scrollIntoView({block:'center'})`);
 			const narrowRam = await browser.box(ramSlider);
 			assert.ok(narrowRam.width > 0 && narrowRam.x >= 0 && narrowRam.x + narrowRam.width <= 390);
-			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /3.9 GB$/);
+			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /3\.9 GB$/);
 			await browser.evaluate(`${query(slider)}.scrollIntoView({block:'center'})`);
 			const mobile = await browser.box(slider);
 			await browser.call("Input.dispatchTouchEvent", {

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.9] - 2026-12-26
+
+- Choose units per reading: RAM below 1 GB displays in MB, and network and disk rates use the right binary unit per second. Shared chart scales are unchanged.
+
 ## [0.2.8] - 2026-12-26
 
 - Plot RAM in MB or GB for nodes, VMs and containers. The chart, sample inspector and resource cards show used memory without converting it to a percentage.
