@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
 import { readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
+import { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { ModelAllowlistPreference } from "../contract.ts";
 import {
@@ -137,7 +138,8 @@ it("keeps exact provider/model pairs, prunes empty groups, and optionally retain
 	assert.deepEqual(offered[0]?.models, [sonnet, haiku]);
 });
 
-it("partitions live and offline items, retaining saved names only when the catalog has no live name", () => {
+it("partitions live and offline items with saved names and thinking off for offline entries", () => {
+	for (const row of modelRows) assert.equal(checkValue(ProviderRows, row), undefined);
 	const old = ids.model("old-model");
 	const absent = ids.model("missing-model");
 	const saved = { provider: offline, model: old, modelName: "Old model", providerLabel: "Offline account" };
@@ -158,6 +160,14 @@ it("partitions live and offline items, retaining saved names only when the catal
 		],
 	);
 	assert.strictEqual(split.allowedRows[0]?.models[0], haiku);
+	assert.deepEqual(split.allowedRows[1]?.models[0], {
+		model: old,
+		name: saved.modelName,
+		reasoning: false,
+		thinkingLevels: ["off"],
+		contextWindow: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	});
 	assert.deepEqual(partitionAllowlistProviderRows([], [saved]).availableRows, []);
 });
 
