@@ -444,6 +444,18 @@ async fn run() -> Result<()> {
         [role, dir, addr, socket] if role == "agent" => (dir, addr, Some(socket)),
         _ => bail!("pi-roam-hydra parent DIR BIND | agent DIR BIND SOCKET"),
     };
+    // A managed parent must not outlive Pi after a crash. Arm the Linux
+    // parent-death signal before checking for an already-orphaned process.
+    if socket.is_none()
+        && let Ok(pid) = env::var("PI_HYDRA_SUPERVISOR_PID")
+    {
+        use rustix::process::{Signal, getppid, set_parent_process_death_signal};
+        set_parent_process_death_signal(Some(Signal::TERM))?;
+        ensure!(
+            getppid().map(|id| id.as_raw_pid()) == Some(pid.parse()?),
+            "supervisor not running"
+        );
+    }
     env::set_current_dir(dir)?;
     let state = State::open(".")?;
     let (key, _identity_guard) = state.transaction()?.identity()?;

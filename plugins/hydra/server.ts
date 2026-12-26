@@ -40,6 +40,7 @@ import { LinkMetrics, type Report } from "./metrics.ts";
 import { Targets } from "./own.ts";
 import { HydraPanePreference, HydraTimeframePreference } from "./pane-contract.ts";
 import { hydraPlugin } from "./plugin.ts";
+import { supervise } from "./supervisor.ts";
 
 async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
 	if (
@@ -59,6 +60,15 @@ const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
 export default defineFacet((host, self) => {
 	self.contribute(Preferences, [HydraPanePreference, HydraTimeframePreference]);
+	contribute(host, hydraPlugin.id("supervisor"), (part) => {
+		const runtime = part.registry(ServerRuntime);
+		part.onLive(async (ctx) => {
+			if (process.platform !== "linux" || !ctx.abortSignal) return;
+			await supervise(directory(runtime.value.dataDir), ctx.abortSignal, () =>
+				console.warn("Hydra: managed parent unavailable. Check the local installation and checksum."),
+			);
+		});
+	});
 	host.serve(Parent, (_params, self) => ({
 		path: self.derive([self.registry(ServerRuntime)], ([runtime]) => directory(runtime.dataDir)),
 	}));
