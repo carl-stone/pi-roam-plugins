@@ -227,6 +227,14 @@ async function resolveAccount(
 		};
 	}
 
+	if (provider === "mistral") {
+		// Use only the effective inference key. The beta endpoint may refuse it;
+		// do not substitute a dashboard login or read a different stored credential.
+		if (info?.method !== "api_key" || !ref?.authorize || !allowed()) return null;
+		const token = (await ref.authorize({}, ctx))?.auth.apiKey;
+		return token && allowed() ? { ...identity, provider, token } : null;
+	}
+
 	// Other adapters retain their own credential selection. Radius's movable models use Pi's singleton account.
 	const thing = globalRadius
 		? (await ctx.get(OneThing, { kind: "pi.radius.account" as KindName })).thing.value

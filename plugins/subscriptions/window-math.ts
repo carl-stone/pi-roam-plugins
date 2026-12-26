@@ -12,6 +12,9 @@ export class SubscriptionUsageError extends Error {
 	}
 }
 
+/** The provider refused this account's usage access; a past reading is no longer applicable. */
+export class SubscriptionAccessError extends SubscriptionUsageError {}
+
 export type UsageWindowTiming =
 	| {
 			readonly state: "unknown";
@@ -81,7 +84,8 @@ export interface PacedUsageWindow {
 /** Forecast at the average consumption rate since this window began (`Infinity` = not before reset). */
 export function estimatedTimeToHitLimitSeconds({ reported, timing }: PacedUsageWindow): number {
 	if (timing.state !== "active" || reported.durationSeconds === null) return Number.POSITIVE_INFINITY;
-	if (reported.usedPercent >= 100) return 0;
+	if (reported.limitReached === true) return 0;
+	if (reported.usedPercent >= 100) return reported.limitReached === false ? Number.POSITIVE_INFINITY : 0;
 	if (reported.usedPercent === 0 || timing.elapsedPercent === 0) return Number.POSITIVE_INFINITY;
 	if (reported.usedPercent <= timing.elapsedPercent) return Number.POSITIVE_INFINITY;
 	const elapsedSeconds = (timing.elapsedPercent / 100) * reported.durationSeconds;
@@ -100,6 +104,35 @@ export function selectPacingWindow(windows: readonly PacedUsageWindow[]): PacedU
 			? candidate
 			: selected;
 	});
+}
+
+/** An exhausted report is current until its reset is due, when only another read can confirm it. */
+export function isExhaustedWindow(window: UsageWindow, at: Date): boolean {
+	return (
+		(window.limitReached ?? window.usedPercent >= 100) &&
+		(window.resetsAt === null || Date.parse(window.resetsAt) > at.getTime())
+	);
+}
+
+/** Keep the primary allowance unless another is exhausted or is forecast to run out first. */
+export function selectSummaryWindow(windows: readonly UsageWindow[], at: Date): UsageWindow | undefined {
+	const primary = windows.find((window) => window.kind === "primary") ?? windows[0];
+	if (!primary || isExhaustedWindow(primary, at)) return primary;
+	const exhausted = windows.find((window) => isExhaustedWindow(window, at));
+	if (exhausted) return exhausted;
+	const forecast = (reported: UsageWindow): number =>
+		estimatedTimeToHitLimitSeconds({ reported, timing: usageWindowTiming(reported, at) });
+	let selected = primary;
+	let soonest = forecast(primary);
+	for (const window of windows) {
+		if (window === primary) continue;
+		const time = forecast(window);
+		if (time < soonest) {
+			selected = window;
+			soonest = time;
+		}
+	}
+	return selected;
 }
 
 /** Infers the preceding calendar-month length for monthly resets without an explicit start timestamp. */
