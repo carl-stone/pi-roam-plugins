@@ -11,6 +11,30 @@ export function directory(dataDir?: string) {
 	return dir;
 }
 
+// `auto` explicitly enables public Iroh relay selection and signed discovery.
+// A private relay is an origin, never a capability URL or a shell expression.
+export function validRoute(route: string) {
+	if (route === "auto") return true;
+	const direct = /^([0-9.]+):([0-9]{1,5})$/.exec(route);
+	if (direct) return isIPv4(direct[1] ?? "") && Number(direct[2]) > 0 && Number(direct[2]) <= 65535;
+	if (
+		!/^(?:https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})$/.test(route) ||
+		route.length > 262
+	)
+		return false;
+	try {
+		const parsed = new URL(route);
+		return (
+			parsed.port !== "0" &&
+			parsed.hostname
+				.split(".")
+				.every((label) => label.length > 0 && label.length <= 63 && !label.startsWith("-") && !label.endsWith("-"))
+		);
+	} catch {
+		return false;
+	}
+}
+
 // The sidecar and Pi run under the same trusted account. Never derive paths or
 // shell syntax from machine names. No invitation travels to the download site.
 export async function invite(dir: string, machine: string) {
@@ -19,16 +43,9 @@ export async function invite(dir: string, machine: string) {
 		const folder = join(dir, slot);
 		const peer = await readFile(join(dir, "public"), "utf8");
 		const [address, base, x64, arm64] = (await readFile(join(dir, "distribution"), "utf8")).trim().split(/\s+/);
-		const [ip, port] = address?.split(":") ?? [];
 		if (
 			!address ||
-			!ip ||
-			!isIPv4(ip) ||
-			!port ||
-			!/^\d{1,5}$/.test(port) ||
-			Number(port) > 65535 ||
-			Number(port) < 1 ||
-			address !== `${ip}:${port}` ||
+			!validRoute(address) ||
 			!base ||
 			!/^https?:\/\/[a-zA-Z0-9.:_/-]+$/.test(base) ||
 			![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))

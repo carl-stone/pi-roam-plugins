@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/p
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { invite, slotOf } from "../../plugins/hydra/invite.ts";
 
@@ -16,6 +17,16 @@ const socket = join(dir, "env");
 const bundle = resolve(process.argv[2]);
 const binary = join(dir, "pi-roam-hydra");
 const children = new Set();
+const relayFixture = process.argv[3];
+let relay;
+async function testRoute() {
+	if (!relayFixture) return "127.0.0.1:49197";
+	relay = spawn(resolve(relayFixture), [], { stdio: ["pipe", "pipe", "inherit"] });
+	const lines = createInterface({ input: relay.stdout });
+	const [url] = await once(lines, "line", { signal: AbortSignal.timeout(5000) });
+	assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+	return url;
+}
 function start(...args) {
 	const p = spawn(binary, args, { stdio: "ignore" });
 	children.add(p);
@@ -65,16 +76,17 @@ const server = createServer((s) => {
 });
 try {
 	execFileSync("tar", ["xzf", bundle, "-C", dir]);
-	const addr = "127.0.0.1:49197";
+	const addr = await testRoute();
 	const parent = join(dir, "p");
 	await mkdir(parent, { mode: 0o700 });
 	const link = join(dir, "a");
 	await mkdir(link, { mode: 0o700 });
 	server.listen(socket);
 	await once(server, "listening");
-	start("parent", parent, addr);
-	await wait(() => exists(join(parent, "public")));
 	await writeFile(join(parent, "distribution"), `${addr} https://example.invalid ${"a".repeat(64)} ${"b".repeat(64)}`);
+	// Removing both IP transports proves these sessions cannot bypass the relay.
+	start("parent", parent, relayFixture ? "relay-only" : addr);
+	await wait(() => exists(join(parent, "public")));
 	const slot = slotOf("fixture");
 	const ticket = join(parent, slot, "invite");
 	const pin = join(parent, slot, "peer");
@@ -87,7 +99,7 @@ try {
 		await mkdir(path, { mode: 0o700, recursive: true });
 		await writeFile(join(path, "parent"), conf);
 		if (secret) await writeFile(join(path, "invite"), secret);
-		return start("agent", path, "127.0.0.1:0", socket);
+		return start("agent", path, relayFixture ? "relay-only" : "127.0.0.1:0", socket);
 	}
 	await utimes(ticket, 0, 0);
 	const expired = await agent("expired", grant);
@@ -119,6 +131,10 @@ try {
 	assert.equal((await once(tests, "exit"))[0], 0);
 } finally {
 	for (const p of children) await stop(p);
+	if (relay) {
+		relay.stdin.end();
+		await stop(relay);
+	}
 	server.close();
 	await rm(dir, { recursive: true, force: true });
 }

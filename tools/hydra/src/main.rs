@@ -1,15 +1,13 @@
 //! One authenticated Iroh connection per machine. Each QUIC stream carries
 //! exactly one pi-env session; a replacement link never replays input.
+mod route;
 use anyhow::{Result, bail, ensure};
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, SecretKey,
-    endpoint::{Connection, presets},
-};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::Connection};
+use route::Route;
 use std::{
     collections::HashMap,
     env, fs,
     io::{ErrorKind, Write},
-    net::SocketAddr,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
@@ -222,9 +220,24 @@ async fn main() -> Result<()> {
         fs::metadata(".")?.permissions().mode() & 0o077 == 0,
         "state directory must be private"
     );
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .clear_ip_transports()
-        .bind_addr(bind.parse::<SocketAddr>()?)?
+    let route = if role == "parent" {
+        let distribution = match fs::read_to_string("distribution") {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        Route::parent(distribution.as_deref())?
+    } else {
+        let config = fs::read_to_string("parent")?;
+        Route::parse(
+            config
+                .split_whitespace()
+                .nth(1)
+                .ok_or_else(|| anyhow::anyhow!("missing route"))?,
+        )?
+    };
+    let endpoint = route
+        .builder(bind, role == "parent")?
         .secret_key(identity()?)
         .alpns(if role == "parent" {
             vec![ALPN.to_vec()]
@@ -238,11 +251,10 @@ async fn main() -> Result<()> {
         ("agent", [socket]) => {
             let config = fs::read_to_string("parent")?;
             let fields: Vec<_> = config.split_whitespace().collect();
-            let [peer, address, id] = fields.as_slice() else {
+            let [peer, _address, id] = fields.as_slice() else {
                 bail!("invalid parent file")
             };
-            let addr =
-                EndpointAddr::new(peer.parse::<EndpointId>()?).with_ip_addr(address.parse()?);
+            let addr = route.destination(peer.parse::<EndpointId>()?);
             let id = slot(id.as_bytes())?;
             loop {
                 if serve(&endpoint, addr.clone(), id, socket).await.is_err() {

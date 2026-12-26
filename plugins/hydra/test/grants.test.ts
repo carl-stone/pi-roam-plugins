@@ -39,3 +39,29 @@ it("rotation leaves one valid ticket and a stale call cannot resurrect a removed
 	await assert.rejects(invite(dir, "m"), { code: "ENOENT" });
 	await assert.rejects(stat(join(dir, slotOf("m"))), { code: "ENOENT" });
 });
+
+it("separates direct, managed discovery and private relay routes without accepting shell syntax", async () => {
+	const { validRoute } = await import("../invite.ts");
+	for (const r of [
+		"auto",
+		"https://relay.example",
+		"https://relay.example:443",
+		"http://127.0.0.1:8800",
+		"192.0.2.1:42860",
+	])
+		assert.ok(validRoute(r));
+	for (const r of [
+		"",
+		"auto;false",
+		"http://relay.example",
+		"https://user@relay.example",
+		"https://host/path",
+		"https://relay.example:0",
+		"https://host?key=1",
+		"https://h'",
+		"https://relay.example:65536",
+		"192.0.2.1:0",
+		"0.0.0.0:0",
+	])
+		assert.ok(!validRoute(r));
+});
