@@ -247,15 +247,20 @@ export function partitionAllowlistProviderRows(
 		if (group.seen.has(item.model)) continue;
 		group.seen.add(item.model);
 		totalAllowed += 1;
-		group.models.push(
-			live?.info ?? {
-				model: item.model,
-				name: item.modelName ?? item.model,
-				reasoning: false,
-				contextWindow: 0,
-				cost: ZERO_COST,
-			},
-		);
+		if (live) {
+			group.models.push(live.info);
+			continue;
+		}
+		// Infer the local row so it also fits SDK versions whose ModelInfo lacks thinkingLevels.
+		const fallback = {
+			model: item.model,
+			name: item.modelName ?? item.model,
+			reasoning: false,
+			thinkingLevels: ["off" as const],
+			contextWindow: 0,
+			cost: ZERO_COST,
+		};
+		group.models.push(fallback);
 	}
 
 	const allowedRows: ProviderRows[] = [];
