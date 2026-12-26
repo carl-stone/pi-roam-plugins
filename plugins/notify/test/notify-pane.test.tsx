@@ -1,5 +1,6 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import {
 	allow,
 	constant,
@@ -13,12 +14,12 @@ import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHeld, useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
 import {
 	type ConfigureNotifyInput,
 	DEFAULT_NOTIFY_SUMMARIZER,
@@ -54,7 +55,7 @@ const BUILT_INS = [
 function StandaloneNotifyPane() {
 	const route = useHostedRoute(notifyPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "620px" }}>
+		<div style={{ width: "min(460px, 100vw)", height: "620px", display: "flex", flexDirection: "column" }}>
 			<NotifySidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -80,19 +81,6 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 const code = `  ${"1234567890".repeat(32)}\n    end`;
 const message = [
 	"## Build report",
@@ -109,7 +97,7 @@ async function openViewer(
 		status,
 	) => status,
 	allowSend = false,
-): Promise<PageStandIns> {
+): Promise<FixturePage> {
 	const status: NotifyPublicStatus = {
 		piWorkspace: pi,
 		pushoverConfigured: true,
@@ -138,7 +126,7 @@ async function openViewer(
 		],
 	};
 
-	return pageStandIns(
+	return fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -191,9 +179,9 @@ async function openViewer(
 	);
 }
 
-it("offers only selected current-session delivery metadata, not private log contents", async () => {
+it("offers only selected current-session delivery metadata, not private log contents", async (test) => {
 	const scopes: (SessionId | undefined)[] = [];
-	page = await openViewer((status, session) => {
+	const page = await openViewer((status, session) => {
 		scopes.push(session);
 		const record = status.recentDeliveries[0]!;
 		const row = { ...record, error: "private endpoint failure", channels: ["pushover", "private endpoint"] };
@@ -202,14 +190,15 @@ it("offers only selected current-session delivery metadata, not private log cont
 			recentDeliveries: session ? [row] : [row, { ...row, id: "other", title: "Other session delivery" }],
 		};
 	}, true);
+	test.after(() => page.close(context));
 	page.render(<StandaloneNotifyPane />);
 	await page.screen.findByText("Other session delivery");
-	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	await page.user.click(page.screen.getByText("This session"));
 	const picker = await page.screen.findByRole("combobox", { name: "Delivery status to send" });
 	assert.deepEqual(scopes, [undefined, testSession]);
-	assert.equal(page.screen.queryByText("Other session delivery"), null);
-	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(page.screen.queryByText("Other session delivery") === null);
+	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	await page.user.click(picker);
 	await page.user.click(await page.screen.findByRole("option", { name: /Session failed/ }));
 	await page.user.click(await page.screen.findByRole("button", { name: "Send to Agent" }));
@@ -220,19 +209,20 @@ it("offers only selected current-session delivery metadata, not private log cont
 	await page.user.keyboard("{Escape}");
 	await page.user.click(page.screen.getByText("All notifications"));
 	await page.screen.findByText("Other session delivery");
-	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	assert.deepEqual(scopes, [undefined, testSession, undefined]);
 	assert.deepEqual(page.errors, []);
 });
 
-it("renders NotifySidePane strictly as a read-only notification viewer with compact Markdown/Plaintext toggle", async () => {
+it("renders NotifySidePane strictly as a read-only notification viewer with compact Markdown/Plaintext toggle", async (test) => {
 	let statusReads = 0;
-	page = await openViewer((status) => {
+	const page = await openViewer((status) => {
 		statusReads++;
 		return status;
 	});
+	test.after(() => page.close(context));
 	const renderViewer = (key = "initial") => {
-		page!.render(
+		page.render(
 			<>
 				<StandaloneNotifyPane key={key} />
 				<SavedFormatProbe />
@@ -273,11 +263,9 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 	assert.equal(body.querySelector("pre code")?.textContent, code);
 
 	const copyButton = markdown.getByRole("button", { name: "Copy" });
-	// Page stand-ins load class names without the theme stylesheets.
-	copyButton.style.setProperty("--semantic-duration-confirmation", "1s");
 	copyButton.focus();
 	await page.user.keyboard("{Enter}");
-	assert.equal(await navigator.clipboard.readText(), code);
+	await waitFor(async () => assert.equal(await navigator.clipboard.readText(), code));
 	assert.ok(document.activeElement === copyButton, "Expected focus on the active control");
 
 	// A selection that includes a formula uses Elanor's copy handler on the Markdown root.
@@ -285,15 +273,11 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 	assert.ok(formulaParagraph);
 	const selection = window.getSelection()!;
 	selection.selectAllChildren(formulaParagraph);
-	const clipboard = new Map<string, string>();
+	const clipboardData = new DataTransfer();
 	try {
-		assert.equal(
-			fireEvent.copy(formulaParagraph, {
-				clipboardData: { setData: (type: string, value: string) => clipboard.set(type, value) },
-			}),
-			false,
-		);
-		assert.equal(clipboard.get("text/plain"), "Distance: $x^2$");
+		const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+		assert.equal(fireEvent(formulaParagraph, event), false);
+		assert.equal(clipboardData.getData("text/plain"), "Distance: $x^2$");
 	} finally {
 		selection.removeAllRanges();
 	}
@@ -302,7 +286,7 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 	const markdownButton = selectors.getByRole("button", { name: "Markdown", pressed: true });
 	const plainButton = selectors.getByRole("button", { name: "Plaintext", pressed: false });
 	const writes = () =>
-		page!.log.calls.filter(
+		page.log.calls.filter(
 			(call) => call.contract === MyPreferences.name && call.params.key === NotifyLogFormatPreference.name,
 		);
 	const savedFormat = () => document.querySelector("[data-saved-format]")?.getAttribute("data-saved-format");
@@ -316,7 +300,8 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 	};
 	await waitFor(() => assert.equal(savedFormat(), "markdown"));
 
-	page.frames.gate("");
+	await page.loaded();
+	page.frames.gate('"value":"plain"');
 	try {
 		markdownButton.focus();
 		await page.user.keyboard("{ArrowRight}");
@@ -326,8 +311,11 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 		assertPlain();
 		await page.user.keyboard("{Enter}"); // Activating the pressed item offers an empty selection; ignore it.
 		assertPlain();
-		assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1);
-		assert.equal(writes().length, 0);
+		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1));
+		assert.deepEqual(await page.readPreference(NotifyLogFormatPreference), {
+			version: NotifyLogFormatPreference.version,
+			value: "markdown",
+		});
 
 		await page.user.keyboard("{ArrowLeft} ");
 		assert.ok(document.activeElement === markdownButton, "Expected focus on the active control");
@@ -338,7 +326,7 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 
 		await page.user.keyboard("{ArrowRight}{Enter}");
 		assertPlain();
-		assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 3);
+		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 3));
 		page.frames.release(1);
 		await waitFor(() => assert.equal(savedFormat(), "plain"));
 		page.frames.release(1);
@@ -387,11 +375,11 @@ it("renders NotifySidePane strictly as a read-only notification viewer with comp
 	assert.deepEqual(page.errors, []);
 });
 
-it("shows the empty log and setup hint only after loading a status, including after a refusal and retry", async () => {
+it("shows the empty log and setup hint only after loading a status, including after a refusal and retry", async (test) => {
 	const response = Promise.withResolvers<void>();
 	let statusReads = 0;
 	let refuse = true;
-	page = await openViewer(async (status) => {
+	const page = await openViewer(async (status) => {
 		statusReads++;
 		if (refuse) {
 			await response.promise;
@@ -399,6 +387,7 @@ it("shows the empty log and setup hint only after loading a status, including af
 		}
 		return { ...status, pushoverConfigured: false, pushoverHint: null, recentDeliveries: [] };
 	});
+	test.after(() => page.close(context));
 	page.render(<StandaloneNotifyPane />);
 	const root = await page.screen.findByRole("region", { name: "Notify" });
 	const viewer = within(root);
@@ -428,9 +417,10 @@ it("shows the empty log and setup hint only after loading a status, including af
 	assert.deepEqual(page.errors, []);
 });
 
-it("keeps a refused format choice local to the Notify viewer", async () => {
-	page = await openViewer();
-	page.behavior.failHolds(MyPreferences, "Preferences unavailable");
+it("keeps a refused format choice local to the Notify viewer", async (test) => {
+	const page = await openViewer();
+	test.after(() => page.close(context));
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
 	page.render(<StandaloneNotifyPane />);
 
 	const group = await page.screen.findByRole("group", { name: "Notification text format" });
@@ -444,9 +434,17 @@ it("keeps a refused format choice local to the Notify viewer", async () => {
 	);
 
 	// A refused preference write did not persist; only the mounted viewer kept the user's choice.
-	page.behavior.failHolds(MyPreferences, null);
-	page.render(<StandaloneNotifyPane key="remounted" />);
+	page.calls.refuseHolds(MyPreferences, null);
+	page.render(
+		<>
+			<StandaloneNotifyPane key="remounted" />
+			<SavedFormatProbe />
+		</>,
+	);
 	await page.screen.findByRole("button", { name: "Markdown", pressed: true });
+	await waitFor(() =>
+		assert.equal(document.querySelector("[data-saved-format]")?.getAttribute("data-saved-format"), "markdown"),
+	);
 	assert.equal(group.isConnected, false);
 	assert.deepEqual(page.errors, []);
 });
@@ -476,7 +474,7 @@ async function openSettings({
 		recentDeliveries: [],
 	};
 
-	const settings = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -593,16 +591,16 @@ async function openSettings({
 		},
 		context,
 	);
-	return { settings, status: () => currentStatus };
+	return { page, status: () => currentStatus };
 }
 
 const dialogName = "Clear the local notification log?";
 const countText = () => document.querySelector("[data-notify-log-count]")?.textContent;
 const notice = () => document.querySelector("[data-notify-test-result]")?.textContent;
 
-it("configures summarization, Markdown stripping and overnight quiet hours in Preferences", async () => {
-	const { settings, status } = await openSettings();
-	page = settings;
+it("configures summarization, Markdown stripping and overnight quiet hours in Preferences", async (test) => {
+	const { page, status } = await openSettings();
+	test.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	await waitFor(() => {
@@ -697,10 +695,10 @@ it("configures summarization, Markdown stripping and overnight quiet hours in Pr
 	assert.deepEqual(page.errors, []);
 });
 
-it("labels and masks channel fields, locks pending writes and retains drafts on refusal", async () => {
+it("labels and masks channel fields, locks pending writes and retains drafts on refusal", async (test) => {
 	const failFirstWrite = Promise.withResolvers<void>();
 	let attempts = 0;
-	const { settings } = await openSettings({
+	const { page } = await openSettings({
 		beforeConfigure: async (input) => {
 			attempts++;
 			assert.ok(input.pushover?.device === "fixture-phone", "optional device was trimmed and sent");
@@ -710,9 +708,9 @@ it("labels and masks channel fields, locks pending writes and retains drafts on 
 			}
 		},
 	});
-	page = settings;
+	test.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
-	const label = (name: string) => page!.screen.getByLabelText<HTMLInputElement>(name);
+	const label = (name: string) => page.screen.getByLabelText<HTMLInputElement>(name);
 	const token = await page.screen.findByLabelText<HTMLInputElement>("App token");
 	const user = label("User key");
 	const device = label("Device (optional)");
@@ -743,12 +741,16 @@ it("labels and masks channel fields, locks pending writes and retains drafts on 
 	const quietTimezone = label("Timezone");
 	const testButton = page.screen.getByRole<HTMLButtonElement>("button", { name: "Send test notification" });
 	try {
-		await page.user.dblClick(seal);
+		await page.user.click(seal);
 		await waitFor(() => assert.equal(attempts, 1));
 		for (const field of [token, user, device, url, secret, prompt, quietStart, quietEnd, quietTimezone]) {
 			assert.equal(field.disabled, true);
 		}
 		for (const button of [seal, sealEndpoint, testButton]) assert.equal(button.disabled, true);
+		// Try the same position again while the native button is disabled.
+		await page.user.mouse.down();
+		await page.user.mouse.up();
+		assert.equal(attempts, 1);
 	} finally {
 		failFirstWrite.resolve();
 	}
@@ -768,10 +770,10 @@ it("labels and masks channel fields, locks pending writes and retains drafts on 
 	assert.deepEqual(page.errors, []);
 });
 
-it("discards cancelled edits and only replaces a webhook secret when sealing the endpoint", async () => {
+it("discards cancelled edits and only replaces a webhook secret when sealing the endpoint", async (test) => {
 	const secretDrafts: boolean[] = [];
 	let writes = 0;
-	const { settings, status } = await openSettings({
+	const { page, status } = await openSettings({
 		address: "/",
 		viewport: PHONE,
 		beforeConfigure: (input) => {
@@ -779,7 +781,7 @@ it("discards cancelled edits and only replaces a webhook secret when sealing the
 			if (input.webhook) secretDrafts.push(Object.hasOwn(input.webhook, "signingSecret"));
 		},
 	});
-	page = settings;
+	test.after(() => page.close(context));
 	page.render(
 		<>
 			<PreferencesProbe />
@@ -787,67 +789,67 @@ it("discards cancelled edits and only replaces a webhook secret when sealing the
 		</>,
 	);
 	const showSettings = async () =>
-		settings.user.click(await settings.screen.findByRole("button", { name: "Open notify settings…" }));
-	const urlField = () => settings.screen.getByLabelText<HTMLInputElement>("HTTPS endpoint URL");
-	const secretField = () => settings.screen.getByLabelText<HTMLInputElement>("HMAC signing secret (optional)");
+		page.user.click(await page.screen.findByRole("button", { name: "Open notify settings…" }));
+	const urlField = () => page.screen.getByLabelText<HTMLInputElement>("HTTPS endpoint URL");
+	const secretField = () => page.screen.getByLabelText<HTMLInputElement>("HMAC signing secret (optional)");
 	const change = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
 		fireEvent.change(field, { target: { value } });
-	const seal = () => settings.screen.getByRole<HTMLButtonElement>("button", { name: "Seal endpoint" });
+	const seal = () => page.screen.getByRole<HTMLButtonElement>("button", { name: "Seal endpoint" });
 	await showSettings();
-	await settings.screen.findByText("0 channels sealed");
+	await page.screen.findByText("0 channels sealed");
 	change(urlField(), "http://notify.example.invalid/hook");
 	change(secretField(), "fixture-signing-secret");
-	await settings.user.click(seal());
-	assert.match((await settings.screen.findByRole("alert")).textContent ?? "", /valid HTTPS destination/);
+	await page.user.click(seal());
+	assert.match((await page.screen.findByRole("alert")).textContent ?? "", /valid HTTPS destination/);
 	assert.ok(urlField().value !== "" && secretField().value !== "");
 	assert.equal(status().webhookConfigured, false);
 
 	change(urlField(), "https://notify.example.invalid/hook");
-	await settings.user.click(seal());
-	await settings.screen.findByText("1 channel sealed");
+	await page.user.click(seal());
+	await page.screen.findByText("1 channel sealed");
 	assert.ok(urlField().value === "" && secretField().value === "");
 	assert.equal(seal().disabled, true, "an untouched endpoint cannot be resealed");
 	assert.deepEqual(secretDrafts, [true, true]);
 
-	const prompt = settings.screen.getByLabelText<HTMLTextAreaElement>("Summarizer prompt");
+	const prompt = page.screen.getByLabelText<HTMLTextAreaElement>("Summarizer prompt");
 	change(prompt, "A prompt to discard.");
 	await waitFor(() => assert.equal(prompt.disabled, false));
-	change(settings.screen.getByLabelText<HTMLInputElement>("End (HH:MM)"), "06:00");
+	change(page.screen.getByLabelText<HTMLInputElement>("End (HH:MM)"), "06:00");
 	change(secretField(), "fixture-discarded-secret");
 	assert.equal(seal().disabled, true, "a new secret alone cannot replace the endpoint");
-	settings.back();
-	await waitFor(() => assert.ok(settings.screen.queryByLabelText("HTTPS endpoint URL") === null));
+	history.back();
+	await waitFor(() => assert.ok(page.screen.queryByLabelText("HTTPS endpoint URL") === null));
 	assert.equal(writes, 2, "closing preferences must not submit any draft");
 	await showSettings();
-	await settings.screen.findByText("1 channel sealed");
+	await page.screen.findByText("1 channel sealed");
 	assert.ok(urlField().value === "" && secretField().value === "");
 	assert.equal(
-		settings.screen.getByLabelText<HTMLTextAreaElement>("Summarizer prompt").value,
+		page.screen.getByLabelText<HTMLTextAreaElement>("Summarizer prompt").value,
 		DEFAULT_NOTIFY_SUMMARIZER_PROMPT,
 	);
-	assert.equal(settings.screen.getByLabelText<HTMLInputElement>("End (HH:MM)").value, "07:00");
+	assert.equal(page.screen.getByLabelText<HTMLInputElement>("End (HH:MM)").value, "07:00");
 
 	change(urlField(), "https://another.example.invalid/hook");
 	change(secretField(), "   ");
-	await settings.user.click(seal());
-	await settings.screen.findByText("https://another.example.invalid");
+	await page.user.click(seal());
+	await page.screen.findByText("https://another.example.invalid");
 	assert.deepEqual(secretDrafts, [true, true, false], "a blank signing secret is omitted when explicitly resealing");
 	assert.equal(writes, 3);
 	assert.ok(secretField().value === "");
-	assert.deepEqual(settings.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
-it("asks before clearing the log, honours Back and retries a refusal without a double write", async () => {
+it("asks before clearing the log, honours Back and retries a refusal without a double write", async (test) => {
 	let clearCalls = 0;
 	const finishClear = Promise.withResolvers<void>();
-	const { settings } = await openSettings({
+	const { page } = await openSettings({
 		beforeClear: async () => {
 			clearCalls++;
 			if (clearCalls === 1) throw invalid("args", "The local log could not be cleared.");
 			await finishClear.promise;
 		},
 	});
-	page = settings;
+	test.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	const clear = await page.screen.findByRole<HTMLButtonElement>("button", { name: "Clear local log" });
@@ -862,10 +864,11 @@ it("asks before clearing the log, honours Back and retries a refusal without a d
 	await page.user.click(page.screen.getByRole("button", { name: "Send test notification" }));
 	await waitFor(() => assert.equal(countText(), "1 stored"));
 
-	const getConfirmation = () => settings.screen.queryByRole("dialog", { name: dialogName });
-	const openConfirmation = () => settings.screen.findByRole("dialog", { name: dialogName });
+	const getConfirmation = () => page.screen.queryByRole("dialog", { name: dialogName });
+	const openConfirmation = () => page.screen.findByRole("dialog", { name: dialogName });
 	const previousNotice = notice();
-	const sinceBeforeConfirmation = page.history.index;
+	const sinceBeforeConfirmation = navigation.currentEntry?.index;
+	assert.ok(sinceBeforeConfirmation !== undefined);
 	const assertUnchanged = () => {
 		assert.equal(countText(), "1 stored");
 		assert.equal(notice(), previousNotice);
@@ -880,9 +883,9 @@ it("asks before clearing the log, honours Back and retries a refusal without a d
 	assert.match(modal.textContent ?? "", /permanently deletes all delivery records/);
 	assert.match(modal.textContent ?? "", /channels and settings will not change/);
 	assert.equal(clearCalls, 0);
-	assert.equal(page.history.index, sinceBeforeConfirmation + 1);
+	assert.equal(navigation.currentEntry?.index, sinceBeforeConfirmation + 1);
 	assertUnchanged();
-	page.back();
+	history.back();
 	await waitFor(() => {
 		assert.ok(getConfirmation() === null);
 		assert.ok(document.activeElement === clear);
@@ -901,13 +904,16 @@ it("asks before clearing the log, honours Back and retries a refusal without a d
 	assertUnchanged();
 
 	try {
-		await page.user.dblClick(confirm);
+		await page.user.click(confirm);
 		await waitFor(() => {
-			assert.equal(clearCalls, 2, "retry runs once despite a double click");
+			assert.equal(clearCalls, 2);
 			assert.equal(confirm.disabled, true);
 			assert.equal(clear.disabled, true);
 			assert.ok(confirmation.queryByRole("alert") === null);
 		});
+		await page.user.mouse.down();
+		await page.user.mouse.up();
+		assert.equal(clearCalls, 2, "a repeated press while pending does not retry again");
 		assertUnchanged();
 	} finally {
 		finishClear.resolve();
@@ -927,15 +933,15 @@ it("asks before clearing the log, honours Back and retries a refusal without a d
 	assert.deepEqual(page.errors, []);
 });
 
-it("cancels the clear-log drawer on a phone without changing the log or its notice", async () => {
+it("cancels the clear-log drawer on a phone without changing the log or its notice", async (test) => {
 	let clearCalls = 0;
-	const { settings } = await openSettings({
+	const { page } = await openSettings({
 		viewport: PHONE,
 		beforeClear: async () => {
 			clearCalls++;
 		},
 	});
-	page = settings;
+	test.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	const clear = await page.screen.findByRole<HTMLButtonElement>("button", { name: "Clear local log" });
@@ -949,7 +955,7 @@ it("cancels the clear-log drawer on a phone without changing the log or its noti
 	assert.equal(clearCalls, 0);
 	await page.user.click(within(sheet).getByRole("button", { name: "Cancel" }));
 	await waitFor(() => {
-		assert.ok(settings.screen.queryByRole("dialog", { name: dialogName }) === null);
+		assert.ok(page.screen.queryByRole("dialog", { name: dialogName }) === null);
 		assert.ok(document.activeElement === clear);
 	});
 	assert.equal(clearCalls, 0);
@@ -958,8 +964,8 @@ it("cancels the clear-log drawer on a phone without changing the log or its noti
 	assert.deepEqual(page.errors, []);
 });
 
-it("displays owner-only refusal in the pane and Preferences and toggles NotifyPanePreference", async () => {
-	page = await pageStandIns(
+it("displays owner-only refusal in the pane and Preferences and toggles NotifyPanePreference", async (test) => {
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -992,6 +998,7 @@ it("displays owner-only refusal in the pane and Preferences and toggles NotifyPa
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(
 		<>
 			<StandaloneNotifyPane />
@@ -1003,9 +1010,9 @@ it("displays owner-only refusal in the pane and Preferences and toggles NotifyPa
 		assert.ok(document.querySelector('[data-notify-pane="unavailable"] [data-things-not-available]'));
 		assert.ok(document.querySelector("[data-notify-pane] [data-selectable]") === null);
 		assert.ok(document.querySelector('[data-notify-settings-panel="unavailable"]') !== null);
-		assert.ok(page!.screen.queryByRole("button", { name: "Clear local log" }) === null);
+		assert.ok(page.screen.queryByRole("button", { name: "Clear local log" }) === null);
 		assert.equal(document.querySelectorAll("[data-notify-input]").length, 0);
-		assert.ok(page!.screen.queryByRole("button", { name: "Send test notification" }) === null);
+		assert.ok(page.screen.queryByRole("button", { name: "Send test notification" }) === null);
 		assert.equal(document.querySelector("[data-notify-opens]")?.getAttribute("data-notify-opens"), "menu");
 	});
 
