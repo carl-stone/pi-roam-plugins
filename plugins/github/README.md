@@ -30,7 +30,7 @@ Opening the pane reads the cache without contacting GitHub. The server checks up
 
 The pane hides repositories without a push, an issue or pull request update, a new star or an observed fall in stars in the last 24 hours. A closed issue can make a repository active, but only open work appears in the table. **New** means the item was created in that window. The age beside each title shows how long ago it changed.
 
-The charts cover 30 UTC days including today. Hover or tap a chart to see the date, value and scale. With the chart focused, use the arrow keys to move a day at a time, Home and End to jump to either end, and Escape to dismiss the tooltip. Stars show the latest total for each day. Before the first observation, the tracker estimates totals from the dates when current stargazers added their stars. GitHub omits people who later removed their stars. The other charts count issues and pull requests opened each day, including those since closed.
+Each repository shows its 30-day charts above its issue and pull request list. The charts use UTC days and include today. Hover or tap a chart to see the date, value and scale. With the chart focused, use the arrow keys to move a day at a time, Home and End to jump to either end, and Escape to dismiss the tooltip. Stars show the latest total for each day. Before the first observation, the tracker estimates totals from the dates when current stargazers added their stars. GitHub omits people who later removed their stars. The other charts count issues and pull requests opened each day, including those since closed.
 
 ## Local cache
 
