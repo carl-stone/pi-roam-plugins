@@ -152,7 +152,7 @@ bundle_check() {
     hv=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C ./pi-roam-hydra --version 9<&-) || fail 'Cannot run the bundled pi-roam-hydra.'
     case $hv in 'pi-roam-hydra '[0-9]*) :;; *) fail 'Unexpected pi-roam-hydra version output.';; esac
     ev=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C ./pi-env --version 9<&-) || fail 'Cannot run the bundled pi-env.'
-    [ "$ev" = 'pi-env 1.11.0' ] || fail 'This installer requires the bundled pi-env 1.11.0.'
+    [ "$ev" = 'pi-env 1.12.0' ] || fail 'This installer requires the bundled pi-env 1.12.0.'
 }
 case $action in pair|upgrade) bundle_check;; esac
 

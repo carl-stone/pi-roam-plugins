@@ -4,6 +4,9 @@
 	"description": "Trace connections on shared system maps with live cursors, highlights and agent tools.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/systemmap/",
 	"exports": {
 		"./contract": "./contract.ts"

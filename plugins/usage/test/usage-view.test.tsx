@@ -1,15 +1,18 @@
+// Usage charts, navigation and sharing in Chromium, with fixture ledger responses.
+// catalogue-test: preferences
+// roam-test: server shared/test/scheme.node.ts
+
 import assert from "node:assert/strict";
-import { afterEach, it } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { it, type TestContext } from "node:test";
 import { allow, type Context, constant, BACKGROUND_CONTEXT as context, PluginError } from "@earendil-works/pi-roam/v1";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor, within } from "@testing-library/dom";
 import type { ReactNode } from "react";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage } from "../../../shared/test/component.ts";
 import {
 	emptyUsageReport,
 	UsageAdmin,
@@ -192,14 +195,8 @@ function makeSampleReport(options: {
 	};
 }
 
-let page: PageStandIns | undefined;
-
-afterEach(async () => {
-	await page?.close(context);
-	page = undefined;
-});
-
 async function mountUsage(
+	t: TestContext,
 	initialStatus: UsageLiveStatus,
 	queryUsage: (query: Query, call: Context) => Promise<UsageReport> = async (query) => sampleFor(initialStatus, query),
 	content: ReactNode = <UsageSidePane conversation={ROOT_CONVERSATION} />,
@@ -207,7 +204,7 @@ async function mountUsage(
 ) {
 	let updateStatus: ((status: UsageLiveStatus) => void) | undefined;
 	const sent: { content: string; key: string }[] = [];
-	const mounted = await pageStandIns(
+	const mounted = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -234,13 +231,23 @@ async function mountUsage(
 					},
 				},
 			],
-			builtIns: ["things", "chrome", "preferences", "sessions", "transcript", "mentions", "layout", "coding"],
+			builtIns: [
+				"things",
+				"chrome",
+				"preferences",
+				"providers",
+				"sessions",
+				"transcript",
+				"mentions",
+				"layout",
+				"coding",
+			],
 			facets: [{ name: "rcarmo.usage", facet: usageWeb }],
 			address,
 		},
 		context,
 	);
-	page = mounted;
+	t.after(() => mounted.close(context));
 	mounted.render(content);
 	return {
 		...mounted,
@@ -252,15 +259,15 @@ async function mountUsage(
 	};
 }
 
-it("selects a window by keyboard without Telemetry and keeps chart focus and route details", async () => {
-	const { screen, user, errors } = await mountUsage(absent);
+it("selects a window by keyboard without Telemetry and keeps chart focus and route details", async (t) => {
+	const { screen, user, errors } = await mountUsage(t, absent);
 	await screen.findByRole("heading", { name: "Token usage" });
 
 	assert.ok(!screen.queryByRole("group", { name: "Instance scope" }));
-	assert.equal(screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(!screen.queryByRole("button", { name: "Send to Agent" }));
 	assert.ok(!screen.queryByRole("button", { name: "Open Telemetry remote export settings" }));
 	assert.ok(!screen.queryByText(remoteLabel));
-	assert.equal(screen.queryByRole("heading", { name: "Usage" }), null, "does not repeat the tab title");
+	assert.ok(!screen.queryByRole("heading", { name: "Usage" }), "does not repeat the tab title");
 
 	const windows = within(screen.getByRole("group", { name: "Time window" }));
 	const short = windows.getByRole("button", { name: "7d", pressed: true });
@@ -292,7 +299,7 @@ it("selects a window by keyboard without Telemetry and keeps chart focus and rou
 	assert.ok(!dimmed());
 	assert.ok(otherSwatch.hasAttribute("data-usage-highlighted"));
 	assert.ok(!swatch.hasAttribute("data-usage-highlighted"));
-	await user.unhover(otherSegment);
+	await user.mouse.move({ x: 0, y: 0 });
 	assert.ok(swatch.hasAttribute("data-usage-highlighted"), "leaving a bar restores keyboard focus highlight");
 	assert.ok(dimmed());
 
@@ -344,7 +351,7 @@ it("selects a window by keyboard without Telemetry and keeps chart focus and rou
 	assert.deepEqual(errors, []);
 });
 
-it("keeps the Usage pane menu preference wired to the session part", async () => {
+it("keeps the Usage pane menu preference wired to the session part", async (t) => {
 	function RootWithProbe() {
 		const Page = useRegistry(PageRoot);
 		const parts = useRegistry(SessionParts);
@@ -361,6 +368,7 @@ it("keeps the Usage pane menu preference wired to the session part", async () =>
 	}
 
 	const { screen, user, errors } = await mountUsage(
+		t,
 		configured,
 		undefined,
 		<RootWithProbe />,
@@ -378,9 +386,9 @@ it("keeps the Usage pane menu preference wired to the session part", async () =>
 	assert.deepEqual(errors, []);
 });
 
-it("keeps stored all-instance scope when the export is unconfigured or disappears", async () => {
+it("keeps stored all-instance scope when the export is unconfigured or disappears", async (t) => {
 	const queries: Query[] = [];
-	const { screen, user, history, setStatus, errors } = await mountUsage(configured, async (query) => {
+	const { screen, user, setStatus, errors } = await mountUsage(t, configured, async (query) => {
 		queries.push(query);
 		return sampleFor(configured, query);
 	});
@@ -397,7 +405,7 @@ it("keeps stored all-instance scope when the export is unconfigured or disappear
 	);
 	await user.hover(miniBar);
 	assert.ok(legend?.hasAttribute("data-usage-highlighted"));
-	await user.unhover(miniBar);
+	await user.mouse.move({ x: 0, y: 0 });
 	assert.ok(!legend?.hasAttribute("data-usage-highlighted"));
 	assert.ok(document.activeElement === scope().getByRole("button", { name: "All instances", pressed: true }));
 
@@ -428,13 +436,13 @@ it("keeps stored all-instance scope when the export is unconfigured or disappear
 		["all", "instance", "instance", "all"],
 	);
 	await user.click(screen.getByRole("button", { name: "Open Telemetry remote export settings" }));
-	await waitFor(() => assert.match(history.url, /[?&]modal=pi\.chrome\.me(?:\/|%2F)telemetry/));
+	await waitFor(() => assert.match(location.search, /[?&]modal=pi\.chrome\.me(?:\/|%2F)telemetry/));
 	assert.deepEqual(errors, []);
 });
 
-it("reuses completed reports for a recent scope and window but refreshes on request or revision", async () => {
+it("reuses completed reports for a recent scope and window but refreshes on request or revision", async (t) => {
 	const calls: Query[] = [];
-	const { screen, user, setStatus, errors } = await mountUsage(configured, async (query) => {
+	const { screen, user, setStatus, errors } = await mountUsage(t, configured, async (query) => {
 		calls.push(query);
 		return sampleFor(configured, query);
 	});
@@ -467,9 +475,10 @@ it("reuses completed reports for a recent scope and window but refreshes on requ
 	assert.deepEqual(errors, []);
 });
 
-it("shows a loading status until the first Usage report settles, including after failure", async () => {
+it("shows a loading status until the first Usage report settles, including after failure", async (t) => {
 	const query = Promise.withResolvers<UsageReport>();
 	const mounted = await mountUsage(
+		t,
 		absent,
 		() => query.promise,
 		<>
@@ -492,9 +501,9 @@ it("shows a loading status until the first Usage report settles, including after
 		assert.equal(mark.className, native.className);
 		assert.ok(!loading.closest('[aria-busy="true"]'), "announces outside the busy content");
 		assert.ok(!screen.queryByRole("heading", { name: "Token usage" }));
-		behavior.setViewport(PHONE, "dark");
+		await behavior.setViewport(PHONE, "dark");
 		assert.ok(loading.isConnected && mark.isConnected);
-		behavior.setViewport(DESKTOP, "light");
+		await behavior.setViewport(DESKTOP, "light");
 		query.reject(new PluginError("rcarmo.usage.query-unavailable", "Ledger offline"));
 		await screen.findByText(/Ledger offline/);
 		assert.ok(!screen.queryByText("Loading usage ledger…"));
@@ -503,10 +512,10 @@ it("shows a loading status until the first Usage report settles, including after
 	}
 });
 
-it("cancels superseded queries and ignores late successes and failures during rapid switches", async () => {
+it("cancels superseded queries and ignores late successes and failures during rapid switches", async (t) => {
 	const calls: { query: Query; signal: AbortSignal | undefined; report: PromiseWithResolvers<UsageReport> }[] = [];
 	let deferQueries = false;
-	const { screen, user, render, errors } = await mountUsage(configured, async (query, call) => {
+	const { screen, user, render, loaded, errors } = await mountUsage(t, configured, async (query, call) => {
 		if (!deferQueries) return sampleFor(configured, query);
 		const report = Promise.withResolvers<UsageReport>();
 		calls.push({ query, signal: call.abortSignal, report });
@@ -539,7 +548,7 @@ it("cancels superseded queries and ignores late successes and failures during ra
 		const [oldWindow, oldScope, latest] = calls;
 		assert.ok(oldWindow && oldScope && latest);
 		oldScope.report.reject(new PluginError("rcarmo.telemetry.query-unreachable", "Late offline response"));
-		await setImmediate();
+		await oldScope.report.promise.catch(() => undefined);
 		assert.equal(ready.querySelector("[data-usage-report]")?.getAttribute("aria-busy"), "true");
 		assert.ok(screen.getByText("Refreshing usage ledger…"));
 		assert.ok(!screen.queryByText("Compatible instances in this metric prefix"));
@@ -548,7 +557,9 @@ it("cancels superseded queries and ignores late successes and failures during ra
 		latest.report.resolve(sampleFor(configured, latest.query));
 		await screen.findByText("Compatible instances in this metric prefix");
 		oldWindow.report.resolve(sampleFor(configured, oldWindow.query));
-		await setImmediate();
+		await oldWindow.report.promise;
+		await loaded();
+		assert.ok(!screen.queryByText(/Late offline response/));
 		assert.ok(screen.getByText("Compatible instances in this metric prefix"));
 		assert.match(document.querySelector('[data-usage-chart="tokens"]')?.textContent ?? "", /UTC \(7d\)/);
 		assert.ok(document.activeElement === button("7d"));
@@ -563,13 +574,13 @@ it("cancels superseded queries and ignores late successes and failures during ra
 	}
 });
 
-it("shows an empty window, reports configured remote query failure, and retries the same scope and window", async () => {
+it("shows an empty window, reports configured remote query failure, and retries the same scope and window", async (t) => {
 	const queries: Query[] = [];
 	const failure = "Could not reach query endpoint https://metrics.example.test";
 	const retry = Promise.withResolvers<UsageReport>();
 	const empty = (windowDays: UsageWindowDays) =>
 		emptyUsageReport({ ...configured, now: Date.UTC(2026, 11, 24), windowDays });
-	const { screen, user, errors } = await mountUsage(configured, async (query) => {
+	const { screen, user, errors } = await mountUsage(t, configured, async (query) => {
 		if (query.scope === "instance") return empty(query.windowDays);
 		queries.push(query);
 		if (queries.length === 1) throw new PluginError("rcarmo.telemetry.query-unreachable", failure);
@@ -599,9 +610,10 @@ it("shows an empty window, reports configured remote query failure, and retries 
 	}
 });
 
-it("previews only the completed report's actual scope and aggregate readings in the session pane", async () => {
+it("previews only the completed report's actual scope and aggregate readings in the session pane", async (t) => {
 	const remote = Promise.withResolvers<UsageReport>();
 	const { screen, user, errors } = await mountUsage(
+		t,
 		configured,
 		async (query) => (query.scope === "all" ? remote.promise : sampleFor(configured, query)),
 		<UsageSidePane conversation={ROOT_CONVERSATION} session={session} />,
@@ -630,9 +642,10 @@ it("previews only the completed report's actual scope and aggregate readings in 
 	assert.deepEqual(errors, []);
 });
 
-it("shares each chart's aggregate separately to the pane's conversation", async () => {
+it("shares each chart's aggregate separately to the pane's conversation", async (t) => {
 	const remote = Promise.withResolvers<UsageReport>();
 	const { screen, user, sent, errors } = await mountUsage(
+		t,
 		configured,
 		async (query) => (query.scope === "all" ? remote.promise : sampleFor(configured, query)),
 		<UsageSidePane conversation={ROOT_CONVERSATION} session={session} />,

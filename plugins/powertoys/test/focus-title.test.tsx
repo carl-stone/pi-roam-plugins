@@ -1,9 +1,10 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
+import { fixturePage } from "../../../shared/test/component.ts";
 import {
 	ComposerResizePreference,
 	FocusTitlePreference,
@@ -17,7 +18,7 @@ import { allowlistPageServices } from "./allowlist-page-services.ts";
 
 it("does not feed a generated tab title back into the next page hold while session facts load", async () => {
 	const saved = document.title;
-	const page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "Root" },
 			preferences: [
@@ -84,9 +85,9 @@ it("does not feed a generated tab title back into the next page hold while sessi
 });
 
 it("hands the original title to a reloaded bundle and restores it when the last writer leaves", async () => {
-	const replacement = (await import(
-		new URL("../title.ts?replacement", import.meta.url).href
-	)) as typeof import("../title.ts");
+	// The suffix makes the browser bundler include a second instance of the production module.
+	// @ts-expect-error TypeScript does not resolve the bundler suffix.
+	const replacement: typeof import("../title.ts") = await import("../title.ts?replacement");
 	const doc = document.implementation.createHTMLDocument("My workspace");
 	const changes: string[] = [];
 	const writer = (pane: string) => (original: string) => {

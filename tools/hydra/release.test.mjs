@@ -1,5 +1,6 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
 	daemonPin,
 	nativeDependencies,
@@ -51,7 +52,7 @@ test("pi-env must match the reviewed pin, locked connector and installed package
 	const lock = {
 		packages: {
 			[name]: [`${name}@${daemonPin.version}`, "", {}, daemonPin.integrity],
-			[roam]: [`${roam}@1.11.0`, "", connector, "dummy-integrity"],
+			[roam]: [`${roam}@${daemonPin.version}`, "", connector, "dummy-integrity"],
 		},
 	};
 	validateDaemonPackage(lock, connector, daemon);
@@ -67,6 +68,16 @@ test("pi-env must match the reviewed pin, locked connector and installed package
 		/installed pi-env version/,
 	);
 	assert.throws(() => validateDaemonPackage(lock, connector, { ...daemon, license: "custom" }), /review the upstream/);
+});
+
+test("the reviewed pi-env pin matches the workspace lock and installed SDK", () => {
+	const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+	validateDaemonPackage(
+		Bun.JSONC.parse(read("bun.lock")),
+		JSON.parse(read("node_modules/@earendil-works/pi-roam/package.json")),
+		JSON.parse(read("node_modules/@earendil-works/pi-env/package.json")),
+	);
+	assert.ok(read("tools/hydra/install.sh").includes(`[ "$ev" = 'pi-env ${daemonPin.version}' ]`));
 });
 
 function elf(machine) {

@@ -10,10 +10,10 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandInsOptions, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHeld } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { useEffect, useState } from "react";
+import { type FixturePageOptions, fixturePage, type StandIn } from "../../test/component.ts";
 import { sidePaneId, TabNameReporters, tabArea } from "./tabs.tsx";
 
 export function closeTabFixture(part: string) {
@@ -37,11 +37,11 @@ export function CloseReady({ contract, session }: { readonly contract: Contract;
 
 export function closePage(
 	sessions: readonly SessionId[],
-	facet: NonNullable<PageStandInsOptions["facets"]>[number],
+	facet: NonNullable<FixturePageOptions["facets"]>[number],
 	serve: readonly StandIn[],
 	shortcutFor?: string,
 ) {
-	return pageStandIns(
+	return fixturePage(
 		{
 			tree: {
 				workspace: ids.workspace("pi"),
@@ -100,7 +100,7 @@ export async function assertCloseReporters<T>({
 	dedup,
 }: {
 	readonly contract: Contract;
-	readonly facet: NonNullable<PageStandInsOptions["facets"]>[number]["facet"];
+	readonly facet: NonNullable<FixturePageOptions["facets"]>[number]["facet"];
 	readonly part: string;
 	readonly serve: (host: Parameters<StandIn["serve"]>[0], setEmit: (emit: (value: T) => void) => void) => void;
 	readonly request: T;

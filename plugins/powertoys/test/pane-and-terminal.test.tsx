@@ -1,9 +1,9 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine, Machines } from "@earendil-works/pi-roam/v1/environments";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import {
 	applyPaneEdit,
 	groupsOf,
@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/layout";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { useState } from "react";
+import { fixturePage } from "../../../shared/test/component.ts";
 import {
 	ComposerResizePreference,
 	FocusTitlePreference,
@@ -32,6 +33,7 @@ import {
 } from "../contract.ts";
 import { dispatchPasteToTerminalField } from "../terminal-upload.ts";
 import powertoysWeb, { PowertoysHold } from "../web.tsx";
+import { dispatchDrag, dispatchPaste, fileTransfer } from "./transfer-fixture.ts";
 
 const pi = ids.workspace("pi");
 const testSession = ids.session("pt-panes-demo");
@@ -88,19 +90,6 @@ function SplitGridHarness() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 it("sanitizes filenames, quotes POSIX and Windows shell paths, and matches Shift+Mod+Enter", () => {
 	assert.equal(sanitizeUploadFilename("../evil/shot 1.png"), ".._evil_shot 1.png");
 	assert.equal(sanitizeUploadFilename("", "webp"), "clipboard.webp");
@@ -122,12 +111,10 @@ it("sanitizes filenames, quotes POSIX and Windows shell paths, and matches Shift
 it("injects desktop PaneTabBar Zoom/Restore & Split buttons and uploads dropped terminal files as quoted paths", async () => {
 	const uploadedBatches: Array<{ session: string; machine: string; names: string[] }> = [];
 
-	// Force wide viewport (`>= 48rem`) so `PaneLayout` mounts `PaneSplits` (`data-form="split"`).
-	Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
-	window.dispatchEvent(new Event("resize"));
-
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
+			// A real wide viewport makes PaneLayout mount the split form.
+			viewport: { width: 1280, height: 900, phone: false },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -246,15 +233,10 @@ it("injects desktop PaneTabBar Zoom/Restore & Split buttons and uploads dropped 
 	const termEl = document.querySelector<HTMLElement>("[data-terminal]")!;
 	const fakeFile = new File([new Uint8Array([137, 80, 78, 71])], "my shot.png", { type: "image/png" });
 	await waitFor(() => {
-		fireEvent.dragOver(termEl, { dataTransfer: { files: [fakeFile], types: ["Files"] } });
+		dispatchDrag(termEl, "dragover", fileTransfer(fakeFile));
 		assert.equal(termEl.getAttribute("data-powertoys-drop-active"), "true");
 	});
-	fireEvent.drop(termEl, {
-		dataTransfer: {
-			files: [fakeFile],
-			types: ["Files"],
-		},
-	});
+	dispatchDrag(termEl, "drop", fileTransfer(fakeFile));
 
 	await waitFor(() => {
 		assert.equal(termEl.getAttribute("data-powertoys-upload-error"), null);
@@ -265,43 +247,37 @@ it("injects desktop PaneTabBar Zoom/Restore & Split buttons and uploads dropped 
 	});
 
 	const otherField = document.querySelector<HTMLTextAreaElement>("[data-terminal='term_2'] textarea")!;
-	assert.equal(fireEvent.paste(otherField, { clipboardData: { files: [fakeFile], getData: () => "" } }), false);
+	assert.equal(dispatchPaste(otherField, fileTransfer(fakeFile)), false);
 	assert.match(otherField.parentElement?.querySelector('[role="alert"]')?.textContent ?? "", /Upload via Files/);
 	assert.equal(uploadedBatches.length, 1);
 	assert.equal(otherField.value, "");
 
-	assert.equal(
-		fireEvent.paste(otherField, {
-			clipboardData: { files: [], getData: () => "ordinary text" },
-		}),
-		true,
-		"plain text paste remains native",
-	);
+	const plainText = new DataTransfer();
+	plainText.setData("text/plain", "ordinary text");
+	assert.equal(dispatchPaste(otherField, plainText), true, "plain text paste remains native");
 
 	// An oversized second file must not cause the first file to be read or the batch to be sent.
-	const first = new File(["notes"], "notes.txt", { type: "text/plain" });
+	const batch = fileTransfer(
+		new File(["notes"], "notes.txt", { type: "text/plain" }),
+		new File([new Uint8Array(MAX_TERMINAL_UPLOAD_BYTES + 1)], "large.txt", { type: "text/plain" }),
+	);
 	let readFirst = false;
-	Object.defineProperty(first, "arrayBuffer", {
+	Object.defineProperty(batch.files[0]!, "arrayBuffer", {
 		value: async () => {
 			readFirst = true;
 			return new ArrayBuffer(0);
 		},
 	});
-	const big = new File([], "large.txt", { type: "text/plain" });
-	Object.defineProperty(big, "size", { value: MAX_TERMINAL_UPLOAD_BYTES + 1 });
-	fireEvent.drop(termEl, { dataTransfer: { files: [first, big], types: ["Files"] } });
+	dispatchDrag(termEl, "drop", batch);
 	await waitFor(() => assert.match(termEl.getAttribute("data-powertoys-upload-error") ?? "", /16 MiB/));
 	assert.equal(readFirst, false);
 	assert.equal(uploadedBatches.length, 1);
 
 	pastedIntoPty = "";
 	// Clipboard image paste uses the same pinned target, including browsers exposing clipboard items only.
-	assert.equal(
-		fireEvent.paste(termField, {
-			clipboardData: { items: [{ kind: "file", getAsFile: () => fakeFile }], getData: () => "" },
-		}),
-		false,
-	);
+	const clipboardData = fileTransfer(fakeFile);
+	Object.defineProperty(clipboardData, "files", { value: new DataTransfer().files });
+	assert.equal(dispatchPaste(termField, clipboardData), false);
 	await waitFor(() => {
 		assert.equal(uploadedBatches.length, 2);
 		assert.deepEqual(uploadedBatches[1], uploadedBatches[0]);
@@ -315,7 +291,7 @@ it("injects desktop PaneTabBar Zoom/Restore & Split buttons and uploads dropped 
 });
 
 it("skips title and pane scans during meter and transcript updates but tracks structural changes", async (test) => {
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			preferences: [

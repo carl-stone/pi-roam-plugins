@@ -26,6 +26,7 @@ function consumers(plugins: Catalog["plugins"]) {
 			if (path.startsWith("shared/")) {
 				const [, name, folder] = path.split("/");
 				if (folder === "preview") throw new Error(`Plugin ${plugin.slug} imports site-only ${path}`);
+				if (name === "test") throw new Error(`Plugin ${plugin.slug} imports test-only ${path}`);
 				if (!usage.has(name!)) usage.set(name!, new Set());
 				usage.get(name!)!.add(plugin.slug);
 			}
@@ -65,7 +66,7 @@ export function validateExample(name: string, example: Example) {
 export async function collectComponents(plugins: Catalog["plugins"]) {
 	const usage = consumers(plugins);
 	const names = readdirSync(shared, { withFileTypes: true })
-		.filter((item) => item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules")
+		.filter((item) => item.isDirectory() && !item.name.startsWith(".") && item.name !== "node_modules" && item.name !== "test")
 		.map((item) => item.name)
 		.sort();
 	const entries = await Promise.all(
