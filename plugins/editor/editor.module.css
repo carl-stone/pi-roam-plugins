@@ -17,6 +17,7 @@
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
 	min-block-size: var(--semantic-dimension-size-medium);
+	padding-block: var(--semantic-dimension-space-padding-x-small);
 	padding-inline: var(--semantic-dimension-space-padding-small);
 	border-block-end: var(--semantic-dimension-border-width-default) solid
 		color-mix(in oklch, var(--semantic-color-border-secondary) 52%, transparent);
@@ -64,7 +65,7 @@
 
 .headTools {
 	display: flex;
-	flex: none;
+	min-inline-size: 0;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
@@ -85,50 +86,16 @@
 	}
 }
 
-.modeToggle {
-	appearance: none;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	min-block-size: var(--semantic-dimension-size-small);
-	padding-inline: 7px;
-	border: var(--semantic-dimension-border-width-default) solid transparent;
-	border-radius: var(--semantic-dimension-radius-small);
-	background: transparent;
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-code-secondary, var(--semantic-typography-ui-secondary));
-	font-size: 11.5px;
-	cursor: pointer;
-	user-select: none;
-	transition:
-		background-color 120ms ease,
-		color 120ms ease,
-		border-color 120ms ease;
+.liveProperties {
+	flex: none;
+	max-block-size: 45%;
+	overflow: auto;
+	padding-inline: var(--semantic-dimension-space-padding-small);
+	font: var(--semantic-typography-ui-primary);
 }
-
-@media (hover: hover) {
-	.modeToggle:hover:not(:disabled) {
-		background-color: var(--semantic-color-background-fill-ghost-neutral-hover);
-		color: var(--semantic-color-text-primary);
-	}
-}
-
-.modeToggle[aria-pressed="true"] {
-	border-color: color-mix(in oklch, var(--semantic-color-border-primary) 72%, transparent);
-	background-color: var(--semantic-color-background-surface);
-	color: var(--semantic-color-text-positive);
-	font-weight: 550;
-}
-
-.modeToggle:focus-visible {
-	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
-}
-
-.dividerDot {
-	inline-size: 1px;
-	block-size: 14px;
-	background-color: color-mix(in oklch, var(--semantic-color-border-secondary) 70%, transparent);
-	margin-inline: 2px;
+.liveProperties [data-editor-frontmatter] {
+	margin: 0;
+	border-block-start: none;
 }
 
 .conflictBanner {
@@ -158,32 +125,6 @@
 	min-inline-size: 0;
 }
 
-.previewScroller {
-	flex: 1 1 0;
-	min-block-size: 0;
-	overflow: auto;
-	padding-block: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-xx-large);
-	padding-inline: var(--semantic-dimension-space-padding-large);
-}
-
-.previewContent {
-	-webkit-user-select: text;
-	user-select: text;
-}
-
-.captionedImageWrap {
-	display: inline-flex;
-	flex-direction: column;
-	max-inline-size: 100%;
-}
-
-.localMarkdownLink {
-	color: var(--semantic-color-text-link);
-	text-decoration: underline;
-	text-underline-offset: 2px;
-	cursor: pointer;
-}
-
 /* Frontmatter property editing: Elanor Input fills the value cell; date/datetime/number
  * use the native picker below (Elanor has no date picker and Input is text-only), styled
  * with the same semantic tokens as telemetry's Field.Control number pattern. */
@@ -193,7 +134,7 @@
 }
 
 .frontmatterInput {
-	flex: 1 1 8rem;
+	flex: 1 1 0;
 	min-inline-size: 0;
 }
 
@@ -252,4 +193,63 @@
 	.frontmatterNative:focus-visible {
 		outline-color: Highlight;
 	}
+}
+
+.propertyHeader {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+}
+.propertyValue {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+	height: auto;
+	white-space: normal;
+	text-align: start;
+	overflow-wrap: anywhere;
+}
+
+.buffer {
+	display: flex;
+	flex: 1 1 0;
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+.fileInfo,
+.footer {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	flex-wrap: wrap;
+	min-inline-size: 0;
+}
+.fileInfo {
+	flex: 1 1 auto;
+}
+.footer {
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-block-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+}
+.bar [data-editor-mode] {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+.bar [data-editor-mode][aria-pressed="true"] {
+	font-weight: 600;
+	color: var(--semantic-color-text-link);
+}
+
+.preference[aria-pressed="false"],
+.propertyHeader button {
+	color: var(--semantic-color-text-secondary);
+}
+.preference[aria-pressed="true"] {
+	background: var(--semantic-color-background-surface);
+	color: var(--semantic-color-text-primary);
+	font-weight: 600;
+}
+.propertyValue[data-editor-frontmatter-edit] {
+	color: var(--semantic-color-text-primary);
+	font-weight: 400;
 }

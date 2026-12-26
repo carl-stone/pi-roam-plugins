@@ -1,4 +1,4 @@
-// View-mode edits to supported YAML. Each operation changes only its own source range.
+// Property edits to supported YAML. Each operation changes only its own source range.
 import {
 	calendarDate,
 	datetimeParts,
@@ -38,7 +38,7 @@ export interface EditableFrontmatter {
 
 export type FrontmatterEdit =
 	| { readonly type: "set"; readonly key: string; readonly value: string }
-	| { readonly type: "clear"; readonly key: string }
+	| { readonly type: "set-item"; readonly key: string; readonly index: number; readonly value: string }
 	| {
 			readonly type: "add";
 			readonly key: string;
@@ -206,24 +206,17 @@ export function applyFrontmatterEdit(markdown: string, edit: FrontmatterEdit): F
 				}
 				lines.splice(startLine, 1);
 				break;
-			case "set":
-			case "clear": {
+			case "set": {
 				const { kind, valueEditable } = describeYamlProperty(entry);
 				if (entry.style !== "scalar" || !valueEditable) return invalid;
 				const { start, end, quote, value } = entry.token;
-				if (edit.type === "set" && edit.value === value) return ok(markdown);
-				let token: string | null;
-				if (edit.type === "clear") {
-					if (kind !== "number" && kind !== "date" && kind !== "datetime") return invalid;
-					token = quote ? textToken("", false, quote) : "";
-				} else {
-					token = valueToken(edit.value, kind, quote);
-					if (token !== null && kind === "number") {
-						const wasInteger = INTEGER.test(value);
-						const isInteger = INTEGER.test(token);
-						if (wasInteger && !isInteger) return { ok: false, reason: "number-type" };
-						if (!wasInteger && isInteger) token += ".0";
-					}
+				if (edit.value === value) return ok(markdown);
+				let token = valueToken(edit.value, kind, quote);
+				if (token !== null && kind === "number") {
+					const wasInteger = INTEGER.test(value);
+					const isInteger = INTEGER.test(token);
+					if (wasInteger && !isInteger) return { ok: false, reason: "number-type" };
+					if (!wasInteger && isInteger) token += ".0";
 				}
 				if (token === null) return invalid;
 				lines[startLine] = replaceScalar(line, start, end, token);
@@ -253,11 +246,21 @@ export function applyFrontmatterEdit(markdown: string, edit: FrontmatterEdit): F
 				}
 				break;
 			}
+			case "set-item":
 			case "remove-item": {
 				if (entry.style === "scalar") return invalid;
 				const item = entry.items[edit.index];
 				if (!item || !Number.isInteger(edit.index) || edit.index < 0) return invalid;
-				if (entry.style === "block-list") {
+				if (edit.type === "set-item") {
+					if (item.value === edit.value) return ok(markdown);
+					const token = textToken(edit.value, entry.style === "inline-list", item.quote);
+					if (token === null) return invalid;
+					const index = entry.style === "block-list" ? entry.items[edit.index]!.line : startLine;
+					const source = lines[index]!;
+					// A bare block bullet has no separator before the new item.
+					const space = entry.style === "block-list" && source.text[item.start - 1] === "-";
+					lines[index] = replaceScalar(source, item.start, item.end, space ? ` ${token}` : token);
+				} else if (entry.style === "block-list") {
 					lines.splice(entry.items[edit.index]!.line, 1);
 					if (entry.items.length === 1)
 						lines[startLine] = replaceScalar(line, entry.header.start, entry.header.end, "[]");

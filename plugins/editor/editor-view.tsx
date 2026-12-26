@@ -1,16 +1,8 @@
 // Interactive CodeMirror 6 + Shiki / Markdown file editor (`FileViewers` `Edit` + `~side/rcarmo.editor.pane`),
 // with debounced workspace file typeahead, PiClaw-style cursor-aware Live Preview, YAML syntax-highlighted
-// frontmatter in Edit mode, prettified bold-field-name frontmatter in View mode, and inline Live / View / Wrap / Vim toggles.
+// frontmatter in Source and typed properties in Live preview.
 
-import { githubTags, type UrlTransform } from "@earendil-works/elanor-markdown/core";
-import {
-	Markdown,
-	type MarkdownComponents,
-	type MarkdownImageProps,
-	type MarkdownLinkProps,
-	markdownComponents,
-} from "@earendil-works/elanor-markdown/react";
-import { Button, EmptyState } from "@earendil-works/elanor-react";
+import { Button, EmptyState, IconButton, SegmentedControl } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
 	isFullPath,
@@ -22,11 +14,13 @@ import {
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
 import {
+	CodeIcon,
 	codeLanguage,
+	EditIcon,
 	ErrorLine,
-	type Held,
 	NotAvailable,
 	RowNote,
+	SearchIcon,
 	useAction,
 	useHeld,
 	useMessages,
@@ -36,14 +30,13 @@ import { usePaneShown } from "@earendil-works/pi-roam/v1/web/layout";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import { WorkspacePathFinder } from "../../shared/workspace-finder/path-typeahead.tsx";
 import { type CodeMirrorHandle, CodeMirrorShikiSurface } from "./cm-surface.tsx";
 import {
-	decodeSentinelImagePath,
 	type EditorFileSnapshot,
 	EditorFontSizePreference,
 	EditorLineWrapPreference,
@@ -55,9 +48,7 @@ import {
 	EditorTabSizePreference,
 	EditorVimPreference,
 	EditorWhitespacePreference,
-	encodeSentinelImagePath,
 	extractMachineFromAddress,
-	findHeadingElementByAnchor,
 	isMarkdownLanguage,
 	LruQueryCache,
 	normalizeEditorLanguage,
@@ -78,167 +69,6 @@ export { FrontmatterProperties } from "./frontmatter-dom.tsx";
 const CURRENT = ["current"] as const;
 const EMPTY_READ = [] as const;
 
-const DefaultMarkdownImage = markdownComponents.image;
-const DefaultMarkdownLink = markdownComponents.link;
-
-interface MarkdownWorkspaceContextValue {
-	readonly filePath: string;
-	readonly workspace: WorkspaceId;
-	readonly machine: MachineId | undefined;
-	readonly folder: string | undefined;
-	readonly client: Held<typeof EditorService, typeof EMPTY_READ>["plain"] | undefined;
-	readonly navigateRelativeLink: (rawHref: string, modKey: boolean, originEl: HTMLElement | null) => void;
-}
-
-const MarkdownWorkspaceContext = createContext<MarkdownWorkspaceContextValue | null>(null);
-const sharedMarkdownAssetCache = new LruQueryCache<EditorMarkdownAsset>(32, 30_000);
-const inFlightMarkdownAssets = new Map<string, Promise<EditorMarkdownAsset>>();
-
-function base64ToUint8Array(base64: string): Uint8Array {
-	if (typeof Buffer !== "undefined") {
-		return new Uint8Array(Buffer.from(base64, "base64"));
-	}
-	const raw = atob(base64);
-	const out = new Uint8Array(raw.length);
-	for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-	return out;
-}
-
-function CaptionedMarkdownImage(props: MarkdownImageProps) {
-	if (props.inLink || !props.title) {
-		return <DefaultMarkdownImage {...props} />;
-	}
-	return (
-		<span className={styles.captionedImageWrap} data-editor-figure="">
-			<DefaultMarkdownImage {...props} />
-			<span data-editor-caption="">{props.title}</span>
-		</span>
-	);
-}
-
-function WorkspaceMarkdownImage(props: MarkdownImageProps) {
-	const ctx = useContext(MarkdownWorkspaceContext);
-	const resolvedPath = decodeSentinelImagePath(props.src);
-	const [blobUrl, setBlobUrl] = useState<string>();
-
-	useEffect(() => {
-		if (!resolvedPath || !ctx?.client) {
-			setBlobUrl(undefined);
-			return;
-		}
-		let cancelled = false;
-		let createdUrl: string | undefined;
-		const cacheKey = `${ctx.workspace}\0${ctx.machine ?? ""}\0${resolvedPath}`;
-		const cached = sharedMarkdownAssetCache.get(cacheKey);
-		const assetPromise = cached
-			? Promise.resolve(cached)
-			: (inFlightMarkdownAssets.get(cacheKey) ??
-				(() => {
-					const p = ctx.client
-						.readMarkdownAsset(
-							{
-								workspace: ctx.workspace,
-								...(ctx.machine !== undefined ? { machine: ctx.machine } : {}),
-								...(ctx.folder !== undefined ? { folder: ctx.folder } : {}),
-								path: resolvedPath,
-							},
-							BACKGROUND_CONTEXT,
-						)
-						.then((res) => {
-							sharedMarkdownAssetCache.set(cacheKey, res);
-							return res;
-						})
-						.finally(() => {
-							inFlightMarkdownAssets.delete(cacheKey);
-						});
-					inFlightMarkdownAssets.set(cacheKey, p);
-					return p;
-				})());
-
-		void assetPromise
-			.then((asset) => {
-				if (cancelled) return;
-				const bytes = base64ToUint8Array(asset.base64);
-				createdUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: asset.mime }));
-				setBlobUrl(createdUrl);
-			})
-			.catch(() => {
-				if (!cancelled) setBlobUrl(undefined);
-			});
-		return () => {
-			cancelled = true;
-			if (createdUrl) URL.revokeObjectURL(createdUrl);
-		};
-	}, [resolvedPath, ctx?.client, ctx?.workspace, ctx?.machine, ctx?.folder]);
-
-	if (!resolvedPath) {
-		return <CaptionedMarkdownImage {...props} />;
-	}
-	if (!blobUrl) {
-		return (
-			<span data-editor-pending-image={resolvedPath} role="img">
-				{props.alt}
-			</span>
-		);
-	}
-	return (
-		<span data-editor-resolved-image={resolvedPath} style={{ display: "contents" }}>
-			<CaptionedMarkdownImage {...props} src={blobUrl as typeof props.src} />
-		</span>
-	);
-}
-
-function WorkspaceMarkdownLink(props: MarkdownLinkProps) {
-	const ctx = useContext(MarkdownWorkspaceContext);
-	if (props.target.kind === "web" || !ctx) {
-		return <DefaultMarkdownLink {...props} />;
-	}
-	const rawTarget = props.target.raw;
-	const parsed = parseMarkdownLinkTarget(ctx.filePath, rawTarget);
-	if (!parsed) {
-		return <>{props.children}</>;
-	}
-	if (parsed.kind === "external") {
-		return <DefaultMarkdownLink {...props} target={{ kind: "web", href: parsed.href as never }} />;
-	}
-	if (parsed.kind === "anchor") {
-		return (
-			<a
-				className={styles.localMarkdownLink}
-				data-editor-anchor-link={parsed.fragment}
-				href={`#${parsed.fragment}`}
-				onClick={(e) => {
-					e.preventDefault();
-					ctx.navigateRelativeLink(rawTarget, e.metaKey || e.ctrlKey, e.currentTarget);
-				}}
-				title={props.title ?? undefined}
-			>
-				{props.children}
-			</a>
-		);
-	}
-	return (
-		<a
-			className={styles.localMarkdownLink}
-			data-editor-local-line={parsed.line !== undefined ? String(parsed.line) : undefined}
-			data-editor-local-link={parsed.path}
-			href={rawTarget}
-			onClick={(e) => {
-				e.preventDefault();
-				ctx.navigateRelativeLink(rawTarget, e.metaKey || e.ctrlKey, e.currentTarget);
-			}}
-			title={props.title ?? parsed.path}
-		>
-			{props.children}
-		</a>
-	);
-}
-
-const EDITOR_MARKDOWN_COMPONENTS: Partial<MarkdownComponents> = {
-	image: WorkspaceMarkdownImage,
-	link: WorkspaceMarkdownLink,
-};
-
 export interface ResolvedEditorPrefs {
 	readonly vimMode: boolean;
 	readonly livePreview: boolean;
@@ -249,13 +79,12 @@ export interface ResolvedEditorPrefs {
 	readonly lineWrap: boolean;
 	readonly toggleVim: () => void;
 	readonly toggleWrap: () => void;
-	readonly toggleLivePreview: () => void;
 }
 
 export function useEditorPreferences(): ResolvedEditorPrefs {
 	const [vimPref, setVimPref] = usePreference(EditorVimPreference);
 	const [wrapPref, setWrapPref] = usePreference(EditorLineWrapPreference);
-	const [livePref, setLivePref] = usePreference(EditorLivePreviewPreference);
+	const [livePref] = usePreference(EditorLivePreviewPreference);
 	const fontHold = useHeld(MyPreferences, { key: EditorFontSizePreference.name }, CURRENT);
 	const proseHold = useHeld(MyPreferences, { key: EditorProseFontPreference.name }, CURRENT);
 	const tabHold = useHeld(MyPreferences, { key: EditorTabSizePreference.name }, CURRENT);
@@ -269,10 +98,6 @@ export function useEditorPreferences(): ResolvedEditorPrefs {
 	const toggleWrap = useCallback(() => {
 		void toggleAction.run((ctx) => setWrapPref(!wrapPref, ctx));
 	}, [setWrapPref, toggleAction, wrapPref]);
-
-	const toggleLivePreview = useCallback(() => {
-		void toggleAction.run((ctx) => setLivePref(!livePref, ctx));
-	}, [livePref, setLivePref, toggleAction]);
 
 	return {
 		vimMode: vimPref,
@@ -296,7 +121,6 @@ export function useEditorPreferences(): ResolvedEditorPrefs {
 				: EditorWhitespacePreference.default,
 		toggleVim,
 		toggleWrap,
-		toggleLivePreview,
 	};
 }
 
@@ -312,6 +136,8 @@ interface RemoteConflictState {
 	readonly remoteSha256: string;
 	readonly remoteMtimeMs: number;
 }
+
+type MarkdownMode = "source" | "live";
 
 interface PendingProperty {
 	readonly input: PropertyInput;
@@ -331,7 +157,6 @@ export function EditorFileViewer({
 	line,
 	explicitMachine,
 	explicitFolder,
-	initialPreview = false,
 	onNavigateWorkspaceFile,
 	onDraftChange,
 	sendTarget,
@@ -339,7 +164,6 @@ export function EditorFileViewer({
 }: FileViewerProps & {
 	readonly explicitMachine?: MachineId | undefined;
 	readonly explicitFolder?: string | undefined;
-	readonly initialPreview?: boolean | undefined;
 	readonly closeKey?: string | undefined;
 	readonly sendTarget?: SendTarget | undefined;
 	readonly onDraftChange?: (blocked: boolean) => void;
@@ -366,24 +190,44 @@ export function EditorFileViewer({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | undefined>(undefined);
 	const [justSaved, setJustSaved] = useState(false);
-	const [markdownPreview, setMarkdownPreview] = useState(initialPreview);
-	const [ambientWorkspace, setAmbientWorkspace] = useState<WorkspaceId | undefined>(undefined);
+	// A pane's mode is local. Changing it must not dismiss a form in another pane.
+	const [chosenMode, setChosenMode] = useState<MarkdownMode>();
+	const mode = chosenMode ?? (prefs.livePreview && !line ? "live" : "source");
 	const cmHandleRef = useRef<CodeMirrorHandle>(null);
-
-	useEffect(() => {
-		setAmbientWorkspace(resolveAmbientSessionWorkspace(rootRef.current));
-	}, []);
-
 	const effectiveFilePath = loaded?.path ?? file.path;
-
-	const markdownUrlTransform: UrlTransform = useCallback(
-		(url, kind, defaultUrl) => {
-			if (kind !== "image" || defaultUrl !== null) return defaultUrl;
-			const rel = resolveRelativeMarkdownImagePath(effectiveFilePath, url);
-			return rel ? encodeSentinelImagePath(rel) : null;
-		},
-		[effectiveFilePath],
-	);
+	// Keep local image reads scoped to the current file, machine and service lease.
+	const loadImage = useMemo(() => {
+		const cache = new LruQueryCache<EditorMarkdownAsset>(32, 30_000);
+		const requests = new Map<string, Promise<EditorMarkdownAsset>>();
+		return async (url: string) => {
+			const path = resolveRelativeMarkdownImagePath(effectiveFilePath, url);
+			if (!client || !path || !loaded?.machine) return null;
+			const workspace = resolveAmbientSessionWorkspace(rootRef.current);
+			const key = `${workspace}\0${path}`;
+			const cached = cache.get(key);
+			if (cached) return cached;
+			let request = requests.get(key);
+			if (!request) {
+				request = client
+					.readMarkdownAsset(
+						{
+							workspace,
+							machine: loaded.machine,
+							...(explicitFolder !== undefined ? { folder: explicitFolder } : {}),
+							path,
+						},
+						BACKGROUND_CONTEXT,
+					)
+					.then((asset) => {
+						cache.set(key, asset);
+						return asset;
+					})
+					.finally(() => requests.delete(key));
+				requests.set(key, request);
+			}
+			return request;
+		};
+	}, [client, effectiveFilePath, loaded?.machine, explicitFolder]);
 
 	const warnPending = useCallback(() => {
 		setPropertyBoundary(t("frontmatterFinishFirst"));
@@ -414,7 +258,7 @@ export function EditorFileViewer({
 	}, [t, warnPending]);
 
 	const navigateRelativeLink = useCallback(
-		(rawHref: string, modKey: boolean, originEl: HTMLElement | null) => {
+		(rawHref: string, modKey: boolean) => {
 			const parsed = parseMarkdownLinkTarget(effectiveFilePath, rawHref);
 			if (!parsed) return;
 			if (parsed.kind === "external") {
@@ -422,16 +266,9 @@ export function EditorFileViewer({
 				return;
 			}
 			if (parsed.kind === "anchor") {
-				const scope =
-					originEl?.closest<HTMLElement>("[data-editor-markdown-preview]") ??
-					rootRef.current?.querySelector<HTMLElement>("[data-editor-markdown-preview]");
-				if (scope) {
-					const heading = findHeadingElementByAnchor(scope, parsed.fragment);
-					heading?.scrollIntoView({ behavior: "smooth", block: "start" });
-				}
+				cmHandleRef.current?.jumpToHeading(parsed.fragment);
 				return;
 			}
-
 			const root = rootRef.current;
 			if (!root) return;
 			// In Files, a foreground pending tab can replace the current pending tab.
@@ -518,38 +355,12 @@ export function EditorFileViewer({
 		const onCustomLink = (ev: Event) => {
 			const custom = ev as CustomEvent<{ rawUrl?: string; modKey?: boolean }>;
 			if (custom.detail?.rawUrl) {
-				navigateRelativeLink(custom.detail.rawUrl, custom.detail.modKey === true, el);
+				navigateRelativeLink(custom.detail.rawUrl, custom.detail.modKey === true);
 			}
 		};
 		el.addEventListener("rcarmo-editor-link", onCustomLink);
 		return () => el.removeEventListener("rcarmo-editor-link", onCustomLink);
 	}, [navigateRelativeLink]);
-
-	const mdWorkspaceCtx = useMemo<MarkdownWorkspaceContextValue>(
-		() => ({
-			filePath: effectiveFilePath,
-			workspace: ambientWorkspace ?? PI_WORKSPACE,
-			machine:
-				loaded?.machine && loaded.machine !== ("fallback" as MachineId)
-					? loaded.machine
-					: (explicitMachine ??
-						(typeof window !== "undefined"
-							? extractMachineFromAddress(window.location.href, effectiveFilePath)
-							: undefined)),
-			folder: explicitFolder,
-			client: ambientWorkspace ? client : undefined,
-			navigateRelativeLink,
-		}),
-		[
-			ambientWorkspace,
-			client,
-			effectiveFilePath,
-			explicitFolder,
-			explicitMachine,
-			loaded?.machine,
-			navigateRelativeLink,
-		],
-	);
 
 	const blockedTarget =
 		loadedTarget !== undefined && loadedTarget !== target && (pending !== null || busy || draft !== loaded?.content);
@@ -703,6 +514,7 @@ export function EditorFileViewer({
 				return false;
 			}
 			if (result.markdown !== draft) {
+				cmHandleRef.current?.replaceDocument(result.markdown);
 				setDraft(result.markdown);
 				setJustSaved(false);
 			}
@@ -715,7 +527,9 @@ export function EditorFileViewer({
 		async (force = false) => {
 			if (refusePending()) return;
 			if (!client || !loaded || !loaded.writable || busy) return;
-			if (!dirty && !force) return;
+			// A table input or undo may dispatch immediately before Mod+S, ahead of React's draft render.
+			const content = cmHandleRef.current?.documentText() ?? draft;
+			if (content === loaded.content && !force) return;
 			setBusy(true);
 			setError(undefined);
 			try {
@@ -725,7 +539,7 @@ export function EditorFileViewer({
 						workspace,
 						machine: loaded.machine,
 						path: loaded.path,
-						content: draft,
+						content,
 						expectedSha256: force && conflict ? conflict.remoteSha256 : loaded.sha256,
 						expectedMtimeMs: force && conflict ? conflict.remoteMtimeMs : loaded.mtimeMs,
 					},
@@ -742,7 +556,7 @@ export function EditorFileViewer({
 				setConflict(null);
 				setLoaded({
 					...loaded,
-					content: draft,
+					content,
 					size: res.size,
 					mtimeMs: res.mtimeMs,
 					sha256: res.sha256,
@@ -754,7 +568,7 @@ export function EditorFileViewer({
 				setBusy(false);
 			}
 		},
-		[busy, client, conflict, dirty, draft, loaded, refusePending],
+		[busy, client, conflict, draft, loaded, refusePending],
 	);
 
 	const handleReloadRemote = () => {
@@ -781,7 +595,107 @@ export function EditorFileViewer({
 
 	const language = normalizeEditorLanguage(file.name, codeLanguage(file.name));
 	const isMd = isMarkdownLanguage(language);
-	const parsedFrontmatter = useMemo(() => (isMd ? parseMarkdownFrontmatter(draft) : null), [draft, isMd]);
+	const live = isMd && mode === "live";
+	const hasFence = isMd && /^\s*(?:---|\+\+\+|%(?:YAML|TAG))/.test(draft);
+	const parsedFrontmatter = useMemo(
+		() => (hasFence && live ? parseMarkdownFrontmatter(draft) : null),
+		[draft, hasFence, live],
+	);
+
+	const properties =
+		loaded && live ? (
+			<EditableFrontmatterProperties
+				errors={[propertyError, propertyBoundary].filter((text): text is string => text !== undefined)}
+				markdown={hasFence ? (parsedFrontmatter?.rawBlock ?? draft) : ""}
+				onApply={applyProperty}
+				onBegin={(input) => {
+					if (!pending && client && loaded.writable && !busy && loadedTarget === target) {
+						setChosenMode(mode);
+						setPending({ input, target, snapshot: loaded, source: draft, epoch: docEpoch });
+					}
+				}}
+				onCancel={cancelProperty}
+				onInput={(input) => {
+					setPending((current) => current && { ...current, input });
+					setPropertyError(undefined);
+					setPropertyBoundary(undefined);
+				}}
+				onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
+				parsed={parsedFrontmatter}
+				pending={pending?.input ?? null}
+				writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
+			/>
+		) : null;
+
+	const statusBar = loaded && (
+		<div className={isMd ? styles.footer : styles.fileInfo}>
+			<div className={styles.metaCluster}>
+				{!isMd && (
+					<span className={styles.langBadge} data-editor-lang="">
+						{language ?? "text"}
+					</span>
+				)}
+				<span className={styles.cursorPos} data-editor-cursor="">
+					Ln {cursor.line}, Col {cursor.col}
+				</span>
+				<output
+					className={
+						!loaded.writable
+							? styles.stateText
+							: dirty
+								? `${styles.stateText} ${styles.stateDirty}`
+								: justSaved
+									? `${styles.stateText} ${styles.stateSaved}`
+									: styles.stateText
+					}
+					data-editor-status={!loaded.writable ? "readonly" : dirty ? "dirty" : "clean"}
+				>
+					{!loaded.writable
+						? t("statusReadOnly")
+						: dirty
+							? t("statusModified")
+							: justSaved
+								? t("statusSaved")
+								: ""}
+				</output>
+			</div>
+			<div className={styles.headTools}>
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					className={styles.preference}
+					aria-pressed={prefs.lineWrap}
+					data-editor-toggle-wrap=""
+					onClick={prefs.toggleWrap}
+					title={t("wrapToggleTitle")}
+				>
+					{t("wrapToggleLabel")}
+				</Button>
+				<Button
+					density="compact"
+					hierarchy="tertiary"
+					className={styles.preference}
+					aria-pressed={prefs.vimMode}
+					data-editor-toggle-vim=""
+					data-editor-vim-badge={prefs.vimMode ? "" : undefined}
+					onClick={prefs.toggleVim}
+					title={t("vimToggleTitle")}
+				>
+					{t("vimToggleLabel")}
+				</Button>
+				<IconButton
+					data-editor-find=""
+					density="compact"
+					hierarchy="tertiary"
+					aria-label={t("searchButton")}
+					title={t("searchButton")}
+					onClick={() => cmHandleRef.current?.openFind()}
+				>
+					<SearchIcon />
+				</IconButton>
+			</div>
+		</div>
+	);
 
 	return (
 		<div
@@ -789,10 +703,13 @@ export function EditorFileViewer({
 			data-editor-viewer={file.path}
 			onKeyDownCapture={(event) => {
 				if (
-					markdownPreview &&
-					(event.metaKey || event.ctrlKey) &&
+					(event.ctrlKey || event.metaKey) &&
 					!event.altKey &&
-					event.key.toLowerCase() === "s"
+					event.key.toLowerCase() === "s" &&
+					(pending ||
+						event.nativeEvent
+							.composedPath()
+							.some((el) => el instanceof HTMLElement && el.hasAttribute("data-table-editor")))
 				) {
 					event.preventDefault();
 					event.stopPropagation();
@@ -804,101 +721,26 @@ export function EditorFileViewer({
 			{loaded ? (
 				<>
 					<header className={styles.bar} data-editor-bar="">
-						<div className={styles.metaCluster}>
-							<span className={styles.langBadge} data-editor-lang="">
-								{language ?? "text"}
-							</span>
-							{!markdownPreview ? (
-								<span className={styles.cursorPos} data-editor-cursor="">
-									Ln {cursor.line}, Col {cursor.col}
-								</span>
-							) : null}
-							<output
-								className={
-									!loaded.writable
-										? styles.stateText
-										: dirty
-											? `${styles.stateText} ${styles.stateDirty}`
-											: justSaved
-												? `${styles.stateText} ${styles.stateSaved}`
-												: styles.stateText
-								}
-								data-editor-status={!loaded.writable ? "readonly" : dirty ? "dirty" : "clean"}
+						{isMd && (
+							<SegmentedControl.Root<MarkdownMode>
+								aria-label={t("markdownMode")}
+								data-editor-modes=""
+								density="compact"
+								value={[mode]}
+								onValueChange={([next]) => {
+									if (next && next !== mode && !refusePending()) setChosenMode(next);
+								}}
 							>
-								{!loaded.writable
-									? t("statusReadOnly")
-									: dirty
-										? t("statusModified")
-										: justSaved
-											? t("statusSaved")
-											: ""}
-							</output>
-						</div>
-
+								<SegmentedControl.Item value="source" data-editor-mode="source">
+									<CodeIcon size={16} /> {t("sourceMode")}
+								</SegmentedControl.Item>
+								<SegmentedControl.Item value="live" data-editor-mode="live">
+									<EditIcon size={16} /> {t("liveMode")}
+								</SegmentedControl.Item>
+							</SegmentedControl.Root>
+						)}
+						{!isMd && statusBar}
 						<div className={styles.headTools}>
-							{isMd && !markdownPreview ? (
-								<button
-									aria-pressed={prefs.livePreview}
-									className={styles.modeToggle}
-									data-editor-toggle-live=""
-									onClick={prefs.toggleLivePreview}
-									title={t("liveToggleTitle")}
-									type="button"
-								>
-									{t("liveToggleLabel")}
-								</button>
-							) : null}
-							{isMd ? (
-								<button
-									aria-pressed={markdownPreview}
-									className={styles.modeToggle}
-									data-editor-toggle-preview=""
-									onClick={() => {
-										if (!refusePending()) setMarkdownPreview((v) => !v);
-									}}
-									title={t("previewToggleTitle")}
-									type="button"
-								>
-									{t("previewToggleLabel")}
-								</button>
-							) : null}
-							<button
-								aria-pressed={prefs.lineWrap}
-								className={styles.modeToggle}
-								data-editor-toggle-wrap=""
-								onClick={prefs.toggleWrap}
-								title={t("wrapToggleTitle")}
-								type="button"
-							>
-								{t("wrapToggleLabel")}
-							</button>
-							<button
-								aria-pressed={prefs.vimMode}
-								className={styles.modeToggle}
-								data-editor-toggle-vim=""
-								data-editor-vim-badge={prefs.vimMode ? "" : undefined}
-								onClick={prefs.toggleVim}
-								title={t("vimToggleTitle")}
-								type="button"
-							>
-								{t("vimToggleLabel")}
-							</button>
-
-							<span aria-hidden="true" className={styles.dividerDot} />
-
-							{!markdownPreview ? (
-								<span data-editor-find="" style={{ display: "contents" }}>
-									<Button
-										className={styles.quiet}
-										density="compact"
-										hierarchy="tertiary"
-										onClick={() => cmHandleRef.current?.openFind()}
-									>
-										{t("searchButton")}
-									</Button>
-								</span>
-							) : null}
-
 							{sendTarget && (
 								<SendToAgent
 									compact
@@ -908,7 +750,7 @@ export function EditorFileViewer({
 									target={sendTarget}
 									context={() => {
 										const fileRef = t("shareFile", file.path);
-										if (markdownPreview || (isMd && prefs.livePreview)) return fileRef;
+										if (live) return fileRef;
 										const selected = cmHandleRef.current?.selectedExcerpt();
 										if (
 											!selected ||
@@ -978,53 +820,12 @@ export function EditorFileViewer({
 						</div>
 					) : null}
 
-					{isMd && markdownPreview ? (
-						<div className={styles.previewScroller}>
-							<MarkdownWorkspaceContext.Provider value={mdWorkspaceCtx}>
-								<div
-									className={styles.previewContent}
-									data-editor-markdown-preview=""
-									data-editor-prose={prefs.proseFont}
-									ref={(region) => {
-										// Files can keep this viewer mounted but hidden while another one shows.
-										region?.toggleAttribute(
-											"data-selectable",
-											Boolean(draft.trim()) && region.closest("[hidden]") === null,
-										);
-									}}
-								>
-									<EditableFrontmatterProperties
-										errors={[propertyError, propertyBoundary].filter(
-											(text): text is string => text !== undefined,
-										)}
-										markdown={draft}
-										onApply={applyProperty}
-										onBegin={(input) => {
-											if (!pending && client && loaded.writable && !busy && loadedTarget === target) {
-												setPending({ input, target, snapshot: loaded, source: draft, epoch: docEpoch });
-											}
-										}}
-										onCancel={cancelProperty}
-										onInput={(input) => {
-											setPending((current) => current && { ...current, input });
-											setPropertyError(undefined);
-											setPropertyBoundary(undefined);
-										}}
-										onInvalid={() => setPropertyError(t("frontmatterInvalidNative"))}
-										parsed={parsedFrontmatter}
-										pending={pending?.input ?? null}
-										writable={Boolean(client) && loaded.writable && !busy && loadedTarget === target}
-									/>
-									<Markdown
-										allowedTags={githubTags}
-										components={EDITOR_MARKDOWN_COMPONENTS}
-										text={parsedFrontmatter ? parsedFrontmatter.body : draft}
-										urlTransform={markdownUrlTransform}
-									/>
-								</div>
-							</MarkdownWorkspaceContext.Provider>
+					{live && (
+						<div className={styles.liveProperties} data-editor-live-properties="">
+							{properties}
 						</div>
-					) : (
+					)}
+					<div className={styles.buffer}>
 						<CodeMirrorShikiSurface
 							askedLine={line}
 							className={styles.cmHost}
@@ -1034,7 +835,9 @@ export function EditorFileViewer({
 							label={file.name}
 							language={language}
 							lineWrap={prefs.lineWrap}
-							livePreview={prefs.livePreview}
+							livePreview={live}
+							loadImage={loadImage}
+							propertyLines={live ? (parsedFrontmatter?.endLine ?? 0) : 0}
 							onChange={(next) => {
 								setDraft(next);
 								if (justSaved) setJustSaved(false);
@@ -1046,9 +849,10 @@ export function EditorFileViewer({
 							tabSize={prefs.tabSize}
 							valueRevision={docEpoch}
 							vimMode={prefs.vimMode}
-							writable={loaded.writable && !busy}
+							writable={loaded.writable && !busy && !pending}
 						/>
-					)}
+					</div>
+					{isMd && statusBar}
 				</>
 			) : null}
 		</div>
@@ -1231,12 +1035,4 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 			)}
 		</section>
 	);
-}
-
-/**
- * `FileViewer` implementation (`rcarmo.editor.markdown`) opening `.md` / `.mdx` directly
- * in rendered Workspace Markdown with relative link & relative image resolution.
- */
-export function EditorMarkdownFileViewer(props: FileViewerProps) {
-	return <EditorFileViewer {...props} initialPreview={true} />;
 }

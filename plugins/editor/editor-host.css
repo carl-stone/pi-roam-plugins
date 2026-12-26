@@ -2,11 +2,11 @@
  * Host layout & typography bridge for `rcarmo.editor`:
  * 1. Full-pane flex height for `[data-files-shown="rcarmo.editor.edit"]`.
  * 2. Exact `14px` (`0.875rem`, `var(--editor-font-size)`) consistent base font size across
- *    View (`[data-editor-markdown-preview]`, `[data-files-markdown]`), Edit (CodeMirror), and
+ *    Markdown (`[data-files-markdown]`), Edit (CodeMirror), and
  *    Source (`[data-files-shown="pi.files.text"]`) — zero fractional shrinkage on code or YAML lines.
  * 3. Default soft line wrapping + Shiki-aligned `CSS.highlights` YAML frontmatter syntax highlighting in Source.
  * 4. Obsidian-style Properties view (type icons, bold field names, formatted dates, rounded tag pills,
- *    and Elanor horizontal lines, no outer box) across both `rcarmo.editor` View and `pi.files.markdown`.
+ *    and Elanor horizontal lines, no outer box) across both `rcarmo.editor` Live preview and `pi.files.markdown`.
  */
 
 [data-files-shown="rcarmo.editor.edit"][data-files-shown="rcarmo.editor.edit"],
@@ -66,7 +66,7 @@ html:not([data-editor-line-wrap="false"]) [data-files-shown="pi.files.text"] [da
 
 /* Rendered Markdown typography: sans-serif default (`Niphra Sans`), switchable to serif (`Niphra Serif`),
  * sharing the exact `var(--editor-font-size, 0.875rem)` (`14px`) base with Edit and Source — including code blocks! */
-:is([data-editor-markdown-preview], [data-files-markdown]) {
+[data-files-markdown] {
 	--editor-prose-family: var(--primitive-font-family-sans-serif, "Niphra Sans", "Helvetica Neue", Arial, sans-serif);
 	--semantic-typography-primary: 400 var(--editor-font-size, 0.875rem) / 1.55 var(--editor-prose-family);
 	--semantic-typography-prose-primary-font-family: var(--editor-prose-family);
@@ -79,7 +79,7 @@ html:not([data-editor-line-wrap="false"]) [data-files-shown="pi.files.text"] [da
 	color: var(--semantic-color-text-primary);
 }
 
-html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-files-markdown]) {
+html[data-editor-prose-font="serif"] [data-files-markdown] {
 	--editor-prose-family: var(--primitive-font-family-serif, "Niphra Serif", Georgia, serif);
 }
 
@@ -88,18 +88,18 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-inline: var(--semantic-dimension-space-padding-medium);
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(p, ul, ol, li, blockquote, table, td, th) {
+[data-files-markdown] :is(p, ul, ol, li, blockquote, table, td, th) {
 	font-family: var(--editor-prose-family);
 	font-size: 1em;
 	line-height: 1.55;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(pre, code) {
+[data-files-markdown] :is(pre, code) {
 	font-size: 1em;
 	line-height: 1.5;
 }
 
-/* Obsidian-style Properties view in Rendered View (`rcarmo.editor` View & `pi.files.markdown`):
+/* Obsidian-style Properties in Live preview and `pi.files.markdown`:
  * type icons, bold field headers, formatted tabular dates, rounded tag pills, Elanor horizontal lines, zero box. */
 [data-editor-frontmatter] {
 	display: flex;
@@ -116,7 +116,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 
 [data-editor-frontmatter-row] {
 	display: grid;
-	grid-template-columns: minmax(8.5rem, 10.5rem) minmax(0, 1fr);
+	grid-template-columns: minmax(0, min(36%, 11rem)) minmax(0, 1fr);
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-medium);
 	min-block-size: 30px;
@@ -131,7 +131,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 [data-editor-frontmatter-key] {
 	display: inline-flex;
 	align-items: center;
-	gap: 7px;
+	gap: var(--semantic-dimension-space-gap-x-small);
 	margin: 0;
 	min-inline-size: 0;
 	color: var(--semantic-color-text-secondary);
@@ -173,14 +173,9 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	font-variant-numeric: tabular-nums;
 }
 
-[data-editor-frontmatter-calendar] {
-	flex: none;
-	display: inline-flex;
-	align-items: center;
-	color: var(--semantic-color-icon-secondary);
-}
-
 [data-editor-frontmatter-pills] {
+	min-inline-size: 0;
+	max-inline-size: 100%;
 	display: inline-flex;
 	flex-wrap: wrap;
 	align-items: center;
@@ -229,21 +224,33 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	min-inline-size: 0;
 }
 
-[data-editor-frontmatter-add-row] {
-	padding-block: 4px;
-}
-
 [data-editor-frontmatter-pending] {
-	display: flex;
 	flex: 1 1 100%;
-	flex-wrap: wrap;
+	min-inline-size: 0;
+	margin: 0;
+}
+[data-editor-frontmatter-controls] {
+	display: flex;
+	min-inline-size: 0;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-x-small);
-	min-inline-size: 0;
-	padding-block: 4px;
+}
+[data-editor-frontmatter-controls]:has([data-editor-frontmatter-native]) {
+	flex-wrap: wrap;
+}
+[data-editor-frontmatter-add-form] [role="combobox"] {
+	inline-size: 24px;
+	min-inline-size: 24px;
+	block-size: 24px;
+	justify-content: center;
+	padding-inline: var(--semantic-dimension-space-padding-x-small);
+	flex: none;
+	color: var(--semantic-color-icon-secondary);
+}
+[data-editor-frontmatter-key] input {
+	font-weight: 600;
 }
 
-[data-editor-frontmatter-confirm],
 [data-editor-frontmatter-notice],
 [data-editor-frontmatter-error] {
 	margin: 0;
@@ -254,15 +261,58 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 }
 
 [data-editor-frontmatter-error] {
+	grid-column: 1 / -1;
 	color: var(--semantic-color-text-negative);
 }
 
-[data-editor-frontmatter-confirm],
-[data-editor-frontmatter-pending] [data-editor-frontmatter-error] {
-	flex-basis: 100%;
+/* The labels still identify the current input and its neighbours while edits are paused. */
+[data-editor-frontmatter-structured]
+	:is([data-editor-frontmatter-label], [data-editor-frontmatter-edit], [data-editor-frontmatter-icon]):disabled {
+	opacity: 1;
+	color: var(--semantic-color-text-secondary);
+}
+[data-editor-frontmatter-row]:focus-within [data-editor-frontmatter-label]:disabled {
+	color: var(--semantic-color-text-primary);
 }
 
-@container editor-properties (width < 27rem) {
+[data-editor-frontmatter-item] {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+[data-editor-frontmatter-item-text] {
+	padding-inline: 0;
+}
+[data-editing-item] {
+	flex: 1 1 100%;
+}
+[data-editing-key] > :not(form),
+[data-editing-item] > button {
+	display: none;
+}
+[data-editor-frontmatter-value] > :is(a, span) {
+	min-inline-size: 0;
+	max-inline-size: 100%;
+}
+[data-editor-frontmatter-pending] > * {
+	max-inline-size: 100%;
+}
+
+[data-editor-frontmatter-value][data-editing-value] > :not(form) {
+	display: none;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-row] {
+	padding-block: 1px;
+	border-block-start: none;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-key] {
+	align-self: start;
+	min-block-size: 30px;
+}
+[data-editor-frontmatter-structured] [data-editor-frontmatter-icon] {
+	color: var(--semantic-color-icon-secondary);
+}
+
+@container editor-properties (width < 19rem) {
 	[data-editor-frontmatter-row] {
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--semantic-dimension-space-gap-x-small);
@@ -270,13 +320,13 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 }
 
 /* Heading hierarchy (`1.5em / 1.3em / 1.15em / 1.05em`) matched 1:1 with Edit & Live Preview. */
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(h1, h2, h3, h4, h5, h6) {
+[data-files-markdown] :is(h1, h2, h3, h4, h5, h6) {
 	color: var(--semantic-color-text-primary);
 	font-family: var(--editor-prose-family);
 	text-wrap: balance;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h1 {
+[data-files-markdown] h1 {
 	font-size: 1.5em;
 	line-height: 1.25;
 	font-weight: 700;
@@ -285,7 +335,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.08em 0.18em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h2 {
+[data-files-markdown] h2 {
 	font-size: 1.3em;
 	line-height: 1.28;
 	font-weight: 650;
@@ -294,7 +344,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.06em 0.14em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h3 {
+[data-files-markdown] h3 {
 	font-size: 1.15em;
 	line-height: 1.32;
 	font-weight: 630;
@@ -303,7 +353,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.05em 0.1em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h4 {
+[data-files-markdown] h4 {
 	font-size: 1.05em;
 	line-height: 1.36;
 	font-weight: 620;
@@ -311,7 +361,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.04em 0.08em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h5 {
+[data-files-markdown] h5 {
 	font-size: 1em;
 	line-height: 1.4;
 	font-weight: 600;
@@ -319,7 +369,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.04em 0.06em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h6 {
+[data-files-markdown] h6 {
 	font-size: 0.95em;
 	line-height: 1.4;
 	font-weight: 600;
@@ -328,44 +378,44 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	padding-block: 0.04em 0.06em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(h1, h2, h3, h4, h5, h6):first-child {
+[data-files-markdown] :is(h1, h2, h3, h4, h5, h6):first-child {
 	margin-block-start: 0;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h1 + * {
+[data-files-markdown] h1 + * {
 	margin-block-start: 0.48em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h2 + * {
+[data-files-markdown] h2 + * {
 	margin-block-start: 0.4em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h3 + * {
+[data-files-markdown] h3 + * {
 	margin-block-start: 0.34em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(h4, h5, h6) + * {
+[data-files-markdown] :is(h4, h5, h6) + * {
 	margin-block-start: 0.28em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h1 + h2 {
+[data-files-markdown] h1 + h2 {
 	margin-block-start: 0.55em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) h2 + h3 {
+[data-files-markdown] h2 + h3 {
 	margin-block-start: 0.48em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) p + p {
+[data-files-markdown] p + p {
 	margin-block-start: 0.8em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) li + li {
+[data-files-markdown] li + li {
 	margin-block-start: 0.22em;
 }
 
 /* Consistent symmetrical vertical padding & rhythm for figures, drawings, Pele/Mermaid diagrams, and images. */
-:is([data-editor-markdown-preview], [data-files-markdown])
+[data-files-markdown]
 	:is(
 		figure,
 		[data-editor-figure],
@@ -376,7 +426,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	margin-block: 1.4em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown])
+[data-files-markdown]
 	:is(
 		figure,
 		[data-editor-figure],
@@ -387,7 +437,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	margin-block-start: 0;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown])
+[data-files-markdown]
 	:is(
 		figure,
 		[data-editor-figure],
@@ -399,12 +449,12 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	margin-block-start: 1.4em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(figure[role="img"], figure:has(> svg)) {
+[data-files-markdown] :is(figure[role="img"], figure:has(> svg)) {
 	padding-block: 0.75em;
 	padding-inline: 0.25em;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) :is(figcaption, [data-editor-caption], table > caption) {
+[data-files-markdown] :is(figcaption, [data-editor-caption], table > caption) {
 	display: block;
 	margin-block-start: 0.5em;
 	padding-block: 0.1em 0.15em;
@@ -416,7 +466,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	caption-side: bottom;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown])
+[data-files-markdown]
 	:is(
 		figure,
 		[data-editor-figure],
@@ -434,7 +484,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	line-height: 1.45;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown])
+[data-files-markdown]
 	:is(
 		figure,
 		[data-editor-figure],
@@ -448,7 +498,7 @@ html[data-editor-prose-font="serif"] :is([data-editor-markdown-preview], [data-f
 	font-style: normal;
 }
 
-:is([data-editor-markdown-preview], [data-files-markdown]) table {
+[data-files-markdown] table {
 	font-variant-numeric: tabular-nums;
 	font-size: 1em;
 }
