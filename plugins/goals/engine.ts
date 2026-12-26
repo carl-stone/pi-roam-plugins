@@ -29,39 +29,47 @@ export interface LinkedPlanProgress {
 }
 
 /** Raw `rcarmo.plan` `readPlan` payload shape (`StructuredSessionPlanSchema`): there is no summary. */
-export interface RawLinkedPlan {
+interface RawLinkedPlan {
 	readonly adopted?: unknown;
 	readonly revision?: unknown;
 	readonly plan?: unknown;
 }
 
-/**
- * Derive progress from the Plan checklist itself. `readPlan` returns only
- * `plan[]` items with statuses; reading a `summary` field that does not exist
- * pinned `completed`/`percent` at 0, which killed goal auto-completion and
- * would trip a completed-step circuit breaker regardless of real progress.
- * Returns `null` (unknown, not zero) for a malformed payload.
- */
+type PlanItem = { readonly step: string; readonly status: "pending" | "in_progress" | "completed" };
+
+function isPlanItem(item: unknown): item is PlanItem {
+	if (!item || typeof item !== "object") return false;
+	const { step, status } = item as Partial<PlanItem>;
+	return (
+		typeof step === "string" &&
+		!!step.trim() &&
+		(status === "pending" || status === "in_progress" || status === "completed")
+	);
+}
+
+/** Derive progress from the checklist, and leave malformed data unknown. */
 export function deriveLinkedPlanProgress(raw: unknown): LinkedPlanProgress | null {
 	if (!raw || typeof raw !== "object") return null;
 	const { adopted, revision, plan } = raw as RawLinkedPlan;
-	if (!Array.isArray(plan)) return null;
-	const items = plan.filter(
-		(item): item is { readonly step?: unknown; readonly status?: unknown } =>
-			Boolean(item) && typeof item === "object",
-	);
-	if (items.length !== plan.length) return null;
-	const completed = items.filter((item) => item.status === "completed").length;
-	const total = items.length;
-	const nextItem =
-		items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status === "pending");
+	if (
+		typeof adopted !== "boolean" ||
+		typeof revision !== "number" ||
+		!Number.isSafeInteger(revision) ||
+		revision < 0 ||
+		!Array.isArray(plan) ||
+		!plan.every(isPlanItem)
+	)
+		return null;
+	const completed = plan.filter((item) => item.status === "completed").length;
+	const total = plan.length;
+	const next = plan.find((item) => item.status === "in_progress") ?? plan.find((item) => item.status === "pending");
 	return {
-		adopted: Boolean(adopted),
-		revision: Number.isFinite(Number(revision)) ? Math.max(0, Math.trunc(Number(revision))) : 0,
+		adopted,
+		revision,
 		completed,
 		total,
 		percent: total > 0 ? Math.round((completed / total) * 100) : 0,
-		nextStep: typeof nextItem?.step === "string" ? nextItem.step : null,
+		nextStep: next?.step ?? null,
 	};
 }
 
@@ -225,9 +233,9 @@ export function evaluateTurnBoundary(
 	// Check if `rcarmo.plan` made forward progress since the previous turn boundary.
 	let planProgressed = false;
 	if (plan?.adopted) {
-		if (plan.completed > doc.lastSeenPlanCompleted || plan.revision > doc.lastSeenPlanRevision) {
-			planProgressed = true;
-		}
+		planProgressed =
+			plan.completed > doc.lastSeenPlanCompleted ||
+			(ending === "answered" && plan.revision > doc.lastSeenPlanRevision);
 		doc.lastSeenPlanRevision = plan.revision;
 		doc.lastSeenPlanCompleted = plan.completed;
 
@@ -294,10 +302,9 @@ export function applyCheckpointMutation(
 	nowMs = Date.now(),
 ): void {
 	const progressMade = input.progressMade !== false;
-	if (progressMade) {
-		doc.turnCheckpointProgress = true;
-		doc.consecutiveNoProgress = 0;
-	}
+	// Keep provisional progress until the run actually answers. A failed run
+	// cannot clear the breaker merely by claiming progress in a checkpoint.
+	if (progressMade) doc.turnCheckpointProgress = true;
 	if (input.status !== undefined) {
 		doc.status = input.status;
 		doc.stopReason =

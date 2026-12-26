@@ -10,6 +10,9 @@ import {
 	ConversationBusy,
 	fauxAssistantMessage,
 	fauxToolCall,
+	LiveDoc,
+	type LiveState,
+	type RunEnd,
 } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import {
@@ -23,7 +26,7 @@ import {
 	sameGoalIdentity,
 	shouldPublishGoalSnapshot,
 } from "../contract.ts";
-import { admitGoalContinuation } from "../worker.ts";
+import { admitGoalContinuation, goalRunEnding } from "../worker.ts";
 
 it("enforces token/turn/time budgets, rcarmo.plan completion, and the 3-strike no-progress circuit breaker", () => {
 	const doc = emptyStoredGoalState();
@@ -157,7 +160,13 @@ it("derives linked Plan progress from plan[] statuses, not a nonexistent summary
 	// Malformed payloads are unknown, never a fabricated zero.
 	assert.equal(deriveLinkedPlanProgress(null), null);
 	assert.equal(deriveLinkedPlanProgress({ adopted: true }), null);
-	assert.equal(deriveLinkedPlanProgress({ plan: [{ step: "x" }, "junk"] }), null);
+	assert.equal(deriveLinkedPlanProgress({ adopted: true, revision: 1, plan: [{ step: "x" }, "junk"] }), null);
+	assert.equal(
+		deriveLinkedPlanProgress({ adopted: true, revision: 1, plan: [{ step: "x", status: "unknown" }] }),
+		null,
+	);
+	assert.equal(deriveLinkedPlanProgress({ adopted: "false", revision: 1, plan: [] }), null);
+	assert.equal(deriveLinkedPlanProgress({ adopted: true, revision: "1", plan: [] }), null);
 
 	// Derived completion drives goal auto-complete.
 	const doc = emptyStoredGoalState();
@@ -204,20 +213,37 @@ it("rechecks budgets, goal identity, and live-cell monotonicity", () => {
 	assert.equal(shouldPublishGoalSnapshot(5, 4), false);
 });
 
+it("honours aborts and failures after a model has answered", () => {
+	const answered: RunEnd = {
+		kind: "answered",
+		reason: "answer",
+		first: 1 as never,
+		last: 2 as never,
+		answer: 2 as never,
+		taskId: "run" as never,
+	};
+	assert.equal(goalRunEnding(answered), "answered");
+	assert.equal(goalRunEnding({ ...answered, cut: "aborted" }), "aborted");
+	assert.equal(goalRunEnding({ ...answered, cut: "faulted" }), "failed");
+	assert.equal(goalRunEnding({ kind: "unanswered", taskId: answered.taskId, reason: "no_model" }), "failed");
+});
+
 it("counts failed and aborted endings instead of leaving the goal active", () => {
 	const doc = emptyStoredGoalState();
 	doc.objective = "Survive errors";
 	doc.status = "active";
 	doc.startedAtMs = 0;
 	doc.budgets = { maxTokens: null, maxTurns: null, maxDurationMinutes: null };
-	doc.turnCheckpointProgress = true;
-	// A failed run's self-attested checkpoint progress does not clear strikes.
-	assert.equal(evaluateTurnBoundary(doc, 0, null, 1_000, { ending: "failed" }).shouldContinue, true);
-	assert.equal(doc.turnsUsed, 1);
-	assert.equal(doc.consecutiveNoProgress, 1);
-	assert.equal(evaluateTurnBoundary(doc, 0, null, 2_000, { ending: "failed" }).shouldContinue, true);
-	const tripped = evaluateTurnBoundary(doc, 0, null, 3_000, { ending: "failed" });
-	assert.equal(tripped.nextStatus, "blocked");
+	const failed = { ending: "failed" } as const;
+	const plan = { adopted: true, total: 3, completed: 0, percent: 0, nextStep: "First", revision: 1 };
+	for (let i = 1; i <= 3; i++) {
+		// Checkpoints and rewrites without new completed steps cannot clear a failed run's strike.
+		applyCheckpointMutation(doc, { note: "Trying again", progressMade: true }, null, i * 1_000);
+		const end = evaluateTurnBoundary(doc, 0, { ...plan, revision: i }, i * 1_000, failed);
+		assert.equal(doc.turnsUsed, i);
+		assert.equal(doc.consecutiveNoProgress, i);
+		assert.equal(end.nextStatus, i === 3 ? "blocked" : "active");
+	}
 	assert.match(doc.stopReason ?? "", /last run failed/);
 
 	// An aborted run counts the turn and pauses; it never auto-continues.
@@ -249,7 +275,7 @@ it("admission rechecks budgets, staleness, busyness, and model availability", as
 	const run = async (
 		doc: StoredGoalState,
 		overrides: {
-			whenBusy?: "followUp" | "reject";
+			live?: () => Partial<LiveState>;
 			admitError?: Error;
 			selectModel?: () => Promise<never>;
 			prepareModel?: () => Promise<boolean>;
@@ -265,9 +291,9 @@ it("admission rechecks budgets, staleness, busyness, and model availability", as
 						admitted.push(draft);
 					},
 				}),
-				snapshot: async () => doc,
-				commit: async (fn: (tx: { doc: () => Promise<StoredGoalState> }) => Promise<unknown>) =>
-					fn({ doc: async () => doc }),
+				snapshot: async (token: unknown) => (token === LiveDoc ? (overrides.live?.() ?? {}) : doc),
+				commit: async (fn: (tx: { doc: (token: unknown) => Promise<unknown> }) => Promise<unknown>) =>
+					fn({ doc: async (token) => (token === LiveDoc ? (overrides.live?.() ?? {}) : doc) }),
 			},
 		};
 		const result = await admitGoalContinuation(open as unknown as Parameters<typeof admitGoalContinuation>[0], {
@@ -277,7 +303,6 @@ it("admission rechecks budgets, staleness, busyness, and model availability", as
 			requestId: "req",
 			linkedPlan: null,
 			revision: 3,
-			whenBusy: overrides.whenBusy,
 			selectModel: overrides.selectModel ?? (async () => ({ kind: "current" }) as never),
 			prepareModel: overrides.prepareModel ?? (async () => true),
 		});
@@ -330,9 +355,23 @@ it("admission rechecks budgets, staleness, busyness, and model availability", as
 
 	// Idle-only admission racing a starting turn declines quietly.
 	const busy = makeDoc();
-	const declined = await run(busy, { whenBusy: "reject", admitError: new ConversationBusy(1 as never) });
+	const declined = await run(busy, { admitError: new ConversationBusy(1 as never) });
 	assert.equal(declined.result, null);
 	assert.equal(busy.status, "active");
+
+	// If another run starts during model selection, leave it in charge, even if selection found no model.
+	const raced = makeDoc();
+	let running = false;
+	const racedResult = await run(raced, {
+		live: () => (running ? { run: {} as never } : {}),
+		selectModel: async () => {
+			running = true;
+			return { kind: "unavailable" } as never;
+		},
+	});
+	assert.equal(racedResult.result, null);
+	assert.equal(racedResult.admitted.length, 0);
+	assert.equal(raced.status, "active");
 
 	// No eligible model blocks instead of dispatching.
 	const noModel = makeDoc();

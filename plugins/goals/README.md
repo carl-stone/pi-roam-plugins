@@ -18,7 +18,9 @@ Use **Send to Agent** to review and send the saved objective, status and turn co
 
 ## Check why work stopped
 
-After every run ends — normally, at the output limit, or with an error — Goals checks the active goal before sending a follow-up to the same conversation. Length and error endings count as turns, so repeated failures trip the limits below instead of stalling. Aborting a turn pauses the goal; resume it when you want work to continue. The message includes the objective, any acceptance criteria and the next step from the session’s Plan, if available.
+When a run ends, Goals checks the active goal and starts another turn only if the conversation is idle. If another turn has already started, Goals waits for that turn’s end instead of queuing a duplicate. Output limits and errors after a model request count as turns. A failure before the first model request blocks an active goal in the main conversation without attributing the turn to it. An operator abort stops automatic continuation, including an abort after the answer while the harness is still closing the run.
+
+Each continuation includes the objective, acceptance criteria and the next step from the session’s Plan, if available.
 
 ```mermaid
 ---
@@ -39,7 +41,7 @@ sender kind=plugin`"]
 
 - `complete`: The agent marks the goal complete in a checkpoint, or all steps in the adopted Plan are complete. When Plan (`rcarmo.plan`) is available, Goals reads its `SessionPlan` checklist directly.
 - `budget_limited`: The agent has reached a limit. Goals counts input, output and cache writes. It checks limits between turns, so a turn can exceed a token or time limit.
-- `blocked`: The agent marks a checkpoint as blocked, no model is available, or three consecutive turns show no progress. The first turn after activation counts as progress. Revising the Plan, completing more steps or recording progress in a checkpoint clears the strikes.
+- `blocked`: The agent marks a checkpoint as blocked, no model is available, or three consecutive turns show no progress. For a turn that answers, a Plan revision or progress checkpoint can clear the strikes. A failed turn needs a newly completed Plan step. If a linked Plan read fails, it leaves the strike count unchanged.
 
 **Pause** and **Stop** prevent further follow-ups. Neither cancels work already queued or running, and a queued follow-up can still run once after you pause. **Resume** clears the strikes but keeps the counters and original start time, including time spent paused, and starts immediately if the conversation is idle. Budgets are rechecked before each follow-up is queued, so resuming a goal that already reached a limit returns it to `budget_limited`; edit the goal before continuing.
 

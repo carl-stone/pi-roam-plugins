@@ -21,10 +21,11 @@ import {
 	testServer,
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
-import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { CODEMODE_TOOL_NAME, configure, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { SessionPlan } from "../../plan/contract.ts";
 import { formatGoalModelLabel, GoalsService, SessionGoal } from "../contract.ts";
-import { selectContinuationModel } from "../worker.ts";
+import { SessionGoalDoc, selectContinuationModel } from "../worker.ts";
 
 const faux = ids.model("faux-1");
 const reasoning = ids.model("faux-thinking");
@@ -374,6 +375,116 @@ it("admits on idle activate/resume and continues after a length ending", async (
 				await waitForBudget(harness, test.signal);
 				transcript = JSON.stringify((await conversation.context(context)).messages);
 				assert.match(transcript, /Autonomous Goal Continuation.*Resume start/);
+
+				// With Plan absent, the breaker still counts quiet runs. It must not
+				// mistake a missing plugin for a linked checklist which timed out.
+				harness.respond(Array.from({ length: 5 }, () => () => fauxAssistantMessage("No progress to report.")));
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "No linked checklist", maxTurns: 8 }, call);
+				}, context);
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(10_000)]);
+				let stalled = await readGoal(harness);
+				while (stalled.status === "active" && !signal.aborted) {
+					await delay(20);
+					stalled = await readGoal(harness);
+				}
+				assert.equal(stalled.status, "blocked");
+				assert.equal(stalled.turnsUsed, 4);
+				assert.equal(stalled.linkedPlan, null);
+			} finally {
+				await harness.close(context);
+			}
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("stops a goal if the main run fails before a model request", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "goals-no-request-"));
+	try {
+		const plugin = await stagePlugin(isolated, "goals");
+		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+		try {
+			const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES] }, context);
+			try {
+				const open = await harness.harness(context);
+				const conversation = await open.durable.root(context);
+				await open.durable.commit(async (tx) => {
+					// Simulate resuming a previously saved goal after the model went away.
+					await configure(tx, conversation.id, { model: null });
+					const doc = await tx.doc(SessionGoalDoc);
+					doc.status = "active";
+					doc.objective = "Stop before making a request";
+					doc.startedAtMs = Date.now();
+					doc.revision = 1;
+				}, context);
+				const end = await harness.ask("Try an ordinary turn", context);
+				assert.equal(end.status, "unanswered");
+				if (end.status === "unanswered") assert.equal(end.reason, "no_model");
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(8_000)]);
+				let goal = await readGoal(harness);
+				while (goal.status === "active" && !signal.aborted) {
+					await delay(20);
+					goal = await readGoal(harness);
+				}
+				assert.equal(goal.status, "blocked");
+				assert.equal(goal.turnsUsed, 0);
+				assert.match(goal.stopReason ?? "", /before the first model request/);
+				await conversation.waitForIdle(withAbortSignal(signal, context));
+			} finally {
+				await harness.close(context);
+			}
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("uses the Plan worker’s real checklist to complete a goal", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "goals-checklist-"));
+	try {
+		const goals = await stagePlugin(isolated, "goals");
+		const plan = await stagePlugin(isolated, "plan");
+		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+		try {
+			const harness = await testHarness(server, { plugins: [goals, plan, TEST_PLACES] }, context);
+			try {
+				await harness.host.root(async (call) => {
+					const linked = await call.get(SessionPlan, { session: harness.session });
+					assert.ok(linked.update);
+					const saved = await linked.update({ plan: [{ step: "Verify output", status: "completed" }] }, call);
+					assert.equal(saved.ok, true);
+				}, context);
+				let requests = 0;
+				harness.respond([
+					() => {
+						requests += 1;
+						return fauxAssistantMessage("Checked the output.");
+					},
+				]);
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Verify the output", maxTurns: 4 }, call);
+				}, context);
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(10_000)]);
+				let goal = await readGoal(harness);
+				while (goal.status === "active" && !signal.aborted) {
+					await delay(20);
+					goal = await readGoal(harness);
+				}
+				assert.equal(goal.status, "complete");
+				assert.equal(goal.linkedPlan?.completed, 1);
+				assert.equal(goal.linkedPlan?.percent, 100);
+				assert.equal(goal.turnsUsed, 1);
+				assert.equal(requests, 1);
 			} finally {
 				await harness.close(context);
 			}

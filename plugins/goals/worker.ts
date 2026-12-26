@@ -10,15 +10,11 @@ import {
 	type Host,
 	invalid,
 	lit,
-	method,
 	obj,
 	opt,
 	type PiRoamPrincipal,
-	plugin,
-	Session,
-	SessionId,
+	type SessionId,
 	str,
-	unknown,
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
@@ -34,6 +30,8 @@ import {
 	GenerationTask,
 	hook,
 	LiveDoc,
+	type LiveState,
+	type RunEnd,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -45,6 +43,7 @@ import {
 	SessionSettings,
 	Shows,
 } from "@earendil-works/pi-roam/v1/worker/harness";
+import { SessionPlan } from "../../shared/plan-contract.ts";
 import {
 	applyCheckpointMutation,
 	budgetLimitReason,
@@ -69,21 +68,6 @@ import {
 } from "./contract.ts";
 import { goalsPlugin } from "./plugin.ts";
 
-/** Loose-coupled remote descriptor for `rcarmo.plan.session-plan` (zero runtime sibling package dependency). */
-const RemoteSessionPlan = plugin("rcarmo.plan").remote("session-plan", {
-	version: 1,
-	params: { session: SessionId },
-	hostAddress: ({ session }) => Session({ session }),
-	admission: obj({}),
-	state: {},
-	methods: {
-		readPlan: method(obj({}), unknown()),
-	},
-	ticks: {
-		read: { gives: ["readPlan"] },
-	},
-});
-
 export const SessionGoalDoc = defineDoc<StoredGoalState>({
 	kind: "rcarmo.goals.session",
 	version: 1,
@@ -106,18 +90,24 @@ function linkedPlanOf(read: LinkedPlanRead): LinkedPlanProgress | null {
 async function readLinkedPlan(
 	workerHost: Host<PiRoamPrincipal>,
 	session: SessionId,
-	_ctx?: Context,
+	ctx: Context,
 ): Promise<LinkedPlanRead> {
+	const deadline = AbortSignal.timeout(80);
+	const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
+	let reading = false;
 	try {
-		const fastCtx = withAbortSignal(AbortSignal.timeout(80), BACKGROUND_CONTEXT);
+		const fastCtx = withAbortSignal(signal, BACKGROUND_CONTEXT);
 		const raw = await workerHost.root(async (root) => {
-			const planSvc = await root.get(RemoteSessionPlan, { session });
-			return planSvc.readPlan ? planSvc.readPlan({}, root) : null;
+			const planSvc = await root.get(SessionPlan, { session });
+			if (!planSvc.readPlan) return null;
+			reading = true;
+			return planSvc.readPlan({}, root);
 		}, fastCtx);
-		return deriveLinkedPlanProgress(raw);
-	} catch (error) {
-		const name = error instanceof Error ? error.name : "";
-		return name === "TimeoutError" || name === "AbortError" ? "unknown" : null;
+		return raw === null ? null : (deriveLinkedPlanProgress(raw) ?? "unknown");
+	} catch {
+		// Plan is optional. When it cannot bind, there is no linked checklist;
+		// a failed read from an available Plan must not look like zero progress.
+		return reading || ctx.abortSignal?.aborted ? "unknown" : null;
 	}
 }
 
@@ -185,6 +175,22 @@ export async function selectContinuationModel(options: {
 
 type Conversation = NonNullable<Awaited<ReturnType<OpenHarness["durable"]["conversation"]>>>;
 
+type RunEnding = "answered" | "failed" | "aborted" | "fresh";
+
+export function goalRunEnding(end: RunEnd): RunEnding {
+	if (end.kind === "answered") {
+		if (end.cut === "aborted") return "aborted";
+		return end.cut === undefined ? "answered" : "failed";
+	}
+	if (end.reason === "aborted") return "aborted";
+	if (end.reason === "nothing_to_answer" || end.reason === "reset") return "fresh";
+	return end.reason === "turn_limit" ? "answered" : "failed";
+}
+
+function isIdle(live: Pick<LiveState, "run" | "compactions"> | undefined): boolean {
+	return live?.run === undefined && (live?.compactions?.length ?? 0) === 0;
+}
+
 export async function admitGoalContinuation(
 	open: OpenHarness,
 	args: {
@@ -194,13 +200,6 @@ export async function admitGoalContinuation(
 		readonly session: SessionId;
 		readonly linkedPlan: LinkedPlanProgress | null;
 		readonly revision: number;
-		/**
-		 * `followUp` queues behind a running turn (turn-boundary admission);
-		 * `reject` admits only into an idle conversation (activate/resume),
-		 * so a busy conversation's own turn boundary stays in charge and no
-		 * duplicate continuation is queued.
-		 */
-		readonly whenBusy?: "followUp" | "reject";
 		readonly selectModel: (
 			conversation: Conversation,
 			rejected: readonly ModelChoice[],
@@ -209,9 +208,13 @@ export async function admitGoalContinuation(
 	},
 ): Promise<SessionGoalSnapshot | null> {
 	const { convId, prompt, requestId, session, linkedPlan, revision, selectModel, prepareModel } = args;
-	const whenBusy = args.whenBusy ?? "followUp";
 	const conv = await open.durable.conversation(convId, BACKGROUND_CONTEXT);
 	if (!conv || open.closing) return null;
+	const [current, live] = await Promise.all([
+		open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT),
+		open.durable.snapshot(LiveDoc, convId, BACKGROUND_CONTEXT),
+	]);
+	if (open.closing || current?.status !== "active" || current.revision !== revision || !isIdle(live)) return null;
 
 	// Budget recheck before model selection: tokens charged since the
 	// boundary evaluation, or time elapsed while queued, may already have
@@ -219,7 +222,8 @@ export async function admitGoalContinuation(
 	const transitionIfBudgetLimited = async (): Promise<SessionGoalSnapshot | null> =>
 		open.durable.commit(async (tx) => {
 			const doc = await tx.doc(SessionGoalDoc);
-			if (doc.status !== "active" || doc.revision !== revision) return null;
+			if (doc.status !== "active" || doc.revision !== revision || !isIdle(await tx.doc(LiveDoc, convId)))
+				return null;
 			const limit = budgetLimitReason(doc);
 			if (limit === null) return null;
 			doc.status = "budget_limited";
@@ -242,8 +246,12 @@ export async function admitGoalContinuation(
 			break;
 		}
 		// Check before changing Pi Roam's conversation settings and again before admitting any input.
-		const before = await open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT);
-		if (open.closing || before?.status !== "active" || before.revision !== revision) return null;
+		const [before, currentRun] = await Promise.all([
+			open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT),
+			open.durable.snapshot(LiveDoc, convId, BACKGROUND_CONTEXT),
+		]);
+		if (open.closing || before?.status !== "active" || before.revision !== revision || !isIdle(currentRun))
+			return null;
 		if (budgetLimitReason(before) !== null) return transitionIfBudgetLimited();
 		if (await prepareModel(conv, selected.choice)) {
 			model = selected;
@@ -257,7 +265,8 @@ export async function admitGoalContinuation(
 	try {
 		return await open.durable.commit(async (tx) => {
 			const doc = await tx.doc(SessionGoalDoc);
-			if (doc.status !== "active" || doc.revision !== revision) return null;
+			if (doc.status !== "active" || doc.revision !== revision || !isIdle(await tx.doc(LiveDoc, convId)))
+				return null;
 			// Final budget recheck in the admission commit itself: a limit
 			// crossed during model selection must not queue another turn.
 			const limit = budgetLimitReason(doc);
@@ -282,13 +291,13 @@ export async function admitGoalContinuation(
 					thinkingLevel: model.choice.thinking,
 				});
 			}
-			await conv.admit(tx, { ...draft, whenBusy, requestId });
+			await conv.admit(tx, { ...draft, whenBusy: "reject", requestId });
 			return null;
 		}, BACKGROUND_CONTEXT);
 	} catch (error) {
 		// Idle-only admission raced a turn starting: that turn's boundary
 		// evaluation owns the next continuation.
-		if (whenBusy === "reject" && error instanceof ConversationBusy) return null;
+		if (error instanceof ConversationBusy) return null;
 		throw error;
 	}
 }
@@ -437,7 +446,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
 						doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
 						doc.turnCheckpointProgress = true;
-						doc.startedAtMs = nowMs;
+						doc.startedAtMs = Math.max(nowMs, (doc.startedAtMs ?? 0) + 1);
 						doc.updatedAtMs = nowMs;
 						doc.revision += 1;
 					},
@@ -452,20 +461,24 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const checkpointTool = defineTool({
 			name: "rcarmo__goals__goal__checkpoint",
 			description:
-				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), resetting the consecutive no-progress strike counter when progress is made.",
+				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), counting progress once the run answers.",
 			parameters: CheckpointGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (input, api, context) => {
 				const open = await requireOpen(context);
+				let activated = false;
 				const snap = await mutateAndNotify(
 					open,
 					runtime.value.host,
 					session,
-					(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now()),
+					(doc, plan) => {
+						activated = doc.status !== "active" && input.status === "active";
+						applyCheckpointMutation(doc, input, plan, Date.now());
+					},
 					context,
 					api.conversationId,
 				);
-				adoptRunGoal(api.conversationId, snap);
+				if (activated) adoptRunGoal(api.conversationId, snap);
 				return answered(snap);
 			},
 		});
@@ -502,12 +515,14 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (_args, api, context) => {
 				const open = await requireOpen(context);
+				let activated = false;
 				const snap = await mutateAndNotify(
 					open,
 					runtime.value.host,
 					session,
 					(doc) => {
 						if (doc.objective.trim()) {
+							activated = doc.status !== "active";
 							doc.status = "active";
 							doc.stopReason = null;
 							doc.consecutiveNoProgress = 0;
@@ -518,7 +533,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					context,
 					api.conversationId,
 				);
-				adoptRunGoal(api.conversationId, snap);
+				if (activated) adoptRunGoal(api.conversationId, snap);
 				return answered(snap);
 			},
 		});
@@ -589,17 +604,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				),
 		});
 
-		const dispatchContinuation = async (
-			snap: SessionGoalSnapshot,
-			convId: ConversationId,
-			whenBusy: "followUp" | "reject",
-		): Promise<void> => {
+		const dispatchContinuation = async (snap: SessionGoalSnapshot, convId: ConversationId): Promise<void> => {
 			const open = harness.value;
 			if (!open || open.closing || snap.status !== "active") return;
-			if (whenBusy === "reject") {
-				const live = await open.durable.snapshot(LiveDoc, convId, BACKGROUND_CONTEXT);
-				if (live?.run !== undefined || (live?.compactions?.length ?? 0) > 0) return;
-			}
 			const linkedPlan = snap.linkedPlan;
 			const result = await admitGoalContinuation(open, {
 				convId,
@@ -608,7 +615,6 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				session,
 				linkedPlan,
 				revision: snap.revision,
-				whenBusy,
 				selectModel: async (conversation, rejected) => {
 					const withDeadline = () => withAbortSignal(AbortSignal.timeout(1_000), BACKGROUND_CONTEXT);
 					return selectContinuationModel({
@@ -679,50 +685,59 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			const open = harness.value;
 			if (!open || open.closing || snap.status !== "active") return;
 			const target = convId ?? (await open.durable.root(BACKGROUND_CONTEXT)).id;
-			await dispatchContinuation(snap, target, "reject");
+			await dispatchContinuation(snap, target);
 		};
 
-		type RunEnding = "answered" | "failed" | "aborted" | "fresh";
-
-		const handleRunEnd = async (convId: ConversationId, ending: RunEnding, identity: GoalIdentity | null) => {
+		const handleRunEnd = async (
+			convId: ConversationId,
+			ending: RunEnding,
+			identity: GoalIdentity | null | undefined,
+		) => {
 			const open = harness.value;
 			if (!open || open.closing) return;
+			// With no first model request (for example no model resolved), we cannot
+			// safely attribute a turn. In the main conversation block, without billing
+			// a replacement goal or retrying for free. Do not recover another conversation.
+			const untrackedFailure = identity === undefined && ending === "failed";
+			const observed = untrackedFailure ? await open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT) : null;
+			if (
+				untrackedFailure &&
+				(!observed || observed.status !== "active" || (await open.durable.root(BACKGROUND_CONTEXT)).id !== convId)
+			)
+				return;
 			const linkedPlan = await readLinkedPlan(runtime.value.host, session, BACKGROUND_CONTEXT);
 
-			let action: "continue" | "fresh" | null = null;
-			const snap = await open.durable.commit(async (tx) => {
+			const result = await open.durable.commit(async (tx) => {
 				const doc = await tx.doc(SessionGoalDoc);
 				if (doc.status !== "active") return null;
-				if (ending !== "fresh" && sameGoalIdentity(identity, doc)) {
-					// Response tokens were charged as they landed; the boundary
-					// counts the turn and checks plan, budgets, and breaker for
-					// every ending — stop, length, error, and abort alike.
-					const outcome = evaluateTurnBoundary(doc, 0, linkedPlanOf(linkedPlan), Date.now(), {
+				let shouldContinue = false;
+				if (untrackedFailure) {
+					if (doc.revision !== observed?.revision || !isIdle(await tx.doc(LiveDoc, convId))) return null;
+					doc.status = "blocked";
+					doc.stopReason = "Run failed before the first model request; check the session model and resume.";
+					doc.revision += 1;
+					doc.updatedAtMs = Date.now();
+				} else if (ending !== "fresh" && sameGoalIdentity(identity, doc)) {
+					shouldContinue = evaluateTurnBoundary(doc, 0, linkedPlanOf(linkedPlan), Date.now(), {
 						ending,
 						planUnknown: linkedPlan === "unknown",
-					});
-					if (outcome.shouldContinue) action = "continue";
+					}).shouldContinue;
 				} else if (ending === "aborted") {
-					// The goal was activated or replaced during a run the
-					// operator then aborted: do not charge that run to it, and
-					// do not auto-start work behind an abort. Resume admits it.
+					// A replacement goal never inherits the cancelled run's costs.
 					doc.status = "paused";
 					doc.stopReason = "Turn aborted; resume the goal to continue.";
 					doc.revision += 1;
 					doc.updatedAtMs = Date.now();
 				} else {
-					// Activated or replaced during this run (or the run never
-					// reached the model): the old run is not charged to the new
-					// goal; admit it fresh if the conversation is now idle.
-					action = "fresh";
+					// A newly activated or replacement goal gets a fresh turn if idle.
+					shouldContinue = true;
 				}
-				return toSnapshot(session, doc, linkedPlan);
+				return { snap: toSnapshot(session, doc, linkedPlan), shouldContinue };
 			}, BACKGROUND_CONTEXT);
 
-			if (!snap) return;
-			coordinator.notify(snap);
-			if (action === "continue") await dispatchContinuation(snap, convId, "followUp");
-			else if (action === "fresh") await dispatchContinuation(snap, convId, "reject");
+			if (!result) return;
+			coordinator.notify(result.snap);
+			if (result.shouldContinue) await dispatchContinuation(result.snap, convId);
 		};
 
 		const extension = defineExtension({
@@ -805,21 +820,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					},
 					onRunEnd(end, api) {
 						const key = String(api.conversationId);
-						const identity = runGoalIdentity.get(key) ?? null;
+						const identity = runGoalIdentity.get(key);
 						runGoalIdentity.delete(key);
-						// `onRunEnd` is the one boundary every run reaches:
-						// answered (stop/length/terminate), failed (error, no
-						// model, faulted), or aborted — an abort may never
-						// reach `afterResponse` at all.
-						const ending: RunEnding =
-							end.kind === "answered" || end.reason === "turn_limit"
-								? "answered"
-								: end.reason === "aborted"
-									? "aborted"
-									: end.reason === "nothing_to_answer" || end.reason === "reset"
-										? "fresh"
-										: "failed";
-						void handleRunEnd(api.conversationId, ending, identity).catch(() => {});
+						void handleRunEnd(api.conversationId, goalRunEnding(end), identity).catch(() => {});
 					},
 				}),
 			],
@@ -843,12 +846,15 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			// delayed refresh must not overwrite a newer mutation, and a
 			// mutation during a refresh must not be missed.
 			let notifySeq = 0;
+			let nextRead = 0;
+			let publishedRead = 0;
 			const publish = (snap: SessionGoalSnapshot) => {
 				if (shouldPublishGoalSnapshot(cell.value.revision, snap.revision)) cell.set(snap);
 			};
 
 			const refreshCell = async (ctx: Context): Promise<SessionGoalSnapshot> => {
 				const seqAtStart = notifySeq;
+				const read = ++nextRead;
 				const open = await requireOpen(ctx);
 				const [doc, linkedPlan] = await Promise.all([
 					open.durable.snapshot(SessionGoalDoc, ctx),
@@ -859,8 +865,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				// mutation's notification already published a newer snapshot.
 				// Equal revision is allowed here so a fresh Plan read still
 				// reaches the cell when the goal itself has not changed.
-				if (notifySeq === seqAtStart && snap.revision >= cell.value.revision) cell.set(snap);
-				return snap;
+				const current = cell.value;
+				if (notifySeq === seqAtStart && snap.revision >= current.revision && read > publishedRead) {
+					publishedRead = read;
+					cell.set(linkedPlan === "unknown" ? { ...snap, linkedPlan: current.linkedPlan } : snap);
+				}
+				return cell.value;
 			};
 
 			self.onLive(async (ctx) => {
@@ -923,7 +933,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 							doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
 							doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
 							doc.turnCheckpointProgress = true;
-							doc.startedAtMs = nowMs;
+							doc.startedAtMs = Math.max(nowMs, (doc.startedAtMs ?? 0) + 1);
 							doc.updatedAtMs = nowMs;
 							doc.revision += 1;
 						},
