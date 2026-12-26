@@ -444,6 +444,23 @@ it("only requests an approved HTTPS URL with bounded JSON and never follows a re
 	assert.deepEqual(result, { depth: 42 });
 	for (const body of ['{"token":"example"}', JSON.stringify("x".repeat(65536)), "plain"])
 		await assert.rejects(readEndpoint(url, "example", signal, async () => respond(200, body)));
+	let cancelled = false;
+	await assert.rejects(
+		readEndpoint(url, "", signal, async () => ({
+			status: 200,
+			contentLength: null,
+			chunks: (async function* () {
+				yield new Uint8Array(32 * 1024);
+				yield new Uint8Array(33 * 1024);
+			})(),
+			cancel() {
+				cancelled = true;
+			},
+		})),
+		/Response too large/,
+	);
+	assert.equal(cancelled, true);
+
 	// Redirects are refused, not followed to a second (unchecked) destination.
 	await assert.rejects(readEndpoint(url, "example", signal, async () => respond(302, "{}")));
 });
