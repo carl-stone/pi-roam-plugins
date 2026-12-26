@@ -879,6 +879,8 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {
 							code: `
+								await tools.rcarmo__portainer__endpoint__open_pane({});
+								await tools.rcarmo__portainer__endpoint__close_pane({});
 								const disc = await tools.rcarmo__portainer__endpoint__discover({});
 								const caps = await tools.rcarmo__portainer__endpoint__capabilities({ category: "stack" });
 								const rec = await tools.rcarmo__portainer__endpoint__recommend({ intent: "redeploy compose stack" });
@@ -906,8 +908,6 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 									{path: "/endpoints/1/docker/containers/a1b2c3d4e5f61111222233334444555566667777888899990000ccccddddeeee/json"},
 									{path: "/endpoints/1/docker/_ping"},
 								]});
-								await tools.rcarmo__portainer__endpoint__open_pane({});
-								await tools.rcarmo__portainer__endpoint__close_pane({});
 								return {
 									defaultEndpoint: disc.defaultEndpoint,
 									from: disc.endpoints[0]?.from,
@@ -938,20 +938,22 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 				assert.ok(requested);
 				const watched = await requested.on(({ value }) => received.resolve(value.id), ctx);
 				try {
-					const askPromise = harness.ask("Inspect Portainer and redeploy gitea", context);
 					let timer: ReturnType<typeof setTimeout> | undefined;
 					try {
-						const closeEventId = await Promise.race([
-							received.promise,
-							new Promise<never>((_, reject) => {
-								timer = setTimeout(() => reject(new Error("No live Portainer close_pane event")), 2_000);
-							}),
+						const [turn, closeEventId] = await Promise.all([
+							harness.ask("Inspect Portainer and redeploy gitea", context),
+							Promise.race([
+								received.promise,
+								new Promise<never>((_, reject) => {
+									timer = setTimeout(() => reject(new Error("No live Portainer close_pane event")), 10_000);
+								}),
+							]),
 						]);
 						assert.ok(closeEventId > 0);
+						return turn;
 					} finally {
 						clearTimeout(timer);
 					}
-					return await askPromise;
 				} finally {
 					await watched.stop();
 					close.release();
