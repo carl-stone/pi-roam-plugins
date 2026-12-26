@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { Marked } from "marked";
 
 const REPO_SOURCE = "git:github.com/rcarmo/pi-roam-plugins";
 const SITE_BASE = "https://rcarmo.github.io/pi-roam-plugins";
@@ -138,22 +139,15 @@ function detectFacets(pluginDir: string): string[] {
 
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 const SINGLE_WORD_SLUG_RE = /^[a-z][a-z0-9]*$/;
-const RAW_HTML_TAG_RE =
-	/<\/?(?:picture|source|img|div|span|p|a|details|summary|table|thead|tbody|tr|td|th|br|hr|script|style|iframe|svg|math|form|object|base|meta|link|embed|input|button|video|audio|title|head|body|html)\b/i;
+const commonMark = new Marked();
 
-/**
- * Pi Roam's `<Markdown>` renderer on the Plugins page renders pure CommonMark without
- * raw HTML pass-through (raw `<picture>` / `<img>` tags display as literal text).
- */
+/** Reject raw HTML at the token boundary, without treating code or autolinks as markup. */
 export function assertPureCommonMark(markdown: string, label: string): void {
-	const withoutFences = markdown.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "");
-	const withoutInlineCode = withoutFences.replace(/`[^`\n]+`/g, "");
-	const match = RAW_HTML_TAG_RE.exec(withoutInlineCode);
-	if (match) {
-		throw new Error(
-			`${label}: raw HTML (${match[0]}...) is not supported in Pi Roam plugin Markdown; use pure CommonMark`,
-		);
-	}
+	commonMark.walkTokens(commonMark.lexer(markdown), (token) => {
+		if (token.type === "html") {
+			throw new Error(`${label}: raw HTML is not supported in Pi Roam plugin Markdown; use pure CommonMark`);
+		}
+	});
 }
 
 function normalizePerson(raw: RawPersonSpec, contextLabel: string): CatalogPerson {

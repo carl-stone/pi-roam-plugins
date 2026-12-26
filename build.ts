@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { marked } from "marked";
+import { Renderer } from "marked";
 import { render as renderPele } from "pele";
 import {
 	DARK_ICON_THEME,
@@ -27,8 +27,8 @@ import {
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { CATALOG_COLOURS, CATALOG_FONTS, publishCatalogFonts } from "./scripts/lib/catalog-theme.ts";
 import { OG_HEIGHT, OG_WIDTH, type SocialCard, writeSocialCards } from "./scripts/lib/social-cards.ts";
-import { escapeRawHtml, sanitizeHtml } from "./scripts/lib/sanitize-html.ts";
 import { collectComponents, publishExamples } from "./scripts/site/components.ts";
+import { catalogMarkdown } from "./scripts/site/markdown.ts";
 import { componentPage, designPage } from "./scripts/site/pages.ts";
 import type { Catalog, CatalogEntry, CatalogPerson } from "./scripts/sync-catalog.ts";
 
@@ -76,7 +76,7 @@ function inlineIcon(slug: string, size: number, cls = "icon-svg"): string {
 
 /** Rewrites site-absolute asset URLs to relative paths and wraps Markdown tables in `.table-wrap`. */
 function postProcessMarkdownHtml(html: string, rootRel: string): string {
-	return sanitizeHtml(html)
+	return html
 		.replaceAll(`${SITE_URL}/assets/`, `${rootRel}assets/`)
 		.replace(/<table>([\s\S]*?)<\/table>/g, '<div class="table-wrap"><table>$1</table></div>');
 }
@@ -84,13 +84,8 @@ function postProcessMarkdownHtml(html: string, rootRel: string): string {
 const diagramFontSize = 14;
 let diagramCounter = 0;
 
-marked.use({
+catalogMarkdown.use({
 	renderer: {
-		// Plugin Markdown is pure CommonMark: raw HTML renders as visible text,
-		// never as markup, on the catalog site (as on Pi Roam's Plugins page).
-		html(token) {
-			return escapeRawHtml(token.text);
-		},
 		image(token) {
 			// READMEs stay CommonMark. A paired 2× capture can follow the reader's scheme on the site.
 			const prefix = `${SITE_URL}/assets/screenshots/`;
@@ -102,7 +97,7 @@ marked.use({
 			const png = readFileSync(join(OUT, "assets/screenshots", file));
 			const width = Math.round(png.readUInt32BE(16) / 2);
 			const height = Math.round(png.readUInt32BE(20) / 2);
-			const image = marked.Renderer.prototype.image.call(this, token);
+			const image = Renderer.prototype.image.call(this, token);
 			return `<picture><source media="(prefers-color-scheme: dark)" srcset="${prefix}${dark}">${image.replace("<img ", `<img width="${width}" height="${height}" `)}</picture>`;
 		},
 		code({ text, lang }) {
@@ -1005,9 +1000,9 @@ function renderPluginPage(entry: CatalogEntry): string {
 			commands.trim().replaceAll("\r\n", "\n") === installCmdLines ? "\n" : section,
 		);
 	const changelogMd = readFileSync(join(pluginSrcDir, "CHANGELOG.md"), "utf8").replace(/^# Changelog\r?\n+/, "");
-	const htmlBody = postProcessMarkdownHtml(marked.parse(rawReadme) as string, "../../");
+	const htmlBody = postProcessMarkdownHtml(catalogMarkdown.parse(rawReadme) as string, "../../");
 	const { lead, rest } = splitLeadParagraph(htmlBody);
-	const changelogHtml = postProcessMarkdownHtml(marked.parse(changelogMd) as string, "../../");
+	const changelogHtml = postProcessMarkdownHtml(catalogMarkdown.parse(changelogMd) as string, "../../");
 
 	const installCmdCopy = `pi-roam plugin install ${entry.install.source} --yes && ${entry.install.enable}`;
 	const metaItem = iconBySlug.get(entry.slug);
