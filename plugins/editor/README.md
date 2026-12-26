@@ -50,7 +50,7 @@ In **Live preview**, click a cell to edit it. Use `Tab` or `Enter` to move forwa
 
 Select a cell and use the controls above the table to insert or delete a row or column, or change the column alignment. Right-click a cell to focus those controls. Changes update the draft in standard Markdown table syntax. Pasted lines become one line and literal pipes are escaped. Use **Source** to edit the pipes and delimiter row directly.
 
-The table editor adapts [PiClaw’s Markdown table editor](https://github.com/rcarmo/piclaw/blob/95f16013cdc39c86ba20a7af0ed96a3c189eaa7c/runtime/extensions/viewers/editor/markdown/table-editor.ts). Tables inside lists or quotes and tables over 4,096 cells stay in source form.
+Tables inside lists or quotes and tables over 4,096 cells stay in source form.
 
 ## Send a file reference or excerpt
 
