@@ -322,6 +322,9 @@ function spreadsheetBytesToMarkdown(bytes: Uint8Array): {
 	sheetNames: string[];
 	metadata?: OfficeMetadata;
 } {
+	// readPackage verifies local/central header agreement and each stream's
+	// actual expanded size before XLSX.read re-parses the package its own way,
+	// so a lying header cannot expand past the archive budget inside SheetJS.
 	const metadata =
 		bytes[0] === 0x50 && bytes[1] === 0x4b
 			? extractOoxmlMetadataFromEntries(readPackage(bytes, "metadata"))

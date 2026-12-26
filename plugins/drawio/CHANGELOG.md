@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+- Refuse worker writes through symlinks or directory links escaping the working folder.
+
 ## [0.1.10] - 2026-12-26
 
 - Show progress while opening a diagram or starting its editor.

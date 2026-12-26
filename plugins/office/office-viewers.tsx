@@ -38,7 +38,7 @@ import {
 } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
-import { readPackage } from "./archive.ts";
+import { MAX_OFFICE_FILE_BYTES, readBoundedResponseBytes, readPackage } from "./archive.ts";
 import {
 	OFFICE_DOC_EXTENSIONS,
 	OFFICE_GRID_EXTENSIONS,
@@ -152,6 +152,12 @@ function useOfficeLoader<T>(
 }
 
 async function fetchViewedBytes(file: ViewedFile, ctx: Context): Promise<Uint8Array> {
+	// Refuse oversized files before downloading, then stream with the same cap
+	// so a missing/lying size cannot buffer an unbounded body ahead of the
+	// archive budget check.
+	if (file.size > MAX_OFFICE_FILE_BYTES) {
+		throw new Error("Office document exceeds the 32 MiB limit.");
+	}
 	const url = await file.url("once", ctx);
 	if (!url) {
 		throw new Error("Could not obtain download URL for Office document.");
@@ -160,7 +166,7 @@ async function fetchViewedBytes(file: ViewedFile, ctx: Context): Promise<Uint8Ar
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status}`);
 	}
-	const bytes = new Uint8Array(await response.arrayBuffer());
+	const bytes = await readBoundedResponseBytes(response);
 	if (bytes[0] === 0x50 && bytes[1] === 0x4b && !/\.(?:csv|tsv)$/i.test(file.name)) readPackage(bytes, "check");
 	return bytes;
 }
@@ -1210,6 +1216,9 @@ export function OfficePresentationViewer({ file, onStatus, shareFile }: OfficeVi
 // ── 4. CSV / TSV Sortable & Filterable Data Grid (`holds: "text"`) ───────────
 
 async function loadDelimitedText(file: ViewedFile, ctx: Context): Promise<string> {
+	if (file.size > MAX_OFFICE_FILE_BYTES) {
+		throw new Error("Office document exceeds the 32 MiB limit.");
+	}
 	const direct = await file.text(ctx);
 	if (direct !== undefined) return direct;
 	const bytes = await fetchViewedBytes(file, ctx);

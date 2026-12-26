@@ -3,7 +3,7 @@ import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
 import { DiagramInspection, DiagramValidation, diagramKind, MAX_DIAGRAM_BYTES, PANE_ID } from "./contract.ts";
-import { fileText, parseForPath, readBytes, reason, requireDiagramPath } from "./file-ops.ts";
+import { fileText, parseForPath, readBytes, reason, requireDiagramPath, resolveWriteTarget } from "./file-ops.ts";
 import { parseDiagram } from "./mxgraph-xml.ts";
 import { drawioPlugin } from "./plugin.ts";
 
@@ -84,12 +84,8 @@ export default defineFacet((host) => {
 				if (!full.ok) throw invalid("args", full.error.message);
 				if (diagramKind(full.value) !== "xml") throw invalid("args", "Write requires a .drawio or .dio target.");
 				parseForPath(full.value, xml);
-				const current = await fs.fileInfo(full.value, ctx);
-				if (current.ok) {
-					if (!overwrite || current.value.kind !== "file")
-						throw invalid("args", "The target already exists or is not a regular file.");
-				} else if (current.error.code !== "not_found") throw invalid("args", current.error.message);
-				const written = await fs.writeFile(full.value, xml, ctx);
+				const target = await resolveWriteTarget(fs, full.value, overwrite, ctx);
+				const written = await fs.writeFile(target, xml, ctx);
 				if (!written.ok) throw invalid("args", written.error.message);
 				return answered({ path: full.value });
 			},

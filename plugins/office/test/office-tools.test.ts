@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -17,10 +17,15 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/pi-roam/v1/testing";
-import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import {
+	CODEMODE_TOOL_NAME,
+	fauxAssistantMessage,
+	fauxToolCall,
+	NodeExecutionEnv,
+} from "@earendil-works/pi-roam/v1/worker";
 import { strToU8, zipSync } from "fflate";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { readPackage } from "../archive.ts";
+import { readBoundedResponseBytes, readPackage } from "../archive.ts";
 import { encodeOfficeShowSpot } from "../contract.ts";
 import { officePaneRoute } from "../contract.web.ts";
 import {
@@ -32,6 +37,7 @@ import {
 } from "../csv-grid.ts";
 import { sanitizeCssForShadowSheet, sanitizeSafeHref, sanitizeSafeImageSrc } from "../dom-sanitize.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "../office-codec.ts";
+import { resolveOfficeWriteTarget } from "../write-target.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -44,6 +50,189 @@ it("checks the package budget before rendering or extracting properties", () => 
 	});
 	for (const mode of ["all", "check", "metadata"] as const)
 		assert.throws(() => readPackage(many, mode), /4096 entries/);
+});
+
+it("refuses packages whose local headers or streams expand beyond the central directory", () => {
+	const big = zipSync({
+		"xl/worksheets/sheet1.xml": new Uint8Array(1024 * 1024).fill(65),
+		"docProps/core.xml": strToU8("<core/>"),
+	});
+	const findSignature = (bytes: Uint8Array, third: number, fourth: number) => {
+		for (let i = 0; i + 4 <= bytes.length; i += 1)
+			if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === third && bytes[i + 3] === fourth) return i;
+		throw new Error("signature not found");
+	};
+	const central = findSignature(big, 1, 2);
+	const tamper = (patch: (view: DataView) => void) => {
+		const bytes = new Uint8Array(big);
+		patch(new DataView(bytes.buffer));
+		return bytes;
+	};
+	// Both headers lie consistently: only actually inflating catches this.
+	assert.throws(
+		() =>
+			readPackage(
+				tamper((view) => {
+					view.setUint32(22, 100, true);
+					view.setUint32(central + 24, 100, true);
+				}),
+				"check",
+			),
+		/expands beyond its declared size/,
+	);
+	// Either header lying alone disagrees with the other.
+	for (const offset of [22, central + 24])
+		assert.throws(
+			() =>
+				readPackage(
+					tamper((view) => view.setUint32(offset, 100, true)),
+					"check",
+				),
+			/disagrees with the central directory/,
+		);
+	// A CRC neither header can fake past the stream check.
+	assert.throws(
+		() =>
+			readPackage(
+				tamper((view) => {
+					view.setUint32(14, 123, true);
+					view.setUint32(central + 16, 123, true);
+				}),
+				"all",
+			),
+		/CRC check/,
+	);
+	// Prepended data would let a local-header scanner see entries the central
+	// directory never budgeted for.
+	const prefixed = new Uint8Array(big.length + 4);
+	prefixed.set([1, 2, 3, 4]);
+	prefixed.set(big, 4);
+	const prefixedView = new DataView(prefixed.buffer);
+	// Shift the central directory and local offsets as a self-extracting
+	// archive would, so only the local-chain check can refuse it.
+	let entryAt = central + 4;
+	for (let i = 0; i < 2; i += 1) {
+		prefixedView.setUint32(entryAt + 42, prefixedView.getUint32(entryAt + 42, true) + 4, true);
+		entryAt +=
+			46 +
+			prefixedView.getUint16(entryAt + 28, true) +
+			prefixedView.getUint16(entryAt + 30, true) +
+			prefixedView.getUint16(entryAt + 32, true);
+	}
+	prefixedView.setUint32(prefixed.length - 22 + 16, central + 4, true);
+	assert.throws(() => readPackage(prefixed, "check"), /single chain/);
+	// The untampered package, and a spreadsheet read through it, still work.
+	assert.deepEqual(Object.keys(readPackage(big, "metadata")), ["docProps/core.xml"]);
+});
+
+it("accepts a package written with data descriptors", () => {
+	const body = strToU8("descriptor body ".repeat(64));
+	const zip = zipSync({ "word/document.xml": body });
+	const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+	const nameLength = view.getUint16(26, true);
+	const extraLength = view.getUint16(28, true);
+	const compressedSize = view.getUint32(18, true);
+	const dataEnd = 30 + nameLength + extraLength + compressedSize;
+	const crc = view.getUint32(14, true);
+	// Rebuild with flag bit 3 set, local CRC/sizes zeroed, and a signed
+	// descriptor after the data; shift the central directory accordingly.
+	const descriptor = new Uint8Array(16);
+	const descriptorView = new DataView(descriptor.buffer);
+	descriptorView.setUint32(0, 0x08074b50, true);
+	descriptorView.setUint32(4, crc, true);
+	descriptorView.setUint32(8, compressedSize, true);
+	descriptorView.setUint32(12, body.byteLength, true);
+	const rebuilt = new Uint8Array(zip.length + descriptor.length);
+	rebuilt.set(zip.subarray(0, dataEnd));
+	rebuilt.set(descriptor, dataEnd);
+	rebuilt.set(zip.subarray(dataEnd), dataEnd + descriptor.length);
+	const rebuiltView = new DataView(rebuilt.buffer);
+	rebuiltView.setUint16(6, view.getUint16(6, true) | 0x0008, true);
+	rebuiltView.setUint32(14, 0, true);
+	rebuiltView.setUint32(18, 0, true);
+	rebuiltView.setUint32(22, 0, true);
+	const central = dataEnd + descriptor.length;
+	rebuiltView.setUint16(central + 8, view.getUint16(dataEnd + 8, true) | 0x0008, true);
+	rebuiltView.setUint32(rebuilt.length - 22 + 16, central, true);
+	assert.deepEqual(readPackage(rebuilt, "all")["word/document.xml"], body);
+});
+
+it("streams the viewer download with a byte cap instead of buffering it whole", async () => {
+	assert.equal(new TextDecoder().decode(await readBoundedResponseBytes(new Response("hello"), 1024)), "hello");
+	// An honest oversized Content-Length is refused up front.
+	await assert.rejects(
+		readBoundedResponseBytes(new Response("hello", { headers: { "content-length": "99999" } }), 1024),
+		/exceeds the 1024 byte limit/,
+	);
+	// A lying small Content-Length cannot smuggle an unbounded stream past:
+	// the reader counts decoded bytes and cancels once over the cap.
+	let cancelled = false;
+	const endless = new ReadableStream<Uint8Array>({
+		pull(controller) {
+			controller.enqueue(new Uint8Array(600));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	await assert.rejects(
+		readBoundedResponseBytes(new Response(endless, { headers: { "content-length": "10" } }), 1024),
+		/exceeds the 1024 byte limit/,
+	);
+	assert.equal(cancelled, true);
+});
+
+it("refuses Office writes through final-component and escaping parent symlinks", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "office-write-target-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const inside = join(root, "inside");
+	const outside = join(root, "outside");
+	await mkdir(inside);
+	await mkdir(outside);
+	await writeFile(join(outside, "victim.xlsx"), "original");
+	await symlink(join(outside, "victim.xlsx"), join(inside, "link.xlsx"));
+	await symlink(join(outside, "missing.xlsx"), join(inside, "dangling.xlsx"));
+	await symlink(outside, join(inside, "escape"));
+	const env = new NodeExecutionEnv({ cwd: inside });
+
+	// Final-component links are refused whether or not the target exists.
+	await assert.rejects(
+		resolveOfficeWriteTarget(env, join(inside, "link.xlsx"), true, context),
+		/symbolic link, not a regular file/,
+	);
+	await assert.rejects(
+		resolveOfficeWriteTarget(env, join(inside, "dangling.xlsx"), true, context),
+		/symbolic link, not a regular file/,
+	);
+	// A directory link inside the working folder must not redirect the write
+	// (or the mkdir for a nested path) outside it.
+	await assert.rejects(
+		resolveOfficeWriteTarget(env, join(inside, "escape", "new.xlsx"), undefined, context),
+		/escapes the working folder/,
+	);
+	await assert.rejects(
+		resolveOfficeWriteTarget(env, join(inside, "escape", "sub", "new.xlsx"), undefined, context),
+		/escapes the working folder/,
+	);
+	await assert.rejects(readFile(join(outside, "sub", "new.xlsx")), /ENOENT/);
+	assert.equal(await readFile(join(outside, "victim.xlsx"), "utf8"), "original");
+
+	// Normal writes still work: nested creation, then overwrite of a regular
+	// file only when asked.
+	const nested = await resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context);
+	await env.writeFile(nested, "one", context);
+	await assert.rejects(
+		resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context),
+		/already exists/,
+	);
+	const again = await resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), true, context);
+	await env.writeFile(again, "two", context);
+	assert.equal(await readFile(join(inside, "reports", "q1", "budget.xlsx"), "utf8"), "two");
+	// An explicitly named path outside the working folder is canonicalised,
+	// not refused.
+	const outsideTarget = await resolveOfficeWriteTarget(env, join(outside, "direct.xlsx"), undefined, context);
+	await env.writeFile(outsideTarget, "direct", context);
+	assert.equal(await readFile(join(outside, "direct.xlsx"), "utf8"), "direct");
 });
 
 function buildSyntheticPptx(): Uint8Array {

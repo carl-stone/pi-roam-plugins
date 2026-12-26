@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+
+- Refuse worker writes through symlinks, bound viewer fetches to 32 MiB, and verify package archives actually expand to their declared sizes before parsing.
+
 ## [0.1.9] - 2026-12-26
 
 - Show progress while opening a document in the Office pane.

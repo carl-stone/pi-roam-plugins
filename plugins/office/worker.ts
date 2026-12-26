@@ -35,6 +35,7 @@ import {
 } from "./contract.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "./office-codec.ts";
 import { officePlugin } from "./plugin.ts";
+import { resolveOfficeWriteTarget } from "./write-target.ts";
 
 function stripLeadingAt(rawPath: string): string {
 	const trimmed = rawPath.trim();
@@ -58,23 +59,6 @@ async function resolveEnvFilePath(env: ExecutionEnv, rawPath: string, context: C
 		throw invalid("args", `rcarmo.office: invalid path "${cleaned}": ${absRes.error.message}`);
 	}
 	return absRes.value;
-}
-
-async function checkWriteTarget(env: ExecutionEnv, path: string, overwrite: boolean | undefined, ctx: Context) {
-	const info = await env.fileInfo(path, ctx);
-	if (!info.ok) {
-		if (info.error.code === "not_found") return;
-		throw invalid("args", `rcarmo.office: cannot inspect target: ${info.error.message}`);
-	}
-	if (info.value.kind !== "file") throw invalid("args", "rcarmo.office: target is not a regular file.");
-	if (!overwrite) throw invalid("args", "rcarmo.office: target already exists. Pass overwrite: true to replace it.");
-}
-
-function parentDirectoryOf(fullPath: string): string | undefined {
-	const normalized = fullPath.replace(/\\/g, "/");
-	const idx = normalized.lastIndexOf("/");
-	if (idx <= 0) return undefined;
-	return fullPath.slice(0, idx);
 }
 
 const VIEWABLE_SET = new Set<string>(ALL_OFFICE_VIEWER_EXTENSIONS);
@@ -159,13 +143,8 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					throw invalid("args", `rcarmo.office: ${err instanceof Error ? err.message : String(err)}`);
 				}
 
-				const parentDir = parentDirectoryOf(fullPath);
-				if (parentDir) {
-					await env.createDir(parentDir, { recursive: true }, context);
-				}
-
-				await checkWriteTarget(env, fullPath, overwrite, context);
-				const writeRes = await env.writeFile(fullPath, built.bytes, context);
+				const target = await resolveOfficeWriteTarget(env, fullPath, overwrite, context);
+				const writeRes = await env.writeFile(target, built.bytes, context);
 				if (!writeRes.ok) {
 					throw invalid("args", `rcarmo.office: failed writing "${fullPath}": ${writeRes.error.message}`);
 				}
@@ -204,13 +183,8 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					throw invalid("args", `rcarmo.office: ${err instanceof Error ? err.message : String(err)}`);
 				}
 
-				const parentDir = parentDirectoryOf(fullPath);
-				if (parentDir) {
-					await env.createDir(parentDir, { recursive: true }, context);
-				}
-
-				await checkWriteTarget(env, fullPath, overwrite, context);
-				const writeRes = await env.writeFile(fullPath, bytes, context);
+				const target = await resolveOfficeWriteTarget(env, fullPath, overwrite, context);
+				const writeRes = await env.writeFile(target, bytes, context);
 				if (!writeRes.ok) {
 					throw invalid("args", `rcarmo.office: failed writing "${fullPath}": ${writeRes.error.message}`);
 				}
