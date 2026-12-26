@@ -2,6 +2,7 @@ import { existsSync, watch } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	type AdmitSelf,
 	allow,
 	bool,
 	type Ctx,
@@ -14,8 +15,9 @@ import {
 	type PiRoamPrincipal,
 	str,
 	until,
+	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey, callerOfPrincipal, givesTo, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { callerKey, callerOfPrincipal, Gives, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
 	MachineHosts,
 	machineAvailable,
@@ -41,6 +43,19 @@ async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
 const Pairing = hydraPlugin.local("pairing", { version: 1, params: { machine: str() }, members: { paired: bool() } });
 const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
+
+// Read the actual worker principal's current answer, never a caller key supplied by the worker. A reference can
+// retain its last answers while it loads or fails; those answers do not authorize a channel.
+function targetWork(self: AdmitSelf, workspace: WorkspaceId, machine: string, principal: PiRoamPrincipal) {
+	if (principal.kind !== "worker") return constant(false);
+	const caller = callerOfPrincipal(principal);
+	const gives = self.get(Gives, { workspace, callerKey: callerKey(principal) });
+	return self.derive([gives.state, gives.answers], ([state, answers]) => {
+		const answer = Object.hasOwn(answers, machine) ? answers[machine] : undefined;
+		return state.kind === "live" && answer?.kind === Hydra.name && machineAvailable(caller, answer);
+	});
+}
+
 export default defineFacet((host) => {
 	host.serve(Pairing, ({ machine }, self) => {
 		const paired = self.writable(false);
@@ -87,30 +102,28 @@ export default defineFacet((host) => {
 	host.serve(
 		Targets,
 		({ workspace, machine }, principal, _admitted, self) => {
-			const caller = callerOfPrincipal(principal);
-			const answers = givesTo(self, workspace, caller);
-			const work = self.derive([answers], ([now]) => {
-				const answer = Object.hasOwn(now, machine) ? now[machine] : undefined;
-				return caller.kind === "agent" && answer?.kind === Hydra.name && machineAvailable(caller, answer);
-			});
+			const work = targetWork(self, workspace, machine, principal);
 			const channels = self.open(
-				() => broker(join(directory(), "connect"), machine, () => work.value),
+				(ctx) => broker(join(directory(), "connect"), machine, () => work.value, ctx.abortSignal),
 				(opened) => opened.close(),
 			);
 			self.onLive(async (ctx) => {
-				await until(work, (value) => !value, ctx);
-				await channels.value.close();
+				const opened = channels.value;
+				// Close on loss of Work or loss of the authority watch, including an attempt being sealed.
+				await until(work, (value) => !value, ctx).catch(() => {});
+				await opened.close();
 			});
-			return { open: () => channels.value.open() };
+			return {
+				open: (ctx) => channels.value.open(ctx.abortSignal),
+				check: async () => work.value,
+			};
 		},
 		{
 			admit: ({ workspace, machine }, principal, self) => {
-				const caller = callerOfPrincipal(principal);
-				if (principal.kind !== "worker" || caller.kind !== "agent") return constant(denied);
-				return self.derive([givesTo(self, workspace, caller)], ([now]) => {
-					const answer = Object.hasOwn(now, machine) ? now[machine] : undefined;
-					return answer?.kind === Hydra.name && machineAvailable(caller, answer) ? allowed : denied;
-				});
+				if (principal.kind !== "worker") return constant(denied);
+				return self.derive([targetWork(self, workspace, machine, principal)], ([work]) =>
+					work ? allowed : denied,
+				);
 			},
 		},
 	);
