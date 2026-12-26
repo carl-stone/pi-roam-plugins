@@ -226,8 +226,12 @@ it(
 							const input = root.querySelector('[data-workspace-finder-input]');
 							const list = root.querySelector('[data-workspace-finder-list]');
 							const option = list.querySelector('[role="option"][aria-selected="true"]');
-							const elements = [input, input.form, list, option, option.querySelector('mark'),
-								root.querySelector('[data-workspace-finder-open] button')];
+							const open = root.querySelector('[data-workspace-finder-open] button');
+							const fonts = [input, option, option.querySelector('mark'), open].map(el => getComputedStyle(el).fontFamily);
+							if (!/mono/i.test(fonts[0]) || fonts[0] !== fonts[1] || fonts[0] !== fonts[2] || fonts[0] === fonts[3]) {
+							    throw new Error('Only the path and suggestion text should be monospace: ' + fonts.join('; '));
+							}
+							const elements = [input, input.form, list, option, option.querySelector('mark'), open];
 							const styles = elements.map(el => {
 								const s = getComputedStyle(el);
 								return [s.font, s.color, s.backgroundColor, s.borderRadius, s.padding, s.outlineColor, s.outlineWidth];
@@ -251,6 +255,26 @@ it(
 							if (pane === "rcarmo.viewer.pane") {
 								await verifyViewerControls(browser, visibleRoot, inputExpression, folder);
 							} else {
+								// A submitted folder without a slash should list its children, not open a file tab.
+								await browser.evaluate(`${inputExpression}.select()`);
+								await browser.call("Input.insertText", { text: folder });
+								await browser.escape();
+								await browser.evaluate(
+									`(${visibleRoot}).querySelector('[data-workspace-finder-open] button').click()`,
+								);
+								const child = `(${visibleRoot}).querySelector('[data-workspace-finder-option="${folder}/housing.step"]')`;
+								await browser.wait(
+									`${inputExpression}.value === ${JSON.stringify(`${folder}/`)} && !!${child}`,
+								);
+								assert.equal(
+									await browser.evaluate(
+										`document.activeElement === ${inputExpression} && !(${visibleRoot}).querySelector('[data-editor-viewer]')`,
+									),
+									true,
+								);
+								await browser.evaluate(`${inputExpression}.select()`);
+								await browser.call("Input.insertText", { text: "hsng" });
+								await browser.wait(selected);
 								// Opening from + → Editor replaces the empty tab. On later visits the file is already open.
 								await browser.enter();
 								await browser.wait(

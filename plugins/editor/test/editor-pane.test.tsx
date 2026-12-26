@@ -294,6 +294,8 @@ it("registers FileViewer, toggles Wrap & Vim inline in the toolbar, detects conc
 });
 
 it("debounces workspace file typeahead, caches LRU queries, opens selected files and previews only an explicit source range", async () => {
+	const slow = Promise.withResolvers<void>();
+	let resolving: AbortSignal | undefined;
 	const queriedStrings: string[] = [];
 	const bare = sidePaneId(EditorPane.part);
 	const another = sidePaneId(
@@ -365,11 +367,14 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 									sha256: "sha256_makefile_0001",
 									writable: true,
 								}),
-								resolveMarkdownTarget: async ({ path }) => ({
-									machine: testMachine,
-									resolvedPath: path,
-									kind: "file" as const,
-								}),
+								resolveMarkdownTarget: async ({ path }, ctx) => {
+									if (path === "/workspace/slow") {
+										resolving = ctx.abortSignal;
+										await slow.promise;
+										return { machine: testMachine, resolvedPath: path, kind: "directory" as const };
+									}
+									return { machine: testMachine, resolvedPath: path, kind: "file" as const };
+								},
 								readMarkdownAsset: async ({ path }) => ({
 									machine: testMachine,
 									path,
@@ -441,6 +446,20 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 		assert.equal(document.querySelector("[data-editor-lang]")?.textContent, "make");
 	});
 
+	// A late directory lookup cannot move the picker back over a newer query.
+	const current = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
+	try {
+		fireEvent.change(current, { target: { value: "/workspace/slow" } });
+		await page.user.click(document.querySelector<HTMLButtonElement>("[data-workspace-finder-open] button")!);
+		await waitFor(() => assert.ok(resolving));
+		fireEvent.change(current, { target: { value: "app" } });
+		await waitFor(() => assert.equal(resolving?.aborted, true));
+	} finally {
+		slow.resolve();
+	}
+	await waitFor(() => assert.ok(document.querySelector('[data-workspace-finder-option="src/app.ts"]')));
+	assert.equal(current.value, "app");
+	fireEvent.keyDown(current, { key: "Escape" });
 	const cm = await waitFor(() => {
 		const content = document.querySelector("[data-editor-cm]")?.shadowRoot?.querySelector<HTMLElement>(".cm-content");
 		assert.ok(content);
