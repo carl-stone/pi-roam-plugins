@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
+	BACKGROUND_CONTEXT,
 	bool,
 	type Ctx,
 	callerKeyOf,
@@ -12,6 +13,8 @@ import {
 	obj,
 	opt,
 	type PiRoamPrincipal,
+	reportError,
+	reportWarning,
 	sessionOf,
 	until,
 	uuidv7,
@@ -23,15 +26,22 @@ import { PHOTO_MAP_SPEC } from "../../shared/system-map/examples.ts";
 import { SystemMapSpecSchema } from "../../shared/system-map/schema.ts";
 import { MapId, MapKind, Revision, Snapshot } from "./contract.ts";
 import {
+	applyFeedAttempt,
 	bindToken,
-	ContendedError,
+	boundCredential,
+	checkDonorChange,
 	draftSources,
+	dueJob,
 	evaluate,
+	type FeedAttempt,
+	type FeedRun,
+	FeedRuns,
 	Feeds,
 	type Job,
 	localMap,
 	prepare,
 	runTickJobs,
+	sameFeedVersion,
 	scope,
 	tokenSource,
 } from "./feed.server.ts";
@@ -40,13 +50,6 @@ import { Live, serveLive } from "./live.ts";
 import { systemmapPlugin } from "./plugin.ts";
 import { sent } from "./send.server.ts";
 import { checkRevision, validateSelection, validateSpec } from "./validate.ts";
-
-// Bounded script execution: at most four runs at once across all maps, and
-// each clock tick starts at most sixteen due scripts, oldest first, so one
-// map's backlog cannot starve the rest. Scripts a tick does not start stay
-// due and are picked up by the next tick.
-const MAX_CONCURRENT_RUNS = 4;
-const MAX_TICK_JOBS = 16;
 
 // The document key is the thing, not the workspace in which a link was opened.
 const initialMap = (): Snapshot => ({ revision: 1, spec: PHOTO_MAP_SPEC });
@@ -81,7 +84,10 @@ export default defineFacet((host) => {
 		self.onLive(async (ctx) => {
 			while (!ctx.abortSignal?.aborted) {
 				await until(store.scheduled, (enabled) => enabled, ctx);
-				await store.tick({}, ctx);
+				await store.tick({}, ctx).catch(() => {
+					if (!ctx.abortSignal?.aborted)
+						reportWarning("System Map could not finish recording a chart script tick.", ctx);
+				});
 				await delay(1000, undefined, { signal: ctx.abortSignal, ref: false }).catch((error) => {
 					if (!ctx.abortSignal?.aborted) throw error;
 				});
@@ -92,41 +98,48 @@ export default defineFacet((host) => {
 		const maps = self.document(Maps);
 		const feeds = self.document(Feeds);
 		const runtime = self.registry(ServerRuntime);
-		const active = new Map<string, AbortController>();
+		const runs = new FeedRuns();
 		const stale = () => invalid("args", "Script changed. Reload before editing.");
-		// Secret cleanup runs after the feed change commits. Retry once; if
-		// removal still fails, leave the now-unreferenced secret for keepOnly
-		// on map deletion instead of reporting the committed action as failed.
-		const purgeSecret = async (map: Job["map"], token: string, ctx: Ctx<PiRoamPrincipal>) => {
+		// Run cleanup with its own deadline after a committed edit or once the last user of the old token releases it.
+		// A failed cleanup does not roll back a feed change; map deletion also retires these secrets.
+		const purgeSecret = async (map: Job["map"], token: string) => {
 			for (let attempt = 0; attempt < 2; attempt++) {
 				try {
-					await (await ctx.get(Secrets, {})).remove({ thing: map, token }, ctx);
+					await runtime.value.host.root(
+						async (root) => {
+							const secrets = await root.get(Secrets, {});
+							if (feeds.value.items.some((job) => job.map === map && job.credential === token)) return;
+							if (runs.deferRetirement(map, token)) return;
+							await secrets.remove({ thing: map, token }, root);
+						},
+						withAbortSignal(AbortSignal.timeout(5000), BACKGROUND_CONTEXT),
+					);
 					return;
 				} catch {
-					if (attempt === 1) return;
+					// The vault error may expose a binding. Only report the cleanup outcome.
 				}
 			}
+			reportWarning(
+				"System Map could not retire an unused chart script token after two attempts.",
+				BACKGROUND_CONTEXT,
+			);
 		};
-		const run = async (job: Job, ctx: Ctx<PiRoamPrincipal>) => {
-			if (active.has(job.config.version) || active.size >= MAX_CONCURRENT_RUNS)
-				throw new ContendedError("A script is already running.");
-			const abort = new AbortController();
-			active.set(job.config.version, abort);
-			try {
-				const snapshot = (await maps.get(job.map, ctx)) ?? initialMap();
-				const signals = [abort.signal, AbortSignal.timeout(15000)];
-				if (ctx.abortSignal) signals.push(ctx.abortSignal);
-				const result = await runtime.value.host.root(
-					(root) => {
-						const source = tokenSource(feeds.value.items, job);
-						return evaluate(source ? { ...job, credential: source.credential } : job, snapshot, root);
-					},
-					withAbortSignal(AbortSignal.any(signals), ctx),
-				);
-				return { ...result, revision: snapshot.revision };
-			} finally {
-				active.delete(job.config.version);
-			}
+		const run = async (job: Job, active: FeedRun, ctx: Ctx<PiRoamPrincipal>): Promise<FeedAttempt> => {
+			const credential = boundCredential(feeds.value.items, job);
+			if (credential) active.credential = credential;
+			const snapshot = (await maps.get(job.map, ctx)) ?? initialMap();
+			const signals = [active.controller.signal, AbortSignal.timeout(15000)];
+			if (ctx.abortSignal) signals.push(ctx.abortSignal);
+			const result =
+				credential === null
+					? undefined
+					: await runtime.value.host
+							.root(
+								(root) => evaluate({ ...job, credential }, snapshot, root),
+								withAbortSignal(AbortSignal.any(signals), ctx),
+							)
+							.catch(() => undefined);
+			return { result, credential, revision: snapshot.revision };
 		};
 
 		return {
@@ -208,7 +221,7 @@ export default defineFacet((host) => {
 						bindToken(items, job, set.url === undefined);
 						return null;
 					}, ctx);
-					active.get(set.version)?.abort();
+					runs.abort(map, set.version);
 				}
 				return {
 					scripts: feeds.value.items.filter(local).map(({ config: c }) => ({
@@ -233,17 +246,31 @@ export default defineFacet((host) => {
 				if ((previous?.config.version ?? "") !== action.version) throw stale();
 				if (action.action === "test") {
 					if (!previous || previous.workspace !== workspace) throw stale();
-					try {
-						const { updates } = await run({ ...previous, by }, ctx);
-						return { items: list(), preview: JSON.stringify(updates).slice(0, 1024) };
-					} catch (error) {
-						if (error instanceof ContendedError)
-							throw invalid("args", "Other scripts are running. Try the test again shortly.");
-						throw invalid(
-							"args",
-							"Check the approved sources, script and returned updates. The test did not update the map.",
-						);
-					}
+					const test = runs.start(
+						previous,
+						async (active) => {
+							const attempt = await run({ ...previous, by }, active, ctx);
+							const revision = (await maps.get(map, ctx))?.revision ?? 1;
+							const items = feeds.value.items;
+							if (
+								active.controller.signal.aborted ||
+								ctx.abortSignal?.aborted ||
+								revision !== attempt.revision ||
+								!items.some((item) => sameFeedVersion(item, previous)) ||
+								boundCredential(items, previous) !== attempt.credential
+							)
+								throw stale();
+							if (!attempt.result)
+								throw invalid(
+									"args",
+									"Check the approved sources, script and returned updates. The test did not update the map.",
+								);
+							return { items: list(), preview: JSON.stringify(attempt.result.updates).slice(0, 1024) };
+						},
+						(token) => purgeSecret(map, token),
+					);
+					if (!test) throw invalid("args", "Other scripts are running. Try the test again shortly.");
+					return test;
 				}
 				const version = uuidv7();
 				let next: Job | undefined;
@@ -288,22 +315,7 @@ export default defineFacet((host) => {
 						const { items } = await tx.draft(feeds);
 						const index = items.findIndex((j) => j.map === map && j.config.name === action.name);
 						if ((items[index]?.config.version ?? "") !== action.version) throw stale();
-						// Removing a token donor, or saving it without a credential
-						// on the same endpoint, would purge the secret other
-						// scripts reference via tokenFrom. Rotating the token on
-						// the identical endpoint is fine: dependents resolve the
-						// donor's current credential on every run.
-						const dependents = items.filter(
-							(j) => j.map === map && j.config.name !== action.name && j.config.tokenFrom === action.name,
-						);
-						const breaksDependents =
-							action.action === "remove" ||
-							(action.action === "save" && !(next?.credential && next.config.url === previous?.config.url));
-						if (dependents.length > 0 && breaksDependents)
-							throw invalid(
-								"args",
-								`Scripts ${dependents.map((j) => j.config.name).join(", ")} use this script's token. Remove or repoint them first.`,
-							);
+						checkDonorChange(items, items[index], next);
 						if (index >= 0) items.splice(index, 1);
 						if (next) {
 							if (next.config.enabled) tokenSource(items, next);
@@ -315,58 +327,39 @@ export default defineFacet((host) => {
 					}, ctx);
 				} catch (error) {
 					if (next?.credential && next.credential !== previous?.credential)
-						await purgeSecret(map, next.credential, ctx);
+						await purgeSecret(map, next.credential);
 					throw error;
 				}
-				active.get(action.version)?.abort();
+				runs.abort(map, action.version);
 				if (previous?.credential && previous.credential !== next?.credential)
-					await purgeSecret(map, previous.credential, ctx);
+					await purgeSecret(map, previous.credential);
 				return { items: list() };
 			},
 			scheduled: self.derive([feeds], ([state]) => state.items.some((job) => job.config.enabled)),
 			tick: async (_, ctx) => {
-				// Bounded concurrency, oldest due first; missed periods never
-				// create a backlog. Scripts this tick does not start stay due
-				// for the next tick. Recheck both versions in the commit.
-				const due = feeds.value.items
-					.filter((j) => j.config.enabled && j.due <= Date.now())
-					.sort((a, b) => a.due - b.due)
-					.slice(0, MAX_TICK_JOBS);
-				await runTickJobs(due, {
-					concurrency: MAX_CONCURRENT_RUNS,
-					aborted: () => !!ctx.abortSignal?.aborted,
-					current: (job) =>
-						feeds.value.items.some((j) => j.config.version === job.config.version) &&
-						!active.has(job.config.version),
-					run: (job) => run(job, ctx),
-					commit: async (job, result) => {
-						await self.tx(async (tx) => {
-							const { items } = await tx.draft(feeds);
-							const current = items.find((j) => j.config.version === job.config.version);
-							if (!current) return null;
-							const config = current.config;
-							current.due = Date.now() + config.seconds * 1000;
-							if (result) {
+				const now = Date.now();
+				const due = feeds.value.items.filter((j) => j.config.enabled && j.due <= now);
+				try {
+					await runTickJobs(due, runs, {
+						aborted: () => !!ctx.abortSignal?.aborted,
+						current: (job) => !!dueJob(feeds.value.items, job),
+						retire: (job, token) => purgeSecret(job.map, token),
+						execute: async (job, active) => {
+							const aborted = () => active.controller.signal.aborted || ctx.abortSignal?.aborted;
+							const attempt = await run(job, active, ctx);
+							if (aborted()) return;
+							await self.tx(async (tx) => {
+								const { items } = await tx.draft(feeds);
+								if (aborted() || !dueJob(items, job)) return null;
 								const snapshot = await tx.draft(maps, job.map);
-								if (snapshot.revision !== result.revision) return null;
-								snapshot.spec = result.spec;
-								snapshot.revision++;
-								current.failures = 0;
-								config.status = "ok";
-							} else {
-								current.failures++;
-								config.status = "failed";
-								if (current.failures >= 3) {
-									config.enabled = false;
-									config.status = "paused";
-									config.version = uuidv7();
-								}
-							}
-							config.last = Date.now();
-							return null;
-						}, ctx);
-					},
-				});
+								if (!aborted()) applyFeedAttempt(items, job, snapshot, attempt, Date.now());
+								return null;
+							}, ctx);
+						},
+					});
+				} catch (error) {
+					if (!ctx.abortSignal?.aborted) reportError("System Map chart scripts", error, ctx);
+				}
 				return null;
 			},
 			start: ({ map, spec }, ctx) => {
@@ -396,7 +389,7 @@ export default defineFacet((host) => {
 			drop: ({ map }, ctx) =>
 				self.tx(async (tx) => {
 					const state = await tx.draft(feeds);
-					for (const job of state.items) if (job.map === map) active.get(job.config.version)?.abort();
+					for (const job of state.items) if (job.map === map) runs.abort(map, job.config.version);
 					state.items = state.items.filter((j) => j.map !== map);
 					await tx.retire(maps, map);
 					return null;

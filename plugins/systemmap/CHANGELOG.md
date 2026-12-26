@@ -2,8 +2,8 @@
 
 ## [0.1.7] - 2026-12-26
 
-- Chart scripts run with bounded concurrency across maps, oldest due first, instead of one map's backlog delaying every other map. A scheduled run refused only because manual tests fill every execution slot stays due for the next tick and no longer counts toward the three failures that pause a script.
-- A script whose token other scripts reference cannot be removed or moved to another endpoint until those dependents are removed or repointed; the error names them. Rotating its token on the same endpoint still works.
+- Chart scripts on one map run in order so each sees the latest saved state. Across maps, the oldest eligible runs start first, with up to four runs at once including manual tests. Busy or stale runs stay due without counting toward the three failures that pause a script.
+- A script whose token other scripts reference cannot be removed or moved to another endpoint until those dependents are removed or repointed; the error names them. Rotation on the same endpoint still works, and an in-flight result using the old token does not count as a failure.
 
 ## [0.1.6] - 2026-12-26
 
