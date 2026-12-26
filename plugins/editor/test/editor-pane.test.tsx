@@ -1348,7 +1348,7 @@ it("applies explicit property edits, preserves list and scalar tokens, then save
 		screen.getByRole("link", { name: "https://example.com/note" }).getAttribute("href"),
 		"https://example.com/note",
 	);
-	assert.equal(Boolean(propertyAction("link").closest("a")), false);
+	assert.ok(!propertyAction("link").closest("a"));
 	await user.click(propertyAction("done"));
 	const box = within(propertyForm()).getByRole("checkbox", { name: "Edit done" });
 	await user.tab();
@@ -1522,7 +1522,7 @@ it("refuses invalid native input, protects it from conflict actions, and only cl
 	const newer = initial.replace("title: Note", "title: Remote");
 	remote(newer);
 	await user.click(saveButton());
-	await waitFor(() => assert.equal(Boolean(document.querySelector("[data-editor-conflict]")), true));
+	await waitFor(() => assert.ok(document.querySelector("[data-editor-conflict]") !== null));
 
 	await user.click(propertyAction("rating"));
 	const rating = propertyInput('[type="number"]');
