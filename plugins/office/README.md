@@ -32,11 +32,11 @@ In the **Office** session pane, choose **Send to Agent** to preview a reference 
 
 The `rcarmo__office` tools read and write files on the conversation’s active machine: **This device** or a `pi-env` host connected by SSH or Radius.
 
-- `rcarmo__office__doc__read` extracts structured Markdown and available metadata from all the formats above, plus `.odt` and `.odp`. These two formats have no Office viewer. Legacy OLE2 `.doc` and `.ppt` files are unsupported. The input limit is 32 MiB. Use `maxChars` to change the default output limit of 100,000 characters.
+- `rcarmo__office__doc__read` extracts structured Markdown and available metadata from all the formats above, plus `.odt` and `.odp`. These two formats have no Office viewer. Legacy `.xls` must be an OLE2 workbook; `.doc` and `.ppt` are unsupported. The input limit is 32 MiB. Use `maxChars` to change the default output limit of 100,000 characters.
 - `rcarmo__office__doc__write_xlsx` creates an `.xlsx` workbook from Markdown pipe tables or `sheets: [{ name, rows }]`. It uses Markdown headings to name sheets and sets column widths automatically.
 - `rcarmo__office__doc__write_docx` creates a `.docx` document from Markdown. It handles headings, bold and italic text, inline code, code blocks, external links, nested bullet and numbered lists, horizontal rules and shaded tables.
 
-Both writers reject symbolic links at the final path. To replace an existing regular file, pass `overwrite: true`. Another process can change the target between the check and the write.
+Both writers create missing parent folders. They reject symbolic links at the target and links that redirect a path in the working folder outside it. To replace an existing regular file, pass `overwrite: true`. Another process can change the target or a parent folder between the check and the write.
 
 Use `rcarmo__office__doc__open` to show a file in the **Office** pane for everyone viewing the session. Each reader needs access through **Files**. `rcarmo__office__doc__close` closes all Office tabs in the session, or only those matching an optional `path`.
 
@@ -67,7 +67,7 @@ read · write_xlsx · write_docx`"]
   Files --> Docx & Sheet & Slide
 ```
 
-Office checks the ZIP directory before opening a package. It allows up to 4,096 entries, with declared uncompressed sizes of at most 32 MiB per entry and 128 MiB in total.
+Office accepts up to 32 MiB of file content. For ZIP packages, it verifies the headers, expanded sizes and checksums of up to 4,096 entries. Expanded data is limited to 32 MiB per entry and 128 MiB in total. Parsers receive the verified entries or a fresh ZIP made from them.
 
 For Word files, `docx-preview` runs with `renderAltChunks: false`. Before displaying the result, Office removes scripts, frames, objects, forms, inline event handlers, external image URLs and unsafe links such as `javascript:` and `data:text/html`.
 

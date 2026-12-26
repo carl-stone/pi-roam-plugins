@@ -2,7 +2,8 @@
 
 ## [0.1.10] - 2026-12-26
 
-- Refuse worker writes through symlinks, bound viewer fetches to 32 MiB, and verify package archives actually expand to their declared sizes before parsing.
+- Cap Code Mode reads and viewer downloads at 32 MiB. Read Office packages from verified entries, with expanded limits per entry and per package.
+- Refuse worker writes through target symlinks or directory links that redirect a path outside the working folder.
 
 ## [0.1.9] - 2026-12-26
 

@@ -4,9 +4,10 @@
 
 import * as XLSX from "@e965/xlsx";
 import { strFromU8, strToU8, zipSync } from "fflate";
-import { readPackage } from "./archive.ts";
+import { type OfficePackageEntries, readPackage } from "./archive.ts";
 import {
 	OFFICE_DEFAULT_MAX_CHARS,
+	OFFICE_MAX_READ_BYTES,
 	type OfficeMetadata,
 	type OfficeReadResult,
 	type OfficeSheetInput,
@@ -15,13 +16,9 @@ import {
 } from "./contract.ts";
 import { parseCsvGrid } from "./csv-grid.ts";
 import { sanitizeSafeHref } from "./dom-sanitize.ts";
+import { isLegacyOle2Container, readOfficeWorkbook } from "./spreadsheet.ts";
 
 const READABLE_SET = new Set<string>(READABLE_OFFICE_EXTENSIONS);
-
-/** Checks whether `bytes` starts with the legacy OLE2 Compound Document signature (`D0 CF 11 E0`). */
-export function isLegacyOle2Container(bytes: Uint8Array): boolean {
-	return bytes.byteLength >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
-}
 
 function decodeXmlEntities(raw: string): string {
 	return raw
@@ -81,7 +78,7 @@ function readPositiveIntTag(xml: string, localName: string): number | undefined 
 }
 
 /** Extracts standard OOXML `docProps/core.xml` and `docProps/app.xml` metadata from unzipped entries. */
-export function extractOoxmlMetadataFromEntries(entries: Record<string, Uint8Array>): OfficeMetadata | undefined {
+export function extractOoxmlMetadataFromEntries(entries: OfficePackageEntries): OfficeMetadata | undefined {
 	const coreXml = entries["docProps/core.xml"] ? strFromU8(entries["docProps/core.xml"]) : "";
 	const appXml = entries["docProps/app.xml"] ? strFromU8(entries["docProps/app.xml"]) : "";
 	if (!coreXml && !appXml) return undefined;
@@ -111,9 +108,9 @@ export function extractOoxmlMetadataFromEntries(entries: Record<string, Uint8Arr
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
-function unzipEntriesOrThrow(bytes: Uint8Array, label: string): Record<string, Uint8Array> {
+function unzipEntriesOrThrow(bytes: Uint8Array, label: string): OfficePackageEntries {
 	try {
-		return readPackage(bytes, "all");
+		return readPackage(bytes);
 	} catch (err) {
 		throw new Error(`Invalid ${label} ZIP archive: ${err instanceof Error ? err.message : String(err)}`);
 	}
@@ -317,23 +314,16 @@ function odtBytesToMarkdown(bytes: Uint8Array): { markdown: string; metadata?: O
 
 // ── XLSX / ODS / XLS → Markdown ───────────────────────────────────────────────
 
-function spreadsheetBytesToMarkdown(bytes: Uint8Array): {
+function spreadsheetBytesToMarkdown(
+	bytes: Uint8Array,
+	format: "xlsx" | "ods" | "xls",
+): {
 	markdown: string;
 	sheetNames: string[];
 	metadata?: OfficeMetadata;
 } {
-	// readPackage verifies local/central header agreement and each stream's
-	// actual expanded size before XLSX.read re-parses the package its own way,
-	// so a lying header cannot expand past the archive budget inside SheetJS.
-	const metadata =
-		bytes[0] === 0x50 && bytes[1] === 0x4b
-			? extractOoxmlMetadataFromEntries(readPackage(bytes, "metadata"))
-			: undefined;
-	const workbook = XLSX.read(bytes, {
-		type: "array",
-		cellDates: true,
-		cellNF: true,
-	});
+	const { workbook, entries } = readOfficeWorkbook(bytes, format);
+	const metadata = entries ? extractOoxmlMetadataFromEntries(entries) : undefined;
 
 	const sections: string[] = [];
 	for (const name of workbook.SheetNames) {
@@ -502,7 +492,8 @@ export function readOfficeDocument(
 		);
 	}
 
-	if (isLegacyOle2Container(bytes) && ext !== "xls") {
+	if (bytes.byteLength > OFFICE_MAX_READ_BYTES) throw new Error("Office document exceeds the 32 MiB limit.");
+	if (ext !== "xls" && ext !== "csv" && ext !== "tsv" && isLegacyOle2Container(bytes)) {
 		throw new Error(
 			`Legacy OLE2 binary format (.${ext}) is not supported; re-save as OOXML (.docx, .xlsx, or .pptx).`,
 		);
@@ -522,7 +513,7 @@ export function readOfficeDocument(
 		fullMarkdown = res.markdown;
 		metadata = res.metadata;
 	} else if (ext === "xlsx" || ext === "ods" || ext === "xls") {
-		const res = spreadsheetBytesToMarkdown(bytes);
+		const res = spreadsheetBytesToMarkdown(bytes, ext);
 		fullMarkdown = res.markdown;
 		sheetNames = res.sheetNames;
 		metadata = res.metadata;

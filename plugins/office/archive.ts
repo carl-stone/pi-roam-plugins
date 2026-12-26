@@ -1,7 +1,5 @@
-import { Inflate } from "fflate";
-
-/** Largest Office file the viewer will buffer (matches the Code Mode read limit). */
-export const MAX_OFFICE_FILE_BYTES = 32 * 1024 * 1024;
+import { Inflate, zipSync } from "fflate";
+import { OFFICE_MAX_READ_BYTES } from "./contract.ts";
 
 const MAX_ARCHIVE_ENTRIES = 4096;
 const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
@@ -14,7 +12,7 @@ const MAX_EXPANDED_BYTES = 128 * 1024 * 1024;
  */
 export async function readBoundedResponseBytes(
 	response: Response,
-	maxBytes: number = MAX_OFFICE_FILE_BYTES,
+	maxBytes: number = OFFICE_MAX_READ_BYTES,
 ): Promise<Uint8Array> {
 	const limit = maxBytes >= 1024 * 1024 ? `${Math.round(maxBytes / (1024 * 1024))} MiB` : `${maxBytes} byte`;
 	const tooLarge = () => new Error(`Office document exceeds the ${limit} limit.`);
@@ -28,12 +26,7 @@ export async function readBoundedResponseBytes(
 			throw tooLarge();
 		}
 	}
-	if (!response.body) {
-		// No streaming body (very old engines): still enforce the cap on what arrived.
-		const bytes = new Uint8Array(await response.arrayBuffer());
-		if (bytes.byteLength > maxBytes) throw tooLarge();
-		return bytes;
-	}
+	if (!response.body) return new Uint8Array();
 	const reader = response.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
@@ -62,23 +55,9 @@ export async function readBoundedResponseBytes(
 
 // ── Verified ZIP package reading ─────────────────────────────────────────────
 //
-// The renderers and spreadsheet parser that consume these bytes re-parse the
-// archive themselves, and not all of them consult the central directory. A
-// package whose local headers (or deflate streams) expand beyond what the
-// central directory declares would therefore slip past a central-directory
-// budget check. So before any other parser sees the bytes, verify here that:
-//   - local headers form one exact chain from offset 0 to the central
-//     directory (no hidden local-only entries, gaps, or prepended data),
-//   - every local header agrees with its central-directory entry (name,
-//     method, CRC, compressed and expanded sizes; data-descriptor entries
-//     may zero the local CRC/sizes, which the descriptor must then match),
-//   - declared sizes fit the entry/per-file/total budgets, and
-//   - each deflate stream actually expands to exactly its declared size
-//     (counted while inflating in small slices, aborted past the declared
-//     size) with a matching CRC-32.
-// Only then is the expanded size the budget was checked against the size any
-// later parser can produce. Callers using a third-party renderer ask for no
-// entries ("check"); metadata readers only need the two property files.
+// Use only the contents verified here, or make a fresh ZIP for parsers that
+// need one. Verify local and central entries, declared sizes, actual expanded
+// sizes and CRCs. Never pass the original archive to a downstream parser.
 
 interface ArchiveEntry {
 	readonly name: string;
@@ -142,6 +121,7 @@ function zip64Values(
 }
 
 function parsePackage(bytes: Uint8Array): ArchiveEntry[] {
+	if (bytes.byteLength > OFFICE_MAX_READ_BYTES) throw new Error("Office document exceeds the 32 MiB limit.");
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const u16 = (at: number) => view.getUint16(at, true);
 	const u32 = (at: number) => view.getUint32(at, true);
@@ -194,6 +174,7 @@ function parsePackage(bytes: Uint8Array): ArchiveEntry[] {
 	}
 	const central: CentralEntry[] = [];
 	const seenNames = new Set<string>();
+	const nameDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	let expandedTotal = 0;
 	let at = centralOffset;
 	for (let i = 0; i < entryCount; i += 1) {
@@ -224,7 +205,15 @@ function parsePackage(bytes: Uint8Array): ArchiveEntry[] {
 		compressedSize = zip64Compressed ?? compressedSize;
 		localOffset = zip64Offset ?? localOffset;
 		const nameBytes = bytes.subarray(nameStart, nameStart + nameLength);
-		const name = new TextDecoder().decode(nameBytes);
+		let name: string;
+		try {
+			name = nameDecoder.decode(nameBytes);
+		} catch {
+			throw invalidArchive("entry names must be UTF-8.");
+		}
+		const parts = name.replace(/\/$/, "").split("/");
+		if (name.includes("\0") || name.includes("\\") || parts.some((part) => !part || part === "." || part === ".."))
+			throw invalidArchive("entry names must be relative package paths.");
 		if (seenNames.has(name)) throw invalidArchive(`duplicate entry "${name}".`);
 		seenNames.add(name);
 		if (method === 0 && compressedSize !== originalSize) throw invalidArchive("stored entry size mismatch.");
@@ -325,26 +314,26 @@ function parsePackage(bytes: Uint8Array): ArchiveEntry[] {
  * the declared size. Compressed input is fed in small slices so a single
  * output chunk stays bounded even for a highly compressible stream.
  */
-function expandEntry(bytes: Uint8Array, entry: ArchiveEntry, keep: boolean): Uint8Array | undefined {
+function expandEntry(bytes: Uint8Array, entry: ArchiveEntry): Uint8Array {
 	const data = bytes.subarray(entry.dataStart, entry.dataStart + entry.compressedSize);
 	if (entry.method === 0) {
 		if (data.byteLength !== entry.originalSize) throw invalidArchive(`entry "${entry.name}" size mismatch.`);
 		if ((crc32Update(0xffffffff, data) ^ 0xffffffff) >>> 0 !== entry.crc)
 			throw invalidArchive(`entry "${entry.name}" failed its CRC check.`);
-		return keep ? new Uint8Array(data) : undefined;
+		return new Uint8Array(data);
 	}
 	if (entry.method !== 8) throw invalidArchive(`entry "${entry.name}" uses unsupported compression ${entry.method}.`);
-	const chunks: Uint8Array[] = [];
+	const out = new Uint8Array(entry.originalSize);
 	let produced = 0;
 	let crc = 0xffffffff;
 	const inflate = new Inflate((chunk) => {
-		produced += chunk.byteLength;
-		if (produced > entry.originalSize)
+		if (produced + chunk.byteLength > entry.originalSize)
 			throw new Error(
 				`Office archive entry "${entry.name}" expands beyond its declared size (${entry.originalSize} bytes).`,
 			);
 		crc = crc32Update(crc, chunk);
-		if (keep) chunks.push(chunk);
+		out.set(chunk, produced);
+		produced += chunk.byteLength;
 	});
 	const SLICE = 8192;
 	try {
@@ -360,25 +349,25 @@ function expandEntry(bytes: Uint8Array, entry: ArchiveEntry, keep: boolean): Uin
 			`entry "${entry.name}" expands to ${produced} bytes, not its declared ${entry.originalSize}.`,
 		);
 	if ((crc ^ 0xffffffff) >>> 0 !== entry.crc) throw invalidArchive(`entry "${entry.name}" failed its CRC check.`);
-	if (!keep) return undefined;
-	const out = new Uint8Array(produced);
-	let offset = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
 	return out;
 }
 
-export function readPackage(bytes: Uint8Array, mode: "all" | "metadata" | "check"): Record<string, Uint8Array> {
+export type OfficePackageEntries = Readonly<Record<string, Uint8Array>>;
+
+export function readPackage(bytes: Uint8Array): OfficePackageEntries {
 	const entries = parsePackage(bytes);
-	const out: Record<string, Uint8Array> = {};
-	for (const entry of entries) {
-		const keep =
-			mode === "all" ||
-			(mode === "metadata" && (entry.name === "docProps/core.xml" || entry.name === "docProps/app.xml"));
-		const expanded = expandEntry(bytes, entry, keep);
-		if (keep && expanded) out[entry.name] = expanded;
-	}
+	const out: Record<string, Uint8Array> = Object.create(null);
+	for (const entry of entries) out[entry.name] = expandEntry(bytes, entry);
 	return out;
+}
+
+/** A stored ZIP with fresh headers and only the validated contents. */
+export function readCanonicalPackage(bytes: Uint8Array): {
+	readonly entries: OfficePackageEntries;
+	readonly bytes: Uint8Array;
+} {
+	const entries = readPackage(bytes);
+	// Stored entries do not give downstream parsers another compressed stream
+	// to interpret. Size is bounded by the expanded budget plus ZIP headers and names.
+	return { entries, bytes: zipSync(entries, { level: 0 }) };
 }

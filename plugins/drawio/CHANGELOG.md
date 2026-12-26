@@ -2,7 +2,7 @@
 
 ## [0.1.11] - 2026-12-26
 
-- Refuse worker writes through symlinks or directory links escaping the working folder.
+- Create missing folders when writing a diagram from Code Mode. Refuse target symlinks and directory links that redirect a path outside the working folder.
 
 ## [0.1.10] - 2026-12-26
 

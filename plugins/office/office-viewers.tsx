@@ -24,7 +24,7 @@ import {
 import type { FileViewerProps, ViewedFile, ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { renderAsync } from "docx-preview";
-import JSZip from "jszip";
+import { strFromU8 } from "fflate";
 import { PPTXViewer } from "pptxviewjs";
 import {
 	type KeyboardEvent,
@@ -38,10 +38,11 @@ import {
 } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { type SendTarget, SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
-import { MAX_OFFICE_FILE_BYTES, readBoundedResponseBytes, readPackage } from "./archive.ts";
+import { type OfficePackageEntries, readBoundedResponseBytes, readCanonicalPackage } from "./archive.ts";
 import {
 	OFFICE_DOC_EXTENSIONS,
 	OFFICE_GRID_EXTENSIONS,
+	OFFICE_MAX_READ_BYTES,
 	OFFICE_SHEET_EXTENSIONS,
 	OFFICE_SLIDE_EXTENSIONS,
 	type OfficeSpot,
@@ -53,6 +54,8 @@ import { messages } from "./messages.ts";
 import styles from "./office.module.css";
 import { OfficeFind, OfficeZoom } from "./office-controls.tsx";
 import { HighlightedOfficeText, OfficeGridHead, OfficeGridLoadMore, useOfficeGridControls } from "./office-grid.tsx";
+
+import { readOfficeWorkbook } from "./spreadsheet.ts";
 
 const MAX_SHEET_COLS = 200;
 const EMPTY_HOLD_READ = [] as const;
@@ -155,7 +158,7 @@ async function fetchViewedBytes(file: ViewedFile, ctx: Context): Promise<Uint8Ar
 	// Refuse oversized files before downloading, then stream with the same cap
 	// so a missing/lying size cannot buffer an unbounded body ahead of the
 	// archive budget check.
-	if (file.size > MAX_OFFICE_FILE_BYTES) {
+	if (file.size > OFFICE_MAX_READ_BYTES) {
 		throw new Error("Office document exceeds the 32 MiB limit.");
 	}
 	const url = await file.url("once", ctx);
@@ -166,41 +169,34 @@ async function fetchViewedBytes(file: ViewedFile, ctx: Context): Promise<Uint8Ar
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status}`);
 	}
-	const bytes = await readBoundedResponseBytes(response);
-	if (bytes[0] === 0x50 && bytes[1] === 0x4b && !/\.(?:csv|tsv)$/i.test(file.name)) readPackage(bytes, "check");
-	return bytes;
+	return await readBoundedResponseBytes(response);
 }
 
 interface PackageMetaSummary {
 	readonly summary: string;
 }
 
-async function readZipMetaSummary(bytes: Uint8Array): Promise<string> {
-	try {
-		const zip = await JSZip.loadAsync(bytes);
-		const coreEntry = zip.file("docProps/core.xml");
-		const appEntry = zip.file("docProps/app.xml");
-		const coreXml = coreEntry ? await coreEntry.async("string") : "";
-		const appXml = appEntry ? await appEntry.async("string") : "";
-		const pick = (xml: string, tag: string): string => {
-			const re = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tag}\\b[^>]*>([^<]+)</(?:[a-zA-Z0-9_-]+:)?${tag}>`, "i");
-			return re.exec(xml)?.[1]?.trim() ?? "";
-		};
-		const parts: string[] = [];
-		const title = coreXml ? pick(coreXml, "title") : "";
-		const creator = coreXml ? pick(coreXml, "creator") : "";
-		const pages = appXml ? pick(appXml, "Pages") : "";
-		const words = appXml ? pick(appXml, "Words") : "";
-		const slides = appXml ? pick(appXml, "Slides") : "";
-		if (title) parts.push(title);
-		if (creator) parts.push(`by ${creator}`);
-		if (pages) parts.push(`${pages} pages`);
-		if (words) parts.push(`${words} words`);
-		if (slides) parts.push(`${slides} slides`);
-		return parts.join(" · ");
-	} catch {
-		return "";
-	}
+function readZipMetaSummary(entries: OfficePackageEntries): string {
+	const core = entries["docProps/core.xml"];
+	const app = entries["docProps/app.xml"];
+	const coreXml = core ? strFromU8(core) : "";
+	const appXml = app ? strFromU8(app) : "";
+	const pick = (xml: string, tag: string): string => {
+		const re = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${tag}\\b[^>]*>([^<]+)</(?:[a-zA-Z0-9_-]+:)?${tag}>`, "i");
+		return re.exec(xml)?.[1]?.trim() ?? "";
+	};
+	const parts: string[] = [];
+	const title = pick(coreXml, "title");
+	const creator = pick(coreXml, "creator");
+	const pages = pick(appXml, "Pages");
+	const words = pick(appXml, "Words");
+	const slides = pick(appXml, "Slides");
+	if (title) parts.push(title);
+	if (creator) parts.push(`by ${creator}`);
+	if (pages) parts.push(`${pages} pages`);
+	if (words) parts.push(`${words} words`);
+	if (slides) parts.push(`${slides} slides`);
+	return parts.join(" · ");
 }
 
 function triggerClientDownload(blob: Blob, filename: string): void {
@@ -223,9 +219,8 @@ interface LoadedDocxData extends PackageMetaSummary {
 }
 
 async function loadDocxFile(file: ViewedFile, ctx: Context): Promise<LoadedDocxData> {
-	const bytes = await fetchViewedBytes(file, ctx);
-	const summary = await readZipMetaSummary(bytes);
-	return { bytes, summary };
+	const { bytes, entries } = readCanonicalPackage(await fetchViewedBytes(file, ctx));
+	return { bytes, summary: readZipMetaSummary(entries) };
 }
 
 const SHADOW_DOCX_BASE_CSS = `
@@ -349,12 +344,7 @@ export function OfficeDocumentViewer({ file, onStatus, shareFile }: OfficeViewer
 		let cancelled = false;
 		const bodyStaging = hostEl.ownerDocument.createElement("div");
 		const styleStaging = hostEl.ownerDocument.createElement("div");
-		const inputBuffer = loaded.bytes.buffer.slice(
-			loaded.bytes.byteOffset,
-			loaded.bytes.byteOffset + loaded.bytes.byteLength,
-		);
-
-		void renderAsync(inputBuffer, bodyStaging, styleStaging, {
+		void renderAsync(loaded.bytes, bodyStaging, styleStaging, {
 			className: "docx",
 			inWrapper: true,
 			ignoreWidth: continuous,
@@ -513,15 +503,10 @@ interface LoadedWorkbookData extends PackageMetaSummary {
 }
 
 async function loadSpreadsheetFile(file: ViewedFile, ctx: Context): Promise<LoadedWorkbookData> {
-	const bytes = await fetchViewedBytes(file, ctx);
-	const workbook = XLSX.read(bytes, {
-		type: "array",
-		cellFormula: true,
-		cellNF: true,
-		cellDates: true,
-	});
-	const summary = await readZipMetaSummary(bytes);
-	return { workbook, summary };
+	const format = officeExtensionOf(file.name);
+	if (format !== "xlsx" && format !== "ods" && format !== "xls") throw new Error("Unsupported workbook format.");
+	const { workbook, entries } = readOfficeWorkbook(await fetchViewedBytes(file, ctx), format);
+	return { workbook, summary: entries ? readZipMetaSummary(entries) : "" };
 }
 
 interface SheetCellDisplay {
@@ -868,16 +853,15 @@ interface LoadedPptxData extends PackageMetaSummary {
 }
 
 async function loadPptxFile(file: ViewedFile, ctx: Context): Promise<LoadedPptxData> {
-	const bytes = await fetchViewedBytes(file, ctx);
-	const summary = await readZipMetaSummary(bytes);
+	const { bytes, entries } = readCanonicalPackage(await fetchViewedBytes(file, ctx));
+	const summary = readZipMetaSummary(entries);
 	const slideTexts: string[] = [];
 	let slideWidthPx = DEFAULT_PPTX_WIDTH_PX;
 	let slideHeightPx = DEFAULT_PPTX_HEIGHT_PX;
 	try {
-		const zip = await JSZip.loadAsync(bytes);
-		const presEntry = zip.file("ppt/presentation.xml");
+		const presEntry = entries["ppt/presentation.xml"];
 		if (presEntry) {
-			const presXml = await presEntry.async("string");
+			const presXml = strFromU8(presEntry);
 			const sldSzTag = presXml.match(/<(?:[a-zA-Z0-9_-]+:)?sldSz\b[^>]*>/)?.[0];
 			if (sldSzTag) {
 				const cx = Number.parseInt(sldSzTag.match(/\bcx="(\d+)"/)?.[1] ?? "0", 10);
@@ -888,7 +872,7 @@ async function loadPptxFile(file: ViewedFile, ctx: Context): Promise<LoadedPptxD
 				}
 			}
 		}
-		const slidePaths = Object.keys(zip.files)
+		const slidePaths = Object.keys(entries)
 			.filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p))
 			.sort((a, b) => {
 				const na = Number.parseInt(a.match(/slide(\d+)\.xml$/)?.[1] ?? "0", 10);
@@ -896,9 +880,9 @@ async function loadPptxFile(file: ViewedFile, ctx: Context): Promise<LoadedPptxD
 				return na - nb;
 			});
 		for (const path of slidePaths) {
-			const entry = zip.file(path);
+			const entry = entries[path];
 			if (!entry) continue;
-			const xml = await entry.async("string");
+			const xml = strFromU8(entry);
 			const doc = new DOMParser().parseFromString(xml, "application/xml");
 			const lines: string[] = [];
 			for (const pNode of Array.from(doc.getElementsByTagName("*"))) {
@@ -1216,13 +1200,7 @@ export function OfficePresentationViewer({ file, onStatus, shareFile }: OfficeVi
 // ── 4. CSV / TSV Sortable & Filterable Data Grid (`holds: "text"`) ───────────
 
 async function loadDelimitedText(file: ViewedFile, ctx: Context): Promise<string> {
-	if (file.size > MAX_OFFICE_FILE_BYTES) {
-		throw new Error("Office document exceeds the 32 MiB limit.");
-	}
-	const direct = await file.text(ctx);
-	if (direct !== undefined) return direct;
-	const bytes = await fetchViewedBytes(file, ctx);
-	return new TextDecoder("utf-8").decode(bytes);
+	return new TextDecoder("utf-8").decode(await fetchViewedBytes(file, ctx));
 }
 
 export function OfficeGridViewer({ file, line, onStatus, shareFile }: OfficeViewerProps) {

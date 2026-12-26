@@ -2,8 +2,9 @@ import { bool, contribute, defineFacet, invalid, isFullPath, lit, obj, opt, str 
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
+import { resolveWriteTarget } from "../../shared/write-target/worker.ts";
 import { DiagramInspection, DiagramValidation, diagramKind, MAX_DIAGRAM_BYTES, PANE_ID } from "./contract.ts";
-import { fileText, parseForPath, readBytes, reason, requireDiagramPath, resolveWriteTarget } from "./file-ops.ts";
+import { fileText, parseForPath, readBytes, reason, requireDiagramPath } from "./file-ops.ts";
 import { parseDiagram } from "./mxgraph-xml.ts";
 import { drawioPlugin } from "./plugin.ts";
 

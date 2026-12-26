@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -23,10 +23,11 @@ import {
 	fauxToolCall,
 	NodeExecutionEnv,
 } from "@earendil-works/pi-roam/v1/worker";
-import { strToU8, zipSync } from "fflate";
+import { strToU8, unzipSync, zipSync } from "fflate";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
-import { readBoundedResponseBytes, readPackage } from "../archive.ts";
-import { encodeOfficeShowSpot } from "../contract.ts";
+import { resolveWriteTarget } from "../../../shared/write-target/worker.ts";
+import { readBoundedResponseBytes, readCanonicalPackage, readPackage } from "../archive.ts";
+import { encodeOfficeShowSpot, OFFICE_MAX_READ_BYTES } from "../contract.ts";
 import { officePaneRoute } from "../contract.web.ts";
 import {
 	compareGridValues,
@@ -37,19 +38,29 @@ import {
 } from "../csv-grid.ts";
 import { sanitizeCssForShadowSheet, sanitizeSafeHref, sanitizeSafeImageSrc } from "../dom-sanitize.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "../office-codec.ts";
-import { resolveOfficeWriteTarget } from "../write-target.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
-it("checks the package budget before rendering or extracting properties", () => {
-	const bytes = zipSync({ "docProps/core.xml": strToU8("metadata"), "word/document.xml": strToU8("body") });
-	assert.deepEqual(Object.keys(readPackage(bytes, "metadata")), ["docProps/core.xml"]);
-	assert.deepEqual(Object.keys(readPackage(bytes, "check")), []);
+it("creates a stored ZIP of the verified entries for third-party parsers", () => {
+	const files = {
+		"docProps/core.xml": strToU8("metadata"),
+		"word/media/échantillon.txt": strToU8("body ".repeat(40)),
+	};
+	const input = zipSync(files, { level: 6 });
+	const canonical = readCanonicalPackage(input);
+	assert.notDeepEqual(canonical.bytes, input);
+	assert.deepEqual({ ...canonical.entries }, files);
+	assert.deepEqual({ ...unzipSync(canonical.bytes) }, files);
+	const local = new DataView(canonical.bytes.buffer, canonical.bytes.byteOffset, canonical.bytes.byteLength);
+	for (let at = 0; local.getUint32(at, true) === 0x04034b50; ) {
+		assert.equal(local.getUint16(at + 6, true) & 8, 0, "no data descriptor");
+		assert.equal(local.getUint16(at + 8, true), 0, "stored entry");
+		at += 30 + local.getUint16(at + 26, true) + local.getUint16(at + 28, true) + local.getUint32(at + 18, true);
+	}
 	const many = zipSync(Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`part${i}`, new Uint8Array()])), {
 		level: 0,
 	});
-	for (const mode of ["all", "check", "metadata"] as const)
-		assert.throws(() => readPackage(many, mode), /4096 entries/);
+	assert.throws(() => readCanonicalPackage(many), /4096 entries/);
 });
 
 it("refuses packages whose local headers or streams expand beyond the central directory", () => {
@@ -76,18 +87,13 @@ it("refuses packages whose local headers or streams expand beyond the central di
 					view.setUint32(22, 100, true);
 					view.setUint32(central + 24, 100, true);
 				}),
-				"check",
 			),
 		/expands beyond its declared size/,
 	);
 	// Either header lying alone disagrees with the other.
 	for (const offset of [22, central + 24])
 		assert.throws(
-			() =>
-				readPackage(
-					tamper((view) => view.setUint32(offset, 100, true)),
-					"check",
-				),
+			() => readPackage(tamper((view) => view.setUint32(offset, 100, true))),
 			/disagrees with the central directory/,
 		);
 	// A CRC neither header can fake past the stream check.
@@ -98,7 +104,6 @@ it("refuses packages whose local headers or streams expand beyond the central di
 					view.setUint32(14, 123, true);
 					view.setUint32(central + 16, 123, true);
 				}),
-				"all",
 			),
 		/CRC check/,
 	);
@@ -120,9 +125,9 @@ it("refuses packages whose local headers or streams expand beyond the central di
 			prefixedView.getUint16(entryAt + 32, true);
 	}
 	prefixedView.setUint32(prefixed.length - 22 + 16, central + 4, true);
-	assert.throws(() => readPackage(prefixed, "check"), /single chain/);
-	// The untampered package, and a spreadsheet read through it, still work.
-	assert.deepEqual(Object.keys(readPackage(big, "metadata")), ["docProps/core.xml"]);
+	assert.throws(() => readPackage(prefixed), /single chain/);
+	// The untampered package still works.
+	assert.equal(readPackage(big)["xl/worksheets/sheet1.xml"]?.byteLength, 1024 * 1024);
 });
 
 it("accepts a package written with data descriptors", () => {
@@ -154,7 +159,7 @@ it("accepts a package written with data descriptors", () => {
 	const central = dataEnd + descriptor.length;
 	rebuiltView.setUint16(central + 8, view.getUint16(dataEnd + 8, true) | 0x0008, true);
 	rebuiltView.setUint32(rebuilt.length - 22 + 16, central, true);
-	assert.deepEqual(readPackage(rebuilt, "all")["word/document.xml"], body);
+	assert.deepEqual(readPackage(rebuilt)["word/document.xml"], body);
 });
 
 it("streams the viewer download with a byte cap instead of buffering it whole", async () => {
@@ -197,21 +202,21 @@ it("refuses Office writes through final-component and escaping parent symlinks",
 
 	// Final-component links are refused whether or not the target exists.
 	await assert.rejects(
-		resolveOfficeWriteTarget(env, join(inside, "link.xlsx"), true, context),
+		resolveWriteTarget(env, join(inside, "link.xlsx"), true, context),
 		/symbolic link, not a regular file/,
 	);
 	await assert.rejects(
-		resolveOfficeWriteTarget(env, join(inside, "dangling.xlsx"), true, context),
+		resolveWriteTarget(env, join(inside, "dangling.xlsx"), true, context),
 		/symbolic link, not a regular file/,
 	);
 	// A directory link inside the working folder must not redirect the write
 	// (or the mkdir for a nested path) outside it.
 	await assert.rejects(
-		resolveOfficeWriteTarget(env, join(inside, "escape", "new.xlsx"), undefined, context),
+		resolveWriteTarget(env, join(inside, "escape", "new.xlsx"), undefined, context),
 		/escapes the working folder/,
 	);
 	await assert.rejects(
-		resolveOfficeWriteTarget(env, join(inside, "escape", "sub", "new.xlsx"), undefined, context),
+		resolveWriteTarget(env, join(inside, "escape", "sub", "new.xlsx"), undefined, context),
 		/escapes the working folder/,
 	);
 	await assert.rejects(readFile(join(outside, "sub", "new.xlsx")), /ENOENT/);
@@ -219,18 +224,18 @@ it("refuses Office writes through final-component and escaping parent symlinks",
 
 	// Normal writes still work: nested creation, then overwrite of a regular
 	// file only when asked.
-	const nested = await resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context);
+	const nested = await resolveWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context);
 	await env.writeFile(nested, "one", context);
 	await assert.rejects(
-		resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context),
+		resolveWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), undefined, context),
 		/already exists/,
 	);
-	const again = await resolveOfficeWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), true, context);
+	const again = await resolveWriteTarget(env, join(inside, "reports", "q1", "budget.xlsx"), true, context);
 	await env.writeFile(again, "two", context);
 	assert.equal(await readFile(join(inside, "reports", "q1", "budget.xlsx"), "utf8"), "two");
 	// An explicitly named path outside the working folder is canonicalised,
 	// not refused.
-	const outsideTarget = await resolveOfficeWriteTarget(env, join(outside, "direct.xlsx"), undefined, context);
+	const outsideTarget = await resolveWriteTarget(env, join(outside, "direct.xlsx"), undefined, context);
 	await env.writeFile(outsideTarget, "direct", context);
 	assert.equal(await readFile(join(outside, "direct.xlsx"), "utf8"), "direct");
 });
@@ -347,7 +352,7 @@ it("sanitizes unsafe URLs and ShadowRoot CSS rules", () => {
 	assert.match(cleanCss, /data:image\/png;base64,iVBORw0KGgo=/);
 });
 
-it("round-trips DOCX, XLSX, ODS, PPTX, CSV, and rejects legacy OLE2 binary containers", () => {
+it("reads Office packages, legacy XLS, and delimited text", () => {
 	// 1. DOCX write -> read round-trip
 	const mdDoc = [
 		"# Quarterly Summary",
@@ -417,6 +422,23 @@ it("round-trips DOCX, XLSX, ODS, PPTX, CSV, and rejects legacy OLE2 binary conta
 	assert.match(readOds.markdown, /## Hardware/);
 	assert.match(readOds.markdown, /\| ms-r1 \| 12 \|/);
 
+	const xlsBytes = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "biff8" }) as ArrayBuffer);
+	assert.match(readOfficeDocument(xlsBytes, "/workspace/hosts.xls").markdown, /\| ms-r1 \| 12 \|/);
+	assert.match(readOfficeDocument(strToU8("Host,Cores\nms-r1,12"), "hosts.csv").markdown, /ms-r1/);
+	assert.match(readOfficeDocument(strToU8("Host\tCores\nms-r1\t12"), "hosts.tsv").markdown, /ms-r1/);
+	const odt = zipSync({
+		"content.xml": strToU8(
+			'<office:text xmlns:office="urn:office" xmlns:text="urn:text"><text:p>Meeting notes</text:p></office:text>',
+		),
+	});
+	assert.equal(readOfficeDocument(odt, "notes.odt").markdown, "Meeting notes");
+	const odp = zipSync({
+		"content.xml": strToU8(
+			'<draw:page xmlns:draw="urn:draw" xmlns:text="urn:text" draw:name="Agenda"><text:p>Planning</text:p></draw:page>',
+		),
+	});
+	assert.match(readOfficeDocument(odp, "slides.odp").markdown, /Slide 1: Agenda[\s\S]*Planning/);
+
 	// 4. PPTX read with slide titles, bullets, tables, and speaker notes
 	const pptxBytes = buildSyntheticPptx();
 	const readPptx = readOfficeDocument(pptxBytes, "/workspace/review.pptx");
@@ -468,12 +490,19 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 		const harness = await testHarness(
 			server,
 			{
-				plugins: [pluginDir, TEST_PLACES, builtInPlugin("environments")],
+				plugins: [isolated, TEST_PLACES, builtInPlugin("environments")],
 				settings: "agent thing",
 			},
 			context,
 		);
 		try {
+			const oversized = join(server.home, "oversized.csv");
+			const table = join(server.home, "table.tsv");
+			const alias = join(server.home, "alias.tsv");
+			await writeFile(oversized, "");
+			await truncate(oversized, OFFICE_MAX_READ_BYTES + 1);
+			await writeFile(table, "Key\tValue\nName\tGrace\n");
+			await symlink(table, alias);
 			const explicitMachine = ids.thing("local", Machine);
 			let toolPayload = "";
 			harness.respond([
@@ -519,6 +548,11 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 								const readMemo = await tools.rcarmo__office__doc__read({ path: "reports/memo.docx" });
 								await tools.rcarmo__office__doc__write_docx({ ...replacement, overwrite: true });
 								const updated = await tools.rcarmo__office__doc__read({ path: replacement.path });
+								const readAlias = await tools.rcarmo__office__doc__read({ path: ${JSON.stringify(alias)} });
+								let sizeRefused = false;
+								try {
+									await tools.rcarmo__office__doc__read({ path: ${JSON.stringify(oversized)} });
+								} catch (error) { sizeRefused = String(error).includes("32 MiB Office read limit"); }
 								const opened = await tools.rcarmo__office__doc__open({
 									path: xlsx.path,
 									machine: "${explicitMachine}"
@@ -526,7 +560,7 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 								const closed = await tools.rcarmo__office__doc__close({
 									path: xlsx.path
 								});
-								return { xlsx, docx, defaultRefusals, overwriteRefused, readSheet, readMemo, updated, opened, closed };
+								return { xlsx, docx, defaultRefusals, overwriteRefused, readSheet, readMemo, updated, readAlias, sizeRefused, opened, closed };
 							`,
 						}),
 						{ stopReason: "toolUse" },
@@ -543,6 +577,8 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 			const scriptJson = JSON.parse(lastMsg.content?.[1]?.text ?? "{}") as {
 				xlsx: { path: string };
 				updated: { markdown: string };
+				readAlias: { markdown: string };
+				sizeRefused: boolean;
 				defaultRefusals: number;
 				overwriteRefused: boolean;
 				readSheet: { markdown: string; sheetNames: string[] };
@@ -552,6 +588,8 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 			};
 			assert.equal(scriptJson.defaultRefusals, 2);
 			assert.match(scriptJson.updated.markdown, /Updated memo/);
+			assert.match(scriptJson.readAlias.markdown, /Grace/);
+			assert.equal(scriptJson.sizeRefused, true);
 			assert.equal(scriptJson.overwriteRefused, true);
 			assert.deepEqual(scriptJson.readSheet.sheetNames, ["Q1 Budget"]);
 			assert.match(scriptJson.readSheet.markdown, /4200/);

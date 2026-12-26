@@ -4,6 +4,7 @@
 
 import {
 	arr,
+	BACKGROUND_CONTEXT,
 	bool,
 	type Context,
 	contribute,
@@ -22,6 +23,7 @@ import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { chord, defineExtension, type ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, SessionHarness, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
+import { resolveWriteTarget } from "../../shared/write-target/worker.ts";
 import {
 	ALL_OFFICE_VIEWER_EXTENSIONS,
 	encodeOfficeShowSpot,
@@ -35,7 +37,6 @@ import {
 } from "./contract.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "./office-codec.ts";
 import { officePlugin } from "./plugin.ts";
-import { resolveOfficeWriteTarget } from "./write-target.ts";
 
 function stripLeadingAt(rawPath: string): string {
 	const trimmed = rawPath.trim();
@@ -61,6 +62,26 @@ async function resolveEnvFilePath(env: ExecutionEnv, rawPath: string, context: C
 	return absRes.value;
 }
 
+async function readOfficeFile(env: ExecutionEnv, path: string, ctx: Context): Promise<Uint8Array> {
+	// Reads retain support for file aliases. The opened handle, not the path,
+	// supplies both the size check and the byte-limited read.
+	const opened = await env.openBinaryReader(path, undefined, ctx);
+	if (!opened.ok) throw invalid("args", `rcarmo.office: cannot open "${path}": ${opened.error.message}`);
+	const reader = opened.value;
+	const tooLarge = () => invalid("args", `rcarmo.office: "${path}" exceeds the 32 MiB Office read limit.`);
+	try {
+		const info = await reader.info(ctx);
+		if (!info.ok) throw invalid("args", `rcarmo.office: cannot inspect "${path}": ${info.error.message}`);
+		if (info.value.size > OFFICE_MAX_READ_BYTES) throw tooLarge();
+		const read = await reader.read(0, OFFICE_MAX_READ_BYTES + 1, ctx);
+		if (!read.ok) throw invalid("args", `rcarmo.office: failed reading "${path}": ${read.error.message}`);
+		if (read.value.byteLength > OFFICE_MAX_READ_BYTES) throw tooLarge();
+		return read.value;
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+}
+
 const VIEWABLE_SET = new Set<string>(ALL_OFFICE_VIEWER_EXTENSIONS);
 
 import { OfficePaneCloseRequests, serveOfficePaneClose } from "./pane-close.worker.ts";
@@ -83,31 +104,10 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			execute: async ({ path, maxChars }, api, context) => {
 				const env = requireExecutionEnv(api.env);
 				const fullPath = await resolveEnvFilePath(env, path, context);
-				const infoRes = await env.fileInfo(fullPath, context);
-				if (!infoRes.ok) {
-					throw invalid("args", `rcarmo.office: cannot read "${fullPath}": ${infoRes.error.message}`);
-				}
-				if (infoRes.value.kind === "directory") {
-					throw invalid("args", `rcarmo.office: "${fullPath}" is a directory.`);
-				}
-				if (infoRes.value.size > OFFICE_MAX_READ_BYTES) {
-					throw invalid(
-						"args",
-						`rcarmo.office: "${fullPath}" exceeds the 32 MiB Office read limit (${infoRes.value.size} bytes).`,
-					);
-				}
-
-				const bytesRes = await env.readBinaryFile(fullPath, context);
-				if (!bytesRes.ok) {
-					throw invalid("args", `rcarmo.office: failed reading "${fullPath}": ${bytesRes.error.message}`);
-				}
+				const bytes = await readOfficeFile(env, fullPath, context);
 
 				try {
-					const parsed = readOfficeDocument(
-						bytesRes.value,
-						fullPath,
-						maxChars !== undefined ? { maxChars } : undefined,
-					);
+					const parsed = readOfficeDocument(bytes, fullPath, maxChars !== undefined ? { maxChars } : undefined);
 					return answered(parsed);
 				} catch (err) {
 					throw invalid("args", `rcarmo.office: ${err instanceof Error ? err.message : String(err)}`);
@@ -143,7 +143,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					throw invalid("args", `rcarmo.office: ${err instanceof Error ? err.message : String(err)}`);
 				}
 
-				const target = await resolveOfficeWriteTarget(env, fullPath, overwrite, context);
+				const target = await resolveWriteTarget(env, fullPath, overwrite, context);
 				const writeRes = await env.writeFile(target, built.bytes, context);
 				if (!writeRes.ok) {
 					throw invalid("args", `rcarmo.office: failed writing "${fullPath}": ${writeRes.error.message}`);
@@ -183,7 +183,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					throw invalid("args", `rcarmo.office: ${err instanceof Error ? err.message : String(err)}`);
 				}
 
-				const target = await resolveOfficeWriteTarget(env, fullPath, overwrite, context);
+				const target = await resolveWriteTarget(env, fullPath, overwrite, context);
 				const writeRes = await env.writeFile(target, bytes, context);
 				if (!writeRes.ok) {
 					throw invalid("args", `rcarmo.office: failed writing "${fullPath}": ${writeRes.error.message}`);
