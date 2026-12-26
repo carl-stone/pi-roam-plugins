@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.7] - 2026-12-26
+
+- Chart scripts run with bounded concurrency across maps, oldest due first, instead of one map's backlog delaying every other map. A scheduled run refused only because manual tests fill every execution slot stays due for the next tick and no longer counts toward the three failures that pause a script.
+- A script whose token other scripts reference cannot be removed or moved to another endpoint until those dependents are removed or repointed; the error names them. Rotating its token on the same endpoint still works.
+
 ## [0.1.6] - 2026-12-26
 
 - **Send to Agent** checks the session’s Send permission and previews a fixed selection and revision. Reopen the preview after a revision change.

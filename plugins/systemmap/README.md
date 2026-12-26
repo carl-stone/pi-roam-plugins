@@ -149,7 +149,7 @@ return await sources({ map, revision, set: {
 } });
 ```
 
-To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. Changing or removing the original endpoint breaks the link. An agent cannot redirect a saved token or edit a running script.
+To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. The owner cannot remove that script or move it to another endpoint while dependents reference its token; remove or repoint them first. Rotating the token on the same endpoint is fine. An agent cannot redirect a saved token or edit a running script.
 
 ## Installation
 

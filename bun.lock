@@ -187,7 +187,7 @@
     },
     "plugins/scheduler": {
       "name": "@rcarmo/pi-roam-plugin-scheduler",
-      "version": "0.2.7",
+      "version": "0.2.8",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -207,7 +207,7 @@
     },
     "plugins/systemmap": {
       "name": "@rcarmo/pi-roam-plugin-systemmap",
-      "version": "0.1.5",
+      "version": "0.1.7",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },

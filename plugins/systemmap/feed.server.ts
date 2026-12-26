@@ -47,6 +47,45 @@ export const Feeds = systemmapPlugin.document("chart-feeds", {
 	checkpointWhen: () => true,
 });
 type Context = Ctx<PiRoamPrincipal>;
+
+/** A run refused only because other scripts are executing: not a failure. */
+export class ContendedError extends Error {}
+
+/**
+ * Runs due jobs with bounded concurrency in the order given (oldest first).
+ * A job whose run is contended — manual tests filling every execution slot —
+ * is skipped without committing, so it stays due for the next tick and never
+ * counts toward auto-disable. Any other run error commits as a failure with
+ * an undefined result.
+ */
+export async function runTickJobs<R>(
+	jobs: readonly Job[],
+	options: {
+		readonly concurrency: number;
+		readonly aborted: () => boolean;
+		readonly current: (job: Job) => boolean;
+		readonly run: (job: Job) => Promise<R>;
+		readonly commit: (job: Job, result: R | undefined) => Promise<void>;
+	},
+): Promise<void> {
+	let index = 0;
+	const worker = async () => {
+		while (index < jobs.length && !options.aborted()) {
+			const job = jobs[index++]!;
+			if (!options.current(job)) continue;
+			let result: R | undefined;
+			try {
+				result = await options.run(job);
+			} catch (error) {
+				if (error instanceof ContendedError) continue;
+				result = undefined;
+			}
+			if (options.aborted()) break;
+			await options.commit(job, result);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(options.concurrency, jobs.length) }, () => worker()));
+}
 export async function localMap({ map, workspace, by }: Pick<Job, "map" | "workspace" | "by">, ctx: Context) {
 	const callerKey = callerKeyOf(by);
 	const kind = (await ctx.get(WorkspaceKindOf, { workspace })).kind.value;

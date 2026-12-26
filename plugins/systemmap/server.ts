@@ -24,12 +24,14 @@ import { SystemMapSpecSchema } from "../../shared/system-map/schema.ts";
 import { MapId, MapKind, Revision, Snapshot } from "./contract.ts";
 import {
 	bindToken,
+	ContendedError,
 	draftSources,
 	evaluate,
 	Feeds,
 	type Job,
 	localMap,
 	prepare,
+	runTickJobs,
 	scope,
 	tokenSource,
 } from "./feed.server.ts";
@@ -38,6 +40,13 @@ import { Live, serveLive } from "./live.ts";
 import { systemmapPlugin } from "./plugin.ts";
 import { sent } from "./send.server.ts";
 import { checkRevision, validateSelection, validateSpec } from "./validate.ts";
+
+// Bounded script execution: at most four runs at once across all maps, and
+// each clock tick starts at most sixteen due scripts, oldest first, so one
+// map's backlog cannot starve the rest. Scripts a tick does not start stay
+// due and are picked up by the next tick.
+const MAX_CONCURRENT_RUNS = 4;
+const MAX_TICK_JOBS = 16;
 
 // The document key is the thing, not the workspace in which a link was opened.
 const initialMap = (): Snapshot => ({ revision: 1, spec: PHOTO_MAP_SPEC });
@@ -85,8 +94,22 @@ export default defineFacet((host) => {
 		const runtime = self.registry(ServerRuntime);
 		const active = new Map<string, AbortController>();
 		const stale = () => invalid("args", "Script changed. Reload before editing.");
+		// Secret cleanup runs after the feed change commits. Retry once; if
+		// removal still fails, leave the now-unreferenced secret for keepOnly
+		// on map deletion instead of reporting the committed action as failed.
+		const purgeSecret = async (map: Job["map"], token: string, ctx: Ctx<PiRoamPrincipal>) => {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				try {
+					await (await ctx.get(Secrets, {})).remove({ thing: map, token }, ctx);
+					return;
+				} catch {
+					if (attempt === 1) return;
+				}
+			}
+		};
 		const run = async (job: Job, ctx: Ctx<PiRoamPrincipal>) => {
-			if (active.has(job.config.version) || active.size >= 4) throw invalid("args", "A script is already running.");
+			if (active.has(job.config.version) || active.size >= MAX_CONCURRENT_RUNS)
+				throw new ContendedError("A script is already running.");
 			const abort = new AbortController();
 			active.set(job.config.version, abort);
 			try {
@@ -213,7 +236,9 @@ export default defineFacet((host) => {
 					try {
 						const { updates } = await run({ ...previous, by }, ctx);
 						return { items: list(), preview: JSON.stringify(updates).slice(0, 1024) };
-					} catch {
+					} catch (error) {
+						if (error instanceof ContendedError)
+							throw invalid("args", "Other scripts are running. Try the test again shortly.");
 						throw invalid(
 							"args",
 							"Check the approved sources, script and returned updates. The test did not update the map.",
@@ -263,6 +288,22 @@ export default defineFacet((host) => {
 						const { items } = await tx.draft(feeds);
 						const index = items.findIndex((j) => j.map === map && j.config.name === action.name);
 						if ((items[index]?.config.version ?? "") !== action.version) throw stale();
+						// Removing a token donor, or saving it without a credential
+						// on the same endpoint, would purge the secret other
+						// scripts reference via tokenFrom. Rotating the token on
+						// the identical endpoint is fine: dependents resolve the
+						// donor's current credential on every run.
+						const dependents = items.filter(
+							(j) => j.map === map && j.config.name !== action.name && j.config.tokenFrom === action.name,
+						);
+						const breaksDependents =
+							action.action === "remove" ||
+							(action.action === "save" && !(next?.credential && next.config.url === previous?.config.url));
+						if (dependents.length > 0 && breaksDependents)
+							throw invalid(
+								"args",
+								`Scripts ${dependents.map((j) => j.config.name).join(", ")} use this script's token. Remove or repoint them first.`,
+							);
 						if (index >= 0) items.splice(index, 1);
 						if (next) {
 							if (next.config.enabled) tokenSource(items, next);
@@ -274,55 +315,58 @@ export default defineFacet((host) => {
 					}, ctx);
 				} catch (error) {
 					if (next?.credential && next.credential !== previous?.credential)
-						await (await ctx.get(Secrets, {})).remove({ thing: map, token: next.credential }, ctx);
+						await purgeSecret(map, next.credential, ctx);
 					throw error;
 				}
 				active.get(action.version)?.abort();
 				if (previous?.credential && previous.credential !== next?.credential)
-					await (await ctx.get(Secrets, {})).remove({ thing: map, token: previous.credential }, ctx);
+					await purgeSecret(map, previous.credential, ctx);
 				return { items: list() };
 			},
 			scheduled: self.derive([feeds], ([state]) => state.items.some((job) => job.config.enabled)),
 			tick: async (_, ctx) => {
-				// One run at a time; missed periods never create a backlog. Recheck both versions in the commit.
+				// Bounded concurrency, oldest due first; missed periods never
+				// create a backlog. Scripts this tick does not start stay due
+				// for the next tick. Recheck both versions in the commit.
 				const due = feeds.value.items
 					.filter((j) => j.config.enabled && j.due <= Date.now())
-					.sort((a, b) => a.due - b.due);
-				for (const job of due) {
-					if (ctx.abortSignal?.aborted) break;
-					if (
-						!feeds.value.items.some((j) => j.config.version === job.config.version) ||
-						active.has(job.config.version)
-					)
-						continue;
-					const result = await run(job, ctx).catch(() => undefined);
-					if (ctx.abortSignal?.aborted) break;
-					await self.tx(async (tx) => {
-						const { items } = await tx.draft(feeds);
-						const current = items.find((j) => j.config.version === job.config.version);
-						if (!current) return null;
-						const config = current.config;
-						current.due = Date.now() + config.seconds * 1000;
-						if (result) {
-							const snapshot = await tx.draft(maps, job.map);
-							if (snapshot.revision !== result.revision) return null;
-							snapshot.spec = result.spec;
-							snapshot.revision++;
-							current.failures = 0;
-							config.status = "ok";
-						} else {
-							current.failures++;
-							config.status = "failed";
-							if (current.failures >= 3) {
-								config.enabled = false;
-								config.status = "paused";
-								config.version = uuidv7();
+					.sort((a, b) => a.due - b.due)
+					.slice(0, MAX_TICK_JOBS);
+				await runTickJobs(due, {
+					concurrency: MAX_CONCURRENT_RUNS,
+					aborted: () => !!ctx.abortSignal?.aborted,
+					current: (job) =>
+						feeds.value.items.some((j) => j.config.version === job.config.version) &&
+						!active.has(job.config.version),
+					run: (job) => run(job, ctx),
+					commit: async (job, result) => {
+						await self.tx(async (tx) => {
+							const { items } = await tx.draft(feeds);
+							const current = items.find((j) => j.config.version === job.config.version);
+							if (!current) return null;
+							const config = current.config;
+							current.due = Date.now() + config.seconds * 1000;
+							if (result) {
+								const snapshot = await tx.draft(maps, job.map);
+								if (snapshot.revision !== result.revision) return null;
+								snapshot.spec = result.spec;
+								snapshot.revision++;
+								current.failures = 0;
+								config.status = "ok";
+							} else {
+								current.failures++;
+								config.status = "failed";
+								if (current.failures >= 3) {
+									config.enabled = false;
+									config.status = "paused";
+									config.version = uuidv7();
+								}
 							}
-						}
-						config.last = Date.now();
-						return null;
-					}, ctx);
-				}
+							config.last = Date.now();
+							return null;
+						}, ctx);
+					},
+				});
 				return null;
 			},
 			start: ({ map, spec }, ctx) => {

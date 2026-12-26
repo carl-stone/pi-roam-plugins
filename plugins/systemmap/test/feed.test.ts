@@ -20,6 +20,7 @@ import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { PHOTO_MAP_SPEC } from "../../../shared/system-map/examples.ts";
 import { cards } from "../../../shared/system-map/interaction.ts";
 import { MapKind } from "../contract.ts";
+import { ContendedError, type Job, runTickJobs } from "../feed.server.ts";
 import { compute } from "../feed.worker.ts";
 import { applyFeedUpdates } from "../sample.ts";
 import { endpoint, pinFolder, readEndpoint, readWorkspaceFile } from "../sources.server.ts";
@@ -48,6 +49,38 @@ it("bounds worker execution and accepts only card and chart updates", async () =
 	])
 		await assert.rejects(compute(body, input));
 });
+it("runs due scripts with bounded concurrency and never counts contention as a failure", async () => {
+	const jobs = Array.from({ length: 10 }, (_, i) => ({ config: { name: `job${i}` } }) as unknown as Job);
+	let running = 0;
+	let peak = 0;
+	const committed = new Map<string, string | undefined>();
+	await runTickJobs(jobs, {
+		concurrency: 4,
+		aborted: () => false,
+		current: (job) => job.config.name !== "job9",
+		run: async (job) => {
+			running++;
+			peak = Math.max(peak, running);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			running--;
+			if (job.config.name === "job3") throw new ContendedError("busy");
+			if (job.config.name === "job5") throw new Error("endpoint down");
+			return job.config.name;
+		},
+		commit: async (job, result) => {
+			committed.set(job.config.name, result);
+		},
+	});
+	assert.ok(peak > 1 && peak <= 4, `peak concurrency ${peak}`);
+	// Contended (job3) and no longer current (job9) stay uncommitted and due;
+	// a real failure (job5) commits as undefined; the rest commit results.
+	assert.equal(committed.has("job3"), false);
+	assert.equal(committed.has("job9"), false);
+	assert.equal(committed.get("job5"), undefined);
+	assert.equal(committed.size, 8);
+	assert.equal(committed.get("job0"), "job0");
+});
+
 it("updates existing cards atomically, including cards without charts and cards in sections", () => {
 	const spec = structuredClone(PHOTO_MAP_SPEC);
 	const zone = spec.zones[1]!;
@@ -274,14 +307,36 @@ it("saves disabled feeds, tests without writing, runs on the clock and rejects s
 					assert.ok(linked.proposed && linked.hasToken);
 					assert.equal(linked.url, endpoint.url);
 					if (process.platform === "linux") assert.equal(linked.path, "depth.json");
+					// The donor cannot be removed or moved to another endpoint
+					// while "linked" references its token: either would purge
+					// the secret the dependent still uses.
+					await assert.rejects(
+						editor.feeds({ action: "remove", name, version: sealed!.items[0]!.version }, ctx),
+						/linked/,
+					);
+					await assert.rejects(
+						editor.feeds(
+							{ ...endpoint, version: sealed!.items[0]!.version, url: "https://metrics.example.test/v2" },
+							ctx,
+						),
+						/linked/,
+					);
+					// Rotating the token on the identical endpoint is allowed:
+					// dependents resolve the donor's current credential per run.
+					const rotated = await editor.feeds(
+						{ ...endpoint, version: sealed!.items[0]!.version, token: "rotated-test-bearer" },
+						ctx,
+					);
+					const donor = rotated!.items.find((row) => row.name === name)!;
+					assert.equal(donor.hasToken, true);
+					assert.ok(!JSON.stringify(rotated).includes("rotated-test-bearer"));
+					await editor.feeds({ action: "remove", name: "linked", version: linked.version }, ctx);
 					const moved = await editor.feeds(
-						{ ...endpoint, version: sealed!.items[0]!.version, url: "https://metrics.example.test/v2" },
+						{ ...endpoint, version: donor.version, url: "https://metrics.example.test/v2" },
 						ctx,
 					);
 					const changed = moved!.items.find((row) => row.name === name)!;
 					assert.equal(changed.hasToken, false);
-					await assert.rejects(editor.feeds({ action: "enable", name: "linked", version: linked.version }, ctx));
-					await editor.feeds({ action: "remove", name: "linked", version: linked.version }, ctx);
 					const changedSource = await asAgent((agent, c) =>
 						agent.sources(
 							{
