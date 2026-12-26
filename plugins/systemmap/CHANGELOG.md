@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.9] - 2026-12-26
+
+- Chart scripts can fetch JSON only from public HTTPS endpoints. Pi refuses private DNS answers and connects only to a checked address. Use a workspace file for local data.
+
 ## [0.1.8] - 2026-12-26
 
 - Chart scripts on one map run in order so each sees the latest saved state. Across maps, the oldest eligible runs start first, with up to four runs at once including manual tests. Busy or stale runs stay due without counting toward the three failures that pause a script.
