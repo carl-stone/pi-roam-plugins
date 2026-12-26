@@ -741,20 +741,18 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(PortainerDraft, {});
 				try {
 					const s = await draft.stageKey({ secret: KEY }, ctx);
-					// testDraft refuses private/loopback hosts (SSRF oracle);
-					// the saved endpoint below may still use the loopback mock.
-					await assert.rejects(
-						() =>
-							draft.testDraft(
-								{
-									baseUrl: mockPortainer.baseUrl,
-									allowInsecureTls: false,
-									keyHandle: s.keyHandle,
-								},
-								ctx,
-							),
-						/only probes public hosts/,
-					);
+					// An ordinary LAN draft is refused without consuming the one-time handle.
+					// Save anyway can use that handle; testing the saved Thing is a separate decision.
+					const args = { baseUrl: "portainer.lan", allowInsecureTls: false, keyHandle: s.keyHandle };
+					const refused = await draft.testDraft(args, ctx);
+					assert.equal(refused.ok, false);
+					assert.match(refused.error ?? "", /only test public hosts.*Save anyway.*Test connection in Settings/);
+					assert.equal(JSON.stringify(refused).includes("portainer.lan"), false);
+
+					await assert.rejects(() => draft.testDraft({ ...args, baseUrl: "https://[" }, ctx));
+					const dropped = await draft.stageKey({ secret: KEY }, ctx);
+					await draft.dropKey({ keyHandle: dropped.keyHandle }, ctx);
+					await assert.rejects(() => draft.testDraft({ ...args, keyHandle: dropped.keyHandle }, ctx));
 					return s;
 				} finally {
 					draft.release();

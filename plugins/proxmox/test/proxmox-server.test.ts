@@ -688,20 +688,18 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(ProxmoxDraft, {});
 				try {
 					const s = await draft.stageToken({ secret: `root@pam!piroam=${SECRET}` }, ctx);
-					// testDraft refuses private/loopback hosts (SSRF oracle);
-					// the saved cluster below may still use the loopback mock.
-					await assert.rejects(
-						() =>
-							draft.testDraft(
-								{
-									baseUrl: mockPve.baseUrl,
-									allowInsecureTls: false,
-									tokenHandle: s.tokenHandle,
-								},
-								ctx,
-							),
-						/only probes public hosts/,
-					);
+					// An ordinary LAN draft is refused without consuming the one-time handle.
+					// Save anyway can use that handle; testing the saved Thing is a separate decision.
+					const args = { baseUrl: "cluster.lan", allowInsecureTls: false, tokenHandle: s.tokenHandle };
+					const refused = await draft.testDraft(args, ctx);
+					assert.equal(refused.ok, false);
+					assert.match(refused.error ?? "", /only test public hosts.*Save anyway.*Test connection in Settings/);
+					assert.equal(JSON.stringify(refused).includes("cluster.lan"), false);
+
+					await assert.rejects(() => draft.testDraft({ ...args, baseUrl: "https://[" }, ctx));
+					const dropped = await draft.stageToken({ secret: `root@pam!piroam=${SECRET}` }, ctx);
+					await draft.dropToken({ tokenHandle: dropped.tokenHandle }, ctx);
+					await assert.rejects(() => draft.testDraft({ ...args, tokenHandle: dropped.tokenHandle }, ctx));
 					return s;
 				} finally {
 					draft.release();

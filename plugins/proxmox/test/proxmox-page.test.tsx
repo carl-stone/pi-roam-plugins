@@ -895,6 +895,8 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 });
 
 it("validates Cluster Make fields, tests the staged token, and wires Your preferences -> Proxmox", async () => {
+	const lanHelp =
+		"Before saving, Proxmox can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<ProxmoxClusterInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
@@ -936,8 +938,8 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 									};
 								},
 								dropToken: async () => ({ dropped: true }),
-								testDraft: async ({ allowInsecureTls }) => {
-									const ok = testTlsChoices.length > 0;
+								testDraft: async ({ baseUrl, allowInsecureTls }) => {
+									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
 									testTlsChoices.push(allowInsecureTls ?? false);
 									if (!ok) await firstProbe.promise;
 									return {
@@ -950,7 +952,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 										quorum: ok ? true : null,
 										nodeCount: ok ? 1 : 0,
 										guestCount: ok ? 2 : 0,
-										error: ok ? null : "ECONNREFUSED",
+										error: ok ? null : lanHelp,
 									};
 								},
 							}),
@@ -1024,7 +1026,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		firstProbe.resolve();
 	}
 	// Failed connection test holds Make until "Save anyway" is chosen.
-	await screen.findByText(/Connection test failed — ECONNREFUSED/);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
 	assert.equal(tokenField.value, SAMPLE_CONFIG.tokenId);
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	await user.click(screen.getByRole("button", { name: "Save anyway" }));
@@ -1042,14 +1044,20 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		}
 	});
 
-	// Changing TLS policy invalidates the accepted draft; retesting makes it ready again.
+	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
 	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	assert.ok(!screen.queryByText(/Connection test failed/));
 	await user.click(test);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
+	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+
+	// The stand-in accepts the ordinary public-host draft.
+	fireEvent.change(urlField, { target: { value: "proxmox.example.net" } });
+	await user.click(test);
 	await screen.findByText(/Connected .*PVE 8\.3\.2/);
 	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true]);
+	assert.deepEqual(testTlsChoices, [false, true, true]);
 
 	// 2. Verify `Your preferences -> Proxmox` toggles `ProxmoxPanePreference` and lists Global clusters
 	page.render(<PreferencesProbe />);
