@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { slotOf } from "../grants.ts";
-import { parseReport, readReport } from "../metrics.server.ts";
+import { followReports, parseReport, readReport } from "../metrics.server.ts";
 import { buckets, windows } from "../metrics.ts";
 
 const sample = "direct 1234 3000 125000 3000 2500 1000 0 65536000";
@@ -56,4 +56,42 @@ it("requests only one window through the local read-only diagnostic prefix, neve
 	for (const scale of ["hour", "day", "week"] as const)
 		assert.equal((await readReport(dir, "machine", scale, controller.signal)).path, "relay");
 	assert.deepEqual(queries, [`H${slot}`, `T${slot}`, `W${slot}`]);
+});
+
+it("coalesces a manual refresh with the current poll and stops publishing on release", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "hydra-refresh-"));
+	const slot = slotOf("machine");
+	const queries: string[] = [];
+	const paths: string[] = [];
+	const outstanding = Promise.withResolvers<void>();
+	const server = createServer((socket) =>
+		socket.once("data", (frame) => {
+			queries.push(frame.toString());
+			if (queries.length === 1) socket.end("relay\n");
+			else outstanding.resolve();
+		}),
+	);
+	t.after(async () => {
+		await new Promise<void>((done) => server.close(() => done()));
+		await rm(dir, { recursive: true, force: true });
+	});
+	await mkdir(join(dir, slot));
+	await writeFile(join(dir, slot, "peer"), "fixture");
+	server.listen(join(dir, "connect"));
+	await once(server, "listening");
+	const follower = followReports(dir, "machine", "week", (report) => paths.push(report.path));
+	try {
+		await Promise.all([follower.refresh(), follower.refresh()]);
+		assert.deepEqual(queries, [`W${slot}`]);
+		assert.deepEqual(paths, ["relay"]);
+		const request = follower.refresh();
+		await outstanding.promise;
+		follower.stop();
+		await request;
+		await follower.refresh();
+		assert.deepEqual(queries, [`W${slot}`, `W${slot}`]);
+		assert.deepEqual(paths, ["relay"]);
+	} finally {
+		follower.stop();
+	}
 });

@@ -1,9 +1,20 @@
 import { SegmentedControl } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
-import { ErrorLine, NotAvailable, useHeld, useMessages, useThings } from "@earendil-works/pi-roam/v1/web";
+import {
+	ErrorLine,
+	NotAvailable,
+	RefreshIcon,
+	SettingsIcon,
+	useAction,
+	useHeld,
+	useLinks,
+	useMessages,
+	useThings,
+} from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { DashboardAction } from "../../shared/resource-dashboard/dashboard-action.tsx";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { REFRESH_SCALES, type RefreshScale } from "../../shared/resource-dashboard/refresh.ts";
 import dashboard from "../../shared/resource-dashboard/resource-dashboard.module.css";
@@ -145,15 +156,20 @@ function MachineCard({
 	machine,
 	name,
 	scale,
+	canEdit,
 }: {
 	scale: RefreshScale;
 	session: SessionId;
 	machine: HydraId;
 	name: string;
+	canEdit: boolean;
 }) {
 	const { t } = useMessages(messages);
+	const links = useLinks();
 	const hold = useHeld(LinkMetrics, { workspace: session, machine, scale }, READ);
-	const report = hold.kind === "ready" ? hold.held.data.report : undefined;
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	const refresh = useAction(held);
+	const report = held?.data.report;
 	const status = report?.path ?? (hold.kind === "loading" ? "loading" : "unavailable");
 	return (
 		<ResourceCard data-hydra-status={status}>
@@ -167,7 +183,28 @@ function MachineCard({
 						{t(status)}
 					</span>
 				)}
+				<div className={styles.actions}>
+					{canEdit ? (
+						<DashboardAction
+							label={t("machineSettings", name)}
+							onClick={() =>
+								links.open({ kind: "thing", workspace: session, thing: machine }, { kind: "settings" })
+							}
+						>
+							<SettingsIcon />
+						</DashboardAction>
+					) : null}
+					<DashboardAction
+						label={t("refreshLink", name)}
+						disabled={!held || status === "loading" || refresh.pending}
+						focusableWhenDisabled
+						onClick={held ? () => void refresh.run((ctx) => held.plain.refresh(ctx)) : undefined}
+					>
+						<RefreshIcon />
+					</DashboardAction>
+				</div>
 			</div>
+			<ErrorLine text={refresh.error} />
 			{report && report.samples.length > 0 ? <History report={report} name={name} scale={scale} /> : null}
 		</ResourceCard>
 	);
@@ -223,6 +260,7 @@ export function HydraDashboard({ session }: { session: SessionId }) {
 						session={session}
 						machine={item.thing as HydraId}
 						name={item.name}
+						canEdit={item.ticks.includes("pair")}
 					/>
 				)}
 			/>
