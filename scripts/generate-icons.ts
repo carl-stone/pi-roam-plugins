@@ -351,6 +351,18 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		...itemPaths("systemmap"),
 	},
 	{
+		slug: "hydra",
+		title: "Hydra",
+		pluginName: "rcarmo.hydra",
+		issueNumber: null,
+		tier: "tier4",
+		tierLabel: "INFRA",
+		roamManifestIcon: "settings_ethernet",
+		subtitle: "Remote machines",
+		summary: "Connect Linux machines to Pi Roam over Iroh with a single-use installation command.",
+		...itemPaths("hydra"),
+	},
+	{
 		slug: "proxmox",
 		title: "Proxmox",
 		pluginName: "rcarmo.proxmox",
@@ -1032,6 +1044,14 @@ export const ICON_SPECS: Record<string, IconGeometrySpec> = {
 			{ originX: 29, originY: 29, cellSize: 6, cells: [[0, 0, "coral"]] },
 			{ originX: 45, originY: 29, cellSize: 6, cells: [[0, 0, "cyan"]] },
 			{ originX: 25.5, originY: 45, cellSize: 6, cells: [[0, 0, "blue"], [0, 1, "blue"]] },
+		],
+	},
+	hydra: {
+		wire: [`<path d="M16 21V27L32 36L48 27V21M32 21V43"/>`, `<rect x="22" y="43" width="20" height="8" rx="2"/>`],
+		groups: [
+			{ originX: 12, originY: 13, cellSize: 8, cells: [[0, 0, "cyan"]] },
+			{ originX: 28, originY: 13, cellSize: 8, cells: [[0, 0, "blue"]] },
+			{ originX: 44, originY: 13, cellSize: 8, cells: [[0, 0, "coral"]] },
 		],
 	},
 	proxmox: {

@@ -236,6 +236,44 @@
       "contributors": []
     },
     {
+      "slug": "hydra",
+      "pluginName": "rcarmo.hydra",
+      "packageName": "pi-roam-hydra",
+      "title": "Hydra",
+      "version": "0.1.0",
+      "description": "Connect Linux machines to Pi Roam over Iroh with a single-use installation command.",
+      "icon": "settings_ethernet",
+      "iconSvg": "plugins/hydra/icon.svg",
+      "default": "off",
+      "path": "plugins/hydra",
+      "facets": [
+        "server",
+        "worker",
+        "web"
+      ],
+      "requires": [
+        "pi.environments",
+        "pi.harness"
+      ],
+      "tags": [
+        "iroh",
+        "machines",
+        "remote"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/hydra/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.hydra"
+      },
+      "updatedAt": "2026-12-26",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "notify",
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",
