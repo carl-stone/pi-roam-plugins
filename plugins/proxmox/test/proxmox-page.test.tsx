@@ -313,8 +313,8 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 														memused: 3_000_000_000,
 														memtotal: 4_000_000_000,
 														memavailable: 1_000_000_000,
-														rootused: 2,
-														roottotal: 5,
+														rootused: 2 * 1024 ** 3,
+														roottotal: 5 * 1024 ** 3,
 														iowait: 0.01,
 														netin: 4096,
 														netout: 256,
@@ -325,7 +325,14 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 														diskwrite: 12,
 													},
 													{ time: 1_700_001_800, cpu: null },
-													{ time: 1_700_003_600, cpu: 0, memused: 312_000_000, memtotal: 4_000_000_000 },
+													{
+														time: 1_700_003_600,
+														cpu: 0,
+														memused: 312_000_000,
+														memtotal: 4_000_000_000,
+														rootused: 512 * 1024 ** 2,
+														roottotal: 5 * 1024 ** 3,
+													},
 													{ time: 1_700_005_400, cpu: 0.45 },
 												],
 							},
@@ -423,6 +430,10 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	assert.equal(ramInspector.getAttribute("aria-description"), "RAM: mean 1.66 GB, peak 3 GB");
 	assert.match(ramInspector.getAttribute("aria-valuetext") ?? "", /312 MB$/);
 	assert.ok(nodeCard.getByText("RAM · 0–4 GB"));
+	const rootInspector = nodeCard.getByRole("slider", { name: "Inspect Root history" });
+	assert.equal(rootInspector.getAttribute("aria-description"), "Root: mean 1.25 GiB, peak 2 GiB");
+	assert.match(rootInspector.getAttribute("aria-valuetext") ?? "", /512 MiB$/);
+	assert.ok(nodeCard.getByText("Root · 0–5 GiB"));
 	const networkDetails = nodeCard.getByText("I/O and network");
 	await user.click(networkDetails);
 	const netOut = nodeCard.getByRole("slider", { name: "Inspect Net out history" });

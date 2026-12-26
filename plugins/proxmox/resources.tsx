@@ -208,16 +208,18 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 	const step = data.step % 60 === 0 ? `${data.step / 60} min` : `${data.step} s`;
 	const row = (line: (typeof data.usage)[number]) => {
 		// Format each reading independently; the plotted scale still uses raw bytes or bytes per second.
-		const ram = line.unit === "bytes";
-		const scaleLabel = ram
-			? t("ram")
+		const bytes = line.unit === "bytes";
+		const scaleLabel = bytes
+			? t(line.label)
 			: line.label === "diskRead"
 				? t("diskRate")
 				: line.label === "netIn"
 					? t("networkRate")
 					: null;
-		const format = ram
-			? formatRamBytes
+		const format = bytes
+			? line.label === "ram"
+				? formatRamBytes
+				: formatBinaryBytes
 			: line.unit === "bytesPerSecond"
 				? formatByteRate
 				: (value: number | null) => (value === null ? "–" : ratioFmt.format(value));
@@ -226,7 +228,7 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 			: t("chartMissing", t(line.label));
 		return (
 			<div key={line.label} className={styles.series} data-proxmox-series={line.label}>
-				{scaleLabel && (!ram || line.max > 1) ? (
+				{scaleLabel && (!bytes || line.max > 1) ? (
 					<span className={styles.rateLabel}>{t("historyScaleValue", scaleLabel, format(line.max))}</span>
 				) : null}
 				<span>{t(line.label)}</span>

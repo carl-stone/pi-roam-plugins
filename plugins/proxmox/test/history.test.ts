@@ -9,7 +9,7 @@ it("keeps the whole window including zeroes, breaks at missing timestamps and re
 		cpu: i ? 0 : 1,
 		memused: 4,
 		memtotal: i ? 8 : 4,
-		rootused: 1,
+		rootused: -1,
 		roottotal: 0,
 	}));
 	points.splice(8, 1);
@@ -28,6 +28,26 @@ it("keeps the whole window including zeroes, breaks at missing timestamps and re
 	assert.equal(ram?.max, 8);
 	assert.equal(disk?.mean, null);
 	assert.equal(disk?.path, "");
+});
+
+it("plots node root storage in bytes, including increases while capacity grows", () => {
+	const gib = 1024 ** 3;
+	const root = buildHistory(
+		[
+			{ time: 60, rootused: 64 * gib, roottotal: 128 * gib },
+			{ time: 120, rootused: 80 * gib, roottotal: 256 * gib },
+			{ time: 180, roottotal: 256 * gib },
+			{ time: 240, rootused: 81 * gib },
+		],
+		false,
+	).usage.find((line) => line.label === "rootDisk");
+	assert.ok(root);
+	assert.equal(root.unit, "bytes");
+	assert.deepEqual(root.values, [64 * gib, 80 * gib, null, 81 * gib]);
+	assert.equal(root.mean, 75 * gib);
+	assert.equal(root.peak, 81 * gib);
+	assert.equal(root.max, 256 * gib);
+	assert.match(root.path, /^M 0\.00 17\.50 L 53\.33 16\.13/);
 });
 
 it("keeps paired guest rates on one scale and never extrapolates one sample across the window", () => {

@@ -50,7 +50,8 @@ export function buildHistory(raw: unknown, guest: boolean) {
 	// PVE reports used bytes as `memused` on nodes and `mem` on guests. Total is a scale, not a denominator.
 	const ram = points.map((p) => reading(guest ? p.mem : p.memused));
 	const ramTotal = points.map((p) => reading(guest ? p.maxmem : p.memtotal));
-	const root = points.map((p) => fraction(p.rootused, p.roottotal));
+	const root = points.map((p) => reading(p.rootused));
+	const rootTotal = points.map((p) => reading(p.roottotal));
 	const io = points.map((p) => fraction(p.iowait, 1));
 	const rx = points.map((p) => reading(p.netin)),
 		tx = points.map((p) => reading(p.netout));
@@ -80,7 +81,7 @@ export function buildHistory(raw: unknown, guest: boolean) {
 	const usage = [
 		line("cpu", cpu),
 		line("ram", ram, ceiling(ram, ramTotal), "bytes"),
-		...(guest ? [] : [line("rootDisk", root)]),
+		...(guest ? [] : [line("rootDisk", root, ceiling(root, rootTotal), "bytes")]),
 	];
 	const extra = [
 		...(guest
