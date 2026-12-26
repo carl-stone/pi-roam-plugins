@@ -64,6 +64,21 @@ function buildDockerMuxFrame(streamType: 1 | 2, payload: string): Uint8Array {
 	return new Uint8Array(Buffer.concat([header, textBytes]));
 }
 
+const FIXTURE_STACK_ENV = [
+	{ name: "TZ", value: "UTC" },
+	{ name: "APP_NOTE", value: "fixture-stack-env-value" },
+];
+const FIXTURE_CONTAINER_ENV = ["TZ=UTC", "APP_NOTE=fixture-container-env-value=with-separator"];
+const FIXTURE_COMPOSE = `services:
+  gitea:
+    container_name: gitea-web
+    image: gitea/gitea:1.22
+    environment:
+      APP_NOTE: fixture-authored-env-value
+`;
+const PUBLIC_ENV = { names: ["TZ", "APP_NOTE"], environmentValuesWithheld: true };
+const FIXTURE_ENV_VALUES = ["fixture-stack-env-value", "fixture-container-env-value", "fixture-authored-env-value"];
+
 function handleMockPortainerRequest(
 	method: string,
 	rawUrl: string,
@@ -121,7 +136,7 @@ function handleMockPortainerRequest(
 					EndpointId: 1,
 					Status: 1,
 					Type: 2,
-					Env: [{ name: "TZ", value: "UTC" }],
+					Env: FIXTURE_STACK_ENV,
 				},
 			]),
 		};
@@ -131,7 +146,7 @@ function handleMockPortainerRequest(
 		return {
 			status: 200,
 			bodyText: JSON.stringify({
-				StackFileContent: "services:\n  gitea:\n    container_name: gitea-web\n    image: gitea/gitea:1.22\n",
+				StackFileContent: FIXTURE_COMPOSE,
 			}),
 		};
 	}
@@ -139,7 +154,7 @@ function handleMockPortainerRequest(
 	if (method === "PUT" && subPath === "/stacks/7") {
 		return {
 			status: 200,
-			bodyText: JSON.stringify({ Id: 7, Name: "gitea", EndpointId: 1, Status: 1 }),
+			bodyText: JSON.stringify({ Id: 7, Name: "gitea", EndpointId: 1, Status: 1, Env: FIXTURE_STACK_ENV }),
 		};
 	}
 
@@ -214,7 +229,7 @@ function handleMockPortainerRequest(
 				Config: {
 					Hostname: "kuma-host",
 					Image: "louislam/uptime-kuma:1",
-					Env: ["TZ=UTC"],
+					Env: FIXTURE_CONTAINER_ENV,
 				},
 				HostConfig: {
 					RestartPolicy: { Name: "unless-stopped" },
@@ -497,6 +512,7 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 							return { status: 204, bodyText: "" };
 						}
 						if (req.method === "POST" && sub === "/endpoints/1/docker/containers/create") {
+							assert.deepEqual(JSON.parse(req.body!).Env, FIXTURE_CONTAINER_ENV);
 							return { status: 201, bodyText: JSON.stringify({ Id: "new-broken-container-9999" }) };
 						}
 						if (
@@ -870,6 +886,17 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 								const raw = await tools.rcarmo__portainer__endpoint__request({
 									path: "/api/endpoints/1/docker/_ping"
 								});
+								const stacks = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.list"});
+								const resolved = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.resolve", stack_name: "gitea"});
+								const file = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.file", stack_id: 7});
+								const inspect = await tools.rcarmo__portainer__endpoint__workflow({workflow: "container.inspect", endpoint_id: 1, name: "uptime-kuma"});
+								const compose = await tools.rcarmo__portainer__endpoint__workflow({workflow: "container.compose", endpoint_id: 1, name: "uptime-kuma"});
+								const rawStack = await tools.rcarmo__portainer__endpoint__request({path: "api/stacks"});
+								const batch = await tools.rcarmo__portainer__endpoint__request({requests: [
+									{path: "/stacks/7/file"},
+									{path: "/endpoints/1/docker/containers/a1b2c3d4e5f61111222233334444555566667777888899990000ccccddddeeee/json"},
+									{path: "/endpoints/1/docker/_ping"},
+								]});
 								await tools.rcarmo__portainer__endpoint__open_pane({});
 								await tools.rcarmo__portainer__endpoint__close_pane({});
 								return {
@@ -882,7 +909,8 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 									containerCount: ov.containers.length,
 									updatedEndpointId: updated.endpointId,
 									rawMode: raw.mode,
-									rawStatus: raw.mode === "single" ? raw.response.status : 0
+									rawStatus: raw.mode === "single" ? raw.response.status : 0,
+									readings: [stacks.result, resolved.result, file.result, inspect.result, compose.result, rawStack, batch]
 								};
 							`,
 						}),
@@ -928,6 +956,12 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 			assert.match(codeModeOutput, /\\"updatedEndpointId\\":1/);
 			assert.match(codeModeOutput, /\\"rawStatus\\":200/);
 			assert.equal(codeModeOutput.includes(KEY), false);
+			for (const value of FIXTURE_ENV_VALUES) assert.equal(codeModeOutput.includes(value), false);
+			assert.match(codeModeOutput, /environmentValuesWithheld/);
+			assert.match(codeModeOutput, /APP_NOTE/);
+			assert.match(codeModeOutput, /Authored Compose content is not returned/);
+			assert.match(codeModeOutput, /louislam\/uptime-kuma:1/);
+			assert.match(codeModeOutput, /Portainer diagnostic preview/);
 			assert.ok(mockPortainer.seenUrls.length >= 5);
 		} finally {
 			await harness.close(context);
@@ -1027,8 +1061,17 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 	assert.equal(update.method, "PUT");
 	assert.equal(new URL(update.url).searchParams.get("endpointId"), "1");
 	const payload = JSON.parse(update.body!);
-	assert.deepEqual(payload.env, [{ name: "TZ", value: "UTC" }]);
-	assert.equal(payload.pullImage, true);
+	assert.deepEqual(payload, { env: FIXTURE_STACK_ENV, stackFileContent: FIXTURE_COMPOSE, pullImage: true });
+
+	const revised = "services:\n  gitea:\n    image: gitea/gitea:1.23";
+	const saved = await runPortainerWorkflow(
+		auth,
+		{ workflow: "stack.update", endpoint_id: 1, stack_id: 7, stack_file_content: revised },
+		{ transport },
+	);
+	assert.deepEqual(JSON.parse(writes.shift()!.body!), { env: FIXTURE_STACK_ENV, stackFileContent: revised });
+	assert.deepEqual((saved.result as { Env: unknown }).Env, PUBLIC_ENV);
+	assert.equal(JSON.stringify(saved).includes(FIXTURE_ENV_VALUES[0]!), false);
 
 	await assert.rejects(
 		() =>

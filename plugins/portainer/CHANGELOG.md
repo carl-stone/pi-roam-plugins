@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Show environment variable names without their values in agent responses. Withhold authored stack files and omit the environment from diagnostic Compose previews, while retaining the original inputs for redeploys.
+
 ## [0.2.7] - 2026-12-26
 
 - Add an agent guide for `rcarmo.portainer:agent-guide` in Pi Roam’s built-in Docs.

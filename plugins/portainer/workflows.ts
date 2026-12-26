@@ -126,20 +126,20 @@ export const PORTAINER_WORKFLOW_CAPABILITIES: Readonly<Record<PortainerWorkflowN
 
 	"stack.list": {
 		category: "stack",
-		summary: "List Compose stacks, optionally filtered to one environment.",
+		summary: "List Compose stacks, optionally filtered to one environment. Environment values are withheld.",
 		requiredFields: [],
 		optionalFields: ["endpoint_id"],
 	},
 	"stack.resolve": {
 		category: "stack",
-		summary: "Resolve a Compose stack by ID or name.",
+		summary: "Resolve a Compose stack by ID or name. Environment values are withheld.",
 		requiredFields: [],
 		optionalFields: ["endpoint_id", "stack_id", "stack_name", "name"],
-		recommendedFor: ["finding a stack_id before reading its Compose file, updating, or deleting"],
+		recommendedFor: ["finding a stack_id before updating or deleting"],
 	},
 	"stack.file": {
 		category: "stack",
-		summary: "Read the Compose file content of a stack.",
+		summary: "Identify a stack. Authored Compose content is withheld because it can contain environment values.",
 		requiredFields: [],
 		optionalFields: ["endpoint_id", "stack_id", "stack_name", "name"],
 	},
@@ -187,13 +187,13 @@ export const PORTAINER_WORKFLOW_CAPABILITIES: Readonly<Record<PortainerWorkflowN
 	},
 	"container.inspect": {
 		category: "container",
-		summary: "Inspect full Docker configuration and state for a container.",
+		summary: "Inspect Docker configuration and state. Environment values are withheld.",
 		requiredFields: ["endpoint_id"],
 		optionalFields: ["container_id", "name"],
 	},
 	"container.compose": {
 		category: "container",
-		summary: "Export a container's configuration as Compose YAML.",
+		summary: "Show a diagnostic Compose preview with the environment omitted. Do not deploy it.",
 		requiredFields: ["endpoint_id"],
 		optionalFields: ["container_id", "name"],
 	},
@@ -1010,6 +1010,7 @@ export function buildPortainerRequestHelpPayload() {
 			"Use `query: { stream: false }` when reading `/docker/containers/{id}/stats` so the snapshot is bounded.",
 			"Non-`GET` raw requests require both `readOnly: false` and `allowDestructive: true` on the target Portainer endpoint Thing.",
 			"Sequential batches preflight all items before sending any request and retry only `GET` requests on transient failures.",
+			"Structured environment values and authored stack files are withheld. Other raw content and command output can contain secrets.",
 		],
 		examples,
 	};

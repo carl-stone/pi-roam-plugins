@@ -32,6 +32,15 @@ import {
 	type PortainerWorkflowResult,
 } from "./contract.ts";
 
+import {
+	containsEnvironmentPreview,
+	DIAGNOSTIC_COMPOSE_HEADER,
+	environmentNames,
+	publicEnvironmentView,
+	publicRawBody,
+	STACK_FILE_OMITTED,
+} from "./env-response.server.ts";
+
 export const DEFAULT_PORTAINER_REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_PORTAINER_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -391,8 +400,15 @@ export async function requestPortainerApi(
 	request: PortainerApiRequestInput,
 	options?: { readonly signal?: AbortSignal; readonly transport?: PortainerHttpTransport },
 ): Promise<PortainerSingleResponse> {
+	const subPath = normalizePortainerApiPath(request.path);
 	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(config, request, options);
-	return publicResponse;
+	return { ...publicResponse, body: publicRawBody(subPath, publicResponse.body) };
+}
+
+function assertNotDiagnosticConfig(value: JsonValue | undefined): void {
+	if (containsEnvironmentPreview(value)) {
+		throw invalid("args", "A Portainer diagnostic export is not deployable. Supply the original configuration.");
+	}
 }
 
 export async function executePortainerRequestCall(
@@ -405,6 +421,7 @@ export async function executePortainerRequestCall(
 		// Preflight the entire batch before dispatching any HTTP call, even when fail_fast is false.
 		const normalizedSubPaths = batchItems.map((item) => {
 			assertRawRequestAllowed(config, item.method ?? "GET");
+			if ((item.method ?? "GET") !== "GET") assertNotDiagnosticConfig(item.body);
 			return normalizePortainerApiPath(item.path);
 		});
 		const redact = makeSecretRedactor(config);
@@ -522,6 +539,7 @@ export async function executePortainerRequestCall(
 	}
 	const method: PortainerApiMethod = call.method ?? "GET";
 	assertRawRequestAllowed(config, method);
+	if (method !== "GET") assertNotDiagnosticConfig(call.body);
 	const response = await requestPortainerApi(
 		config,
 		{
@@ -983,13 +1001,6 @@ function yamlQuote(value: string): string {
 	return JSON.stringify(value);
 }
 
-function yamlScalar(value: unknown): string {
-	if (typeof value === "string") return yamlQuote(value);
-	if (typeof value === "number" || typeof value === "boolean") return String(value);
-	if (value == null) return '""';
-	return yamlQuote(String(value));
-}
-
 function pushYamlList(lines: string[], title: string, values: readonly string[]): void {
 	if (values.length === 0) return;
 	lines.push(`    ${title}:`);
@@ -1034,7 +1045,7 @@ function parseComposeMappings(content: string, stackId: number, stackName: strin
 }
 
 function buildContainerComposeService(container: JsonRecord): string {
-	const lines: string[] = ["services:"];
+	const lines: string[] = [DIAGNOSTIC_COMPOSE_HEADER, "services:"];
 	const rawName = typeof container.Name === "string" ? normalizeContainerName(container.Name) : "container";
 	const serviceName = rawName.replace(/[^A-Za-z0-9_.-]+/g, "-") || "container";
 	const cfg = asObjectRecord(container.Config);
@@ -1044,7 +1055,6 @@ function buildContainerComposeService(container: JsonRecord): string {
 	const image = typeof cfg.Image === "string" ? cfg.Image : "";
 	const hostname = typeof cfg.Hostname === "string" ? cfg.Hostname : "";
 	const restart = typeof restartPolicy.Name === "string" ? restartPolicy.Name : "";
-	const env = asStringArray(cfg.Env);
 	const binds = asStringArray(hostCfg.Binds);
 	const portBindings = asObjectRecord(hostCfg.PortBindings);
 
@@ -1083,11 +1093,6 @@ function buildContainerComposeService(container: JsonRecord): string {
 		lines,
 		"volumes",
 		binds.map((entry) => yamlQuote(entry)),
-	);
-	pushYamlList(
-		lines,
-		"environment",
-		env.map((entry) => yamlScalar(entry)),
 	);
 
 	return `${lines.join("\n")}\n`;
@@ -1610,12 +1615,16 @@ export class PortainerClient {
 	async buildContainerCompose(
 		endpointId: number,
 		input: { readonly container_id?: string; readonly name?: string },
-	): Promise<{ id: string; compose: string }> {
+	): Promise<{ id: string; compose: string; environmentNames: string[] }> {
 		const container = await this.resolveContainer(endpointId, input);
 		const id = typeof container.Id === "string" ? container.Id : "";
 		if (!id) throw new Error(`Container on environment ${endpointId} has no ID.`);
 		const inspected = await this.inspectContainer(endpointId, id);
-		return { id, compose: buildContainerComposeService(inspected) };
+		return {
+			id,
+			compose: buildContainerComposeService(inspected),
+			environmentNames: environmentNames(asObjectRecord(inspected.Config).Env),
+		};
 	}
 
 	async resolveContainerStack(
@@ -2036,7 +2045,7 @@ export async function runPortainerWorkflow(
 		workflow,
 		...(endpointId !== undefined ? { endpointId } : {}),
 		summary: formatWorkflowSummary(workflow, endpointId),
-		result: redactJson((result ?? null) as JsonValue, redact),
+		result: redactJson(publicEnvironmentView((result ?? null) as JsonValue), redact),
 	});
 
 	switch (workflow) {
@@ -2098,7 +2107,7 @@ export async function runPortainerWorkflow(
 			const stackId = requirePositiveInt(toNonNegInt(stack.Id), "stack_id", workflow);
 			const envId = toNonNegInt(stack.EndpointId);
 			return finish(
-				{ stack_id: stackId, content: await client.getStackFile(stackId) },
+				{ stack_id: stackId, content: null, reason: STACK_FILE_OMITTED },
 				envId > 0 ? envId : call.endpoint_id,
 			);
 		}
@@ -2107,6 +2116,7 @@ export async function runPortainerWorkflow(
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const name = requireText(call.stack_name, "stack_name", workflow);
 			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
+			assertNotDiagnosticConfig(content);
 			return finish(await client.createStandaloneStack(endpointId, name, content), endpointId);
 		}
 
@@ -2114,6 +2124,7 @@ export async function runPortainerWorkflow(
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const stackId = requirePositiveInt(call.stack_id, "stack_id", workflow);
 			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
+			assertNotDiagnosticConfig(content);
 			return finish(await client.updateStack(endpointId, stackId, content), endpointId);
 		}
 
