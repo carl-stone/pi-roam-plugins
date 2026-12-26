@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.19] - 2026-12-26
+
+- Keep saved models visible in the allowlist when their provider is unavailable on Pi Roam 1.12.
+
 ## [0.7.18] - 2026-12-26
 
 - Add an agent guide for `rcarmo.powertoys:agent-guide` in Pi Roam’s built-in Docs.
