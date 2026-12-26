@@ -39,6 +39,8 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
 - [Dashboard byte readings](resource-dashboard/README.md#format-byte-readings): choose a unit for each RAM, storage or transfer reading in Proxmox and Portainer.
+- [Outbound HTTP](outbound-http/README.md): pin draft addresses, bound HTTP reads and run raw request batches on the Proxmox and Portainer servers.
+- [Saved connection guard](saved-connection/README.md): guard server transport attempts and replies against connection edits in Proxmox and Portainer.
 - [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io and Office.
 
 ### Publish a component

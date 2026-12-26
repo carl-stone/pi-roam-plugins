@@ -26,6 +26,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
+import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
 	executeProxmoxRequestCall,
 	type ProxmoxLowLevelRequest,
@@ -147,12 +148,13 @@ function handleMockPveRequest(
 	if (method === "POST" && apiPath === "/nodes/pve1/qemu/117/snapshot") {
 		return {
 			status: 200,
-			bodyText: JSON.stringify({ data: "UPID:pve1:0001:0002:0003:qmsnap:117:root@pam:" }),
+			bodyText: JSON.stringify({ data: "UPID:pve1:00000001:00000002:00000003:qmsnap:117:root@pam:" }),
 		};
 	}
 	if (
 		method === "GET" &&
-		apiPath === `/nodes/pve1/tasks/${encodeURIComponent("UPID:pve1:0001:0002:0003:qmsnap:117:root@pam:")}/status`
+		apiPath ===
+			`/nodes/pve1/tasks/${encodeURIComponent("UPID:pve1:00000001:00000002:00000003:qmsnap:117:root@pam:")}/status`
 	) {
 		return {
 			status: 200,
@@ -239,10 +241,12 @@ function installMockPveTransport(expectedTokenHeader: string, recordedRequests: 
 
 async function startLocalMockPveServer(expectedTokenHeader: string) {
 	const seenUrls: string[] = [];
+	const heldResources = heldResponseFixture();
 	const srv = http.createServer((req, res) => {
 		req.resume();
 		const url = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${url}`);
+		if (url.includes("/cluster/resources") && heldResources.hold(res)) return;
 		const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
 		const out = handleMockPveRequest(req.method ?? "GET", url, auth, expectedTokenHeader);
 		res.statusCode = out.status;
@@ -255,7 +259,12 @@ async function startLocalMockPveServer(expectedTokenHeader: string) {
 		baseUrl: `http://127.0.0.1:${port}/api2/json`,
 		hostLabel: `127.0.0.1:${port}`,
 		seenUrls,
-		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+		holdNextRead: heldResources.holdNext,
+		close: () =>
+			new Promise<void>((resolve) => {
+				srv.close(() => resolve());
+				srv.closeAllConnections();
+			}),
 	};
 }
 
@@ -343,14 +352,26 @@ it("enforces readOnly and allowDestructive workflow guardrails, batch retries, a
 		readOnly: false,
 	};
 
+	// Guest-agent exec is destructive-tier: writable-but-non-destructive is refused
+	await assert.rejects(
+		() =>
+			runProxmoxWorkflow(
+				{ ...baseAuth, allowDestructive: false },
+				{ workflow: "vm.agent.exec", vmid: 117, command: "uname" },
+			),
+		/destructive workflows disabled/,
+	);
 	// Guest-agent exec decodes Base64 stdout and auto-resolves node `pve1`
-	const execRes = await runProxmoxWorkflow(baseAuth, {
-		workflow: "vm.agent.exec",
-		vmid: 117,
-		command: "uname",
-		command_args: ["-sr"],
-		poll_ms: 50,
-	});
+	const execRes = await runProxmoxWorkflow(
+		{ ...baseAuth, allowDestructive: true },
+		{
+			workflow: "vm.agent.exec",
+			vmid: 117,
+			command: "uname",
+			command_args: ["-sr"],
+			poll_ms: 50,
+		},
+	);
 	assert.equal(execRes.node, "pve1");
 	assert.deepEqual(execRes.result, {
 		pid: 4242,
@@ -543,7 +564,7 @@ it("confines authenticated requests to the configured API prefix", async () => {
 });
 
 it("does not return reflected token credentials in payloads, errors, or decoded guest output", async () => {
-	const auth = { ...testAuth, secret: 'fake-token-+?="/4321', readOnly: false };
+	const auth = { ...testAuth, secret: 'fake-token-+?="/4321', readOnly: false, allowDestructive: true };
 	const encoded = encodeURIComponent(auth.secret);
 	const reflected = { useful: "pve1", [auth.secret]: [auth.secret, { echo: encoded }] };
 	const transport = async (req: ProxmoxLowLevelRequest) => ({
@@ -635,7 +656,7 @@ it("does not escalate a curated QEMU restart to a hard stop without destructive 
 						const path = new URL(req.url).pathname;
 						if (req.method === "POST") writes.push(path);
 						const data = path.endsWith("/shutdown")
-							? "UPID:pve1:shutdown:"
+							? "UPID:pve1:00000001:00000002:00000003:qmshutdown:117:root@pam:"
 							: path.endsWith("/current")
 								? { status: "running" }
 								: { status: "stopped", exitstatus: "ERROR" };
@@ -667,18 +688,18 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(ProxmoxDraft, {});
 				try {
 					const s = await draft.stageToken({ secret: `root@pam!piroam=${SECRET}` }, ctx);
-					const probe = await draft.testDraft(
-						{
-							baseUrl: mockPve.baseUrl,
-							allowInsecureTls: false,
-							tokenHandle: s.tokenHandle,
-						},
-						ctx,
-					);
-					assert.equal(probe.ok, true);
-					assert.equal(probe.pveVersion, "8.3.2");
-					assert.equal(probe.nodeCount, 1);
-					assert.equal(probe.guestCount, 2);
+					// An ordinary LAN draft is refused without consuming the one-time handle.
+					// Save anyway can use that handle; testing the saved Thing is a separate decision.
+					const args = { baseUrl: "cluster.lan", allowInsecureTls: false, tokenHandle: s.tokenHandle };
+					const refused = await draft.testDraft(args, ctx);
+					assert.equal(refused.ok, false);
+					assert.match(refused.error ?? "", /only test public hosts.*Save anyway.*Test connection in Settings/);
+					assert.equal(JSON.stringify(refused).includes("cluster.lan"), false);
+
+					await assert.rejects(() => draft.testDraft({ ...args, baseUrl: "https://[" }, ctx));
+					const dropped = await draft.stageToken({ secret: `root@pam!piroam=${SECRET}` }, ctx);
+					await draft.dropToken({ tokenHandle: dropped.tokenHandle }, ctx);
+					await assert.rejects(() => draft.testDraft({ ...args, tokenHandle: dropped.tokenHandle }, ctx));
 					return s;
 				} finally {
 					draft.release();
@@ -754,7 +775,7 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				try {
 					assert.ok(ref.config !== undefined);
 					await assert.rejects(
-						() => ref.setConnection!({ baseUrl: "https://attacker.example:8006/api2/json" }, ctx),
+						() => ref.setConnection!({ baseUrl: "https://replacement-pve.example:8006/api2/json" }, ctx),
 						/destination/,
 					);
 
@@ -767,10 +788,22 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 					assert.equal(updatedCfg.allowInsecureTls, true);
 					assert.equal(updatedCfg.tokenConfigured, true);
 
-					// Clearing the token purges `pi.secrets` and marks `tokenConfigured: false`
-					const clearedCfg = await ref.clearToken!({}, ctx);
-					assert.equal(clearedCfg.tokenConfigured, false);
-					assert.equal(clearedCfg.tokenHint, null);
+					// Revoking the token aborts an in-flight overview instead of
+					// letting the snapshot credential run to completion.
+					const held = mockPve.holdNextRead();
+					const inFlight = ref.overview!({ refresh: true }, ctx);
+					const rejected = assert.rejects(inFlight, /changed|aborted/i);
+					await Promise.race([
+						held.started(),
+						rejected.then(() => {
+							throw new Error("Revocation fixture never reached the transport");
+						}),
+					]);
+					const cleared = await ref.clearToken!({}, ctx);
+					await rejected;
+					assert.equal(await held.closedWithoutReply(), true);
+					assert.equal(cleared.tokenConfigured, false);
+					assert.equal(cleared.tokenHint, null);
 				} finally {
 					ref.release();
 				}

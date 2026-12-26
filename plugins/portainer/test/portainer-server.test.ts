@@ -26,6 +26,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
+import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
 	decodeDockerMultiplexedBytes,
 	executePortainerRequestCall,
@@ -63,6 +64,21 @@ function buildDockerMuxFrame(streamType: 1 | 2, payload: string): Uint8Array {
 	header.writeUInt32BE(textBytes.byteLength, 4);
 	return new Uint8Array(Buffer.concat([header, textBytes]));
 }
+
+const FIXTURE_STACK_ENV = [
+	{ name: "TZ", value: "UTC" },
+	{ name: "APP_NOTE", value: "fixture-stack-env-value" },
+];
+const FIXTURE_CONTAINER_ENV = ["TZ=UTC", "APP_NOTE=fixture-container-env-value=with-separator"];
+const FIXTURE_COMPOSE = `services:
+  gitea:
+    container_name: gitea-web
+    image: gitea/gitea:1.22
+    environment:
+      APP_NOTE: fixture-authored-env-value
+`;
+const PUBLIC_ENV = { names: ["TZ", "APP_NOTE"], environmentValuesWithheld: true };
+const FIXTURE_ENV_VALUES = ["fixture-stack-env-value", "fixture-container-env-value", "fixture-authored-env-value"];
 
 function handleMockPortainerRequest(
 	method: string,
@@ -121,7 +137,7 @@ function handleMockPortainerRequest(
 					EndpointId: 1,
 					Status: 1,
 					Type: 2,
-					Env: [{ name: "TZ", value: "UTC" }],
+					Env: FIXTURE_STACK_ENV,
 				},
 			]),
 		};
@@ -131,7 +147,7 @@ function handleMockPortainerRequest(
 		return {
 			status: 200,
 			bodyText: JSON.stringify({
-				StackFileContent: "services:\n  gitea:\n    container_name: gitea-web\n    image: gitea/gitea:1.22\n",
+				StackFileContent: FIXTURE_COMPOSE,
 			}),
 		};
 	}
@@ -139,7 +155,7 @@ function handleMockPortainerRequest(
 	if (method === "PUT" && subPath === "/stacks/7") {
 		return {
 			status: 200,
-			bodyText: JSON.stringify({ Id: 7, Name: "gitea", EndpointId: 1, Status: 1 }),
+			bodyText: JSON.stringify({ Id: 7, Name: "gitea", EndpointId: 1, Status: 1, Env: FIXTURE_STACK_ENV }),
 		};
 	}
 
@@ -214,7 +230,7 @@ function handleMockPortainerRequest(
 				Config: {
 					Hostname: "kuma-host",
 					Image: "louislam/uptime-kuma:1",
-					Env: ["TZ=UTC"],
+					Env: FIXTURE_CONTAINER_ENV,
 				},
 				HostConfig: {
 					RestartPolicy: { Name: "unless-stopped" },
@@ -300,10 +316,12 @@ function handleMockPortainerRequest(
 
 async function startLocalMockPortainerServer(expectedKey: string, extraHost = false) {
 	const seenUrls: string[] = [];
+	const heldEndpoints = heldResponseFixture();
 	const srv = http.createServer((req, res) => {
 		req.resume();
 		const reqUrl = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${reqUrl}`);
+		if (reqUrl === "/api/endpoints" && heldEndpoints.hold(res)) return;
 		const keyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
 		const out = handleMockPortainerRequest(req.method ?? "GET", reqUrl, keyHeader, expectedKey);
 		res.statusCode = out.status;
@@ -335,7 +353,12 @@ async function startLocalMockPortainerServer(expectedKey: string, extraHost = fa
 	return {
 		baseUrl: `http://127.0.0.1:${port}/api`,
 		seenUrls,
-		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+		holdNextRead: heldEndpoints.holdNext,
+		close: () =>
+			new Promise<void>((resolve) => {
+				srv.close(() => resolve());
+				srv.closeAllConnections();
+			}),
 	};
 }
 
@@ -439,9 +462,17 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 		/read-only mode/,
 	);
 
-	// Writable + non-destructive mode allows `container.exec` and `stack.pull_and_update`, blocks `stack.delete` and `force: true` upgrade
+	// container.exec is destructive-tier: writable-but-non-destructive is refused
+	await assert.rejects(
+		() =>
+			runPortainerWorkflow(
+				{ ...baseAuth, readOnly: false, allowDestructive: false },
+				{ workflow: "container.exec", endpoint_id: 1, name: "uptime-kuma", command: "uname" },
+			),
+		/destructive workflows disabled/,
+	);
 	const execRes = await runPortainerWorkflow(
-		{ ...baseAuth, readOnly: false, allowDestructive: false },
+		{ ...baseAuth, readOnly: false, allowDestructive: true },
 		{ workflow: "container.exec", endpoint_id: 1, name: "uptime-kuma", command: "uname", command_args: ["-sr"] },
 	);
 	assert.equal((execRes.result as { output: string }).output, "Linux kuma-host 6.8\n");
@@ -475,6 +506,7 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 
 	// Standalone `container.upgrade` rolls back cleanly (deletes failed new container, restores name, restarts old container) if start fails
 	const upgradeSteps: string[] = [];
+	const storedContainerEnv = [...FIXTURE_CONTAINER_ENV, `FIXTURE_MARKER=${KEY}`];
 	await assert.rejects(
 		() =>
 			runPortainerWorkflow(
@@ -497,6 +529,7 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 							return { status: 204, bodyText: "" };
 						}
 						if (req.method === "POST" && sub === "/endpoints/1/docker/containers/create") {
+							assert.deepEqual(JSON.parse(req.body!).Env, storedContainerEnv);
 							return { status: 201, bodyText: JSON.stringify({ Id: "new-broken-container-9999" }) };
 						}
 						if (
@@ -515,7 +548,15 @@ it("enforces readOnly and allowDestructive guardrails, decodes Docker mux frames
 						) {
 							return { status: 204, bodyText: "" };
 						}
-						return handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], KEY);
+						const response = handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], KEY);
+						if (req.method === "GET" && sub.endsWith("/json") && response.status === 200) {
+							const body = JSON.parse(response.bodyText);
+							if (body.Config) {
+								body.Config.Env = storedContainerEnv;
+								return { ...response, bodyText: JSON.stringify(body) };
+							}
+						}
+						return response;
 					},
 				},
 			),
@@ -700,17 +741,18 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				const draft = await ctx.get(PortainerDraft, {});
 				try {
 					const s = await draft.stageKey({ secret: KEY }, ctx);
-					const probe = await draft.testDraft(
-						{
-							baseUrl: mockPortainer.baseUrl,
-							allowInsecureTls: false,
-							keyHandle: s.keyHandle,
-						},
-						ctx,
-					);
-					assert.equal(probe.ok, true);
-					assert.equal(probe.portainerVersion, "2.27.6");
-					assert.equal(probe.environmentCount, 1);
+					// An ordinary LAN draft is refused without consuming the one-time handle.
+					// Save anyway can use that handle; testing the saved Thing is a separate decision.
+					const args = { baseUrl: "portainer.lan", allowInsecureTls: false, keyHandle: s.keyHandle };
+					const refused = await draft.testDraft(args, ctx);
+					assert.equal(refused.ok, false);
+					assert.match(refused.error ?? "", /only test public hosts.*Save anyway.*Test connection in Settings/);
+					assert.equal(JSON.stringify(refused).includes("portainer.lan"), false);
+
+					await assert.rejects(() => draft.testDraft({ ...args, baseUrl: "https://[" }, ctx));
+					const dropped = await draft.stageKey({ secret: KEY }, ctx);
+					await draft.dropKey({ keyHandle: dropped.keyHandle }, ctx);
+					await assert.rejects(() => draft.testDraft({ ...args, keyHandle: dropped.keyHandle }, ctx));
 					return s;
 				} finally {
 					draft.release();
@@ -776,12 +818,29 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				try {
 					await until(ref.config!, (c) => c.keyConfigured, within("config", ctx));
 					await assert.rejects(
-						() => ref.setConnection!({ baseUrl: "https://other-portainer.example:9443/api" }, ctx),
+						() => ref.setConnection!({ baseUrl: "https://replacement-portainer.example:9443/api" }, ctx),
 						/new destination requires API key re-entry|Changing the Portainer API URL/,
 					);
 					const updated = await ref.setSafety!({ readOnly: false }, ctx);
 					assert.equal(updated.readOnly, false);
 					assert.equal(updated.allowDestructive, false);
+
+					// Revoking the key aborts an in-flight overview instead of
+					// letting the snapshot credential run to completion.
+					const held = mockPortainer.holdNextRead();
+					const inFlight = ref.overview!({ refresh: true }, ctx);
+					const rejected = assert.rejects(inFlight, /changed|aborted/i);
+					await Promise.race([
+						held.started(),
+						rejected.then(() => {
+							throw new Error("Revocation fixture never reached the transport");
+						}),
+					]);
+					const cleared = await ref.clearApiKey!({}, ctx);
+					await rejected;
+					assert.equal(await held.closedWithoutReply(), true);
+					assert.equal(cleared.keyConfigured, false);
+					assert.equal(cleared.keyHint, null);
 				} finally {
 					ref.release();
 				}
@@ -854,6 +913,8 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {
 							code: `
+								await tools.rcarmo__portainer__endpoint__open_pane({});
+								await tools.rcarmo__portainer__endpoint__close_pane({});
 								const disc = await tools.rcarmo__portainer__endpoint__discover({});
 								const caps = await tools.rcarmo__portainer__endpoint__capabilities({ category: "stack" });
 								const rec = await tools.rcarmo__portainer__endpoint__recommend({ intent: "redeploy compose stack" });
@@ -870,8 +931,17 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 								const raw = await tools.rcarmo__portainer__endpoint__request({
 									path: "/api/endpoints/1/docker/_ping"
 								});
-								await tools.rcarmo__portainer__endpoint__open_pane({});
-								await tools.rcarmo__portainer__endpoint__close_pane({});
+								const stacks = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.list"});
+								const resolved = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.resolve", stack_name: "gitea"});
+								const file = await tools.rcarmo__portainer__endpoint__workflow({workflow: "stack.file", stack_id: 7});
+								const inspect = await tools.rcarmo__portainer__endpoint__workflow({workflow: "container.inspect", endpoint_id: 1, name: "uptime-kuma"});
+								const compose = await tools.rcarmo__portainer__endpoint__workflow({workflow: "container.compose", endpoint_id: 1, name: "uptime-kuma"});
+								const rawStack = await tools.rcarmo__portainer__endpoint__request({path: "api/stacks"});
+								const batch = await tools.rcarmo__portainer__endpoint__request({requests: [
+									{path: "/stacks/7/file"},
+									{path: "/endpoints/1/docker/containers/a1b2c3d4e5f61111222233334444555566667777888899990000ccccddddeeee/json"},
+									{path: "/endpoints/1/docker/_ping"},
+								]});
 								return {
 									defaultEndpoint: disc.defaultEndpoint,
 									from: disc.endpoints[0]?.from,
@@ -882,7 +952,8 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 									containerCount: ov.containers.length,
 									updatedEndpointId: updated.endpointId,
 									rawMode: raw.mode,
-									rawStatus: raw.mode === "single" ? raw.response.status : 0
+									rawStatus: raw.mode === "single" ? raw.response.status : 0,
+									readings: [stacks.result, resolved.result, file.result, inspect.result, compose.result, rawStack, batch]
 								};
 							`,
 						}),
@@ -901,20 +972,22 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 				assert.ok(requested);
 				const watched = await requested.on(({ value }) => received.resolve(value.id), ctx);
 				try {
-					const askPromise = harness.ask("Inspect Portainer and redeploy gitea", context);
 					let timer: ReturnType<typeof setTimeout> | undefined;
 					try {
-						const closeEventId = await Promise.race([
-							received.promise,
-							new Promise<never>((_, reject) => {
-								timer = setTimeout(() => reject(new Error("No live Portainer close_pane event")), 2_000);
-							}),
+						const [turn, closeEventId] = await Promise.all([
+							harness.ask("Inspect Portainer and redeploy gitea", context),
+							Promise.race([
+								received.promise,
+								new Promise<never>((_, reject) => {
+									timer = setTimeout(() => reject(new Error("No live Portainer close_pane event")), 10_000);
+								}),
+							]),
 						]);
 						assert.ok(closeEventId > 0);
+						return turn;
 					} finally {
 						clearTimeout(timer);
 					}
-					return await askPromise;
 				} finally {
 					await watched.stop();
 					close.release();
@@ -928,6 +1001,12 @@ it("executes progressive discovery, workflows, raw requests, and close_pane end-
 			assert.match(codeModeOutput, /\\"updatedEndpointId\\":1/);
 			assert.match(codeModeOutput, /\\"rawStatus\\":200/);
 			assert.equal(codeModeOutput.includes(KEY), false);
+			for (const value of FIXTURE_ENV_VALUES) assert.equal(codeModeOutput.includes(value), false);
+			assert.match(codeModeOutput, /environmentValuesWithheld/);
+			assert.match(codeModeOutput, /APP_NOTE/);
+			assert.match(codeModeOutput, /Authored Compose content is not returned/);
+			assert.match(codeModeOutput, /louislam\/uptime-kuma:1/);
+			assert.match(codeModeOutput, /Portainer diagnostic preview/);
 			assert.ok(mockPortainer.seenUrls.length >= 5);
 		} finally {
 			await harness.close(context);
@@ -1013,22 +1092,59 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 		readOnly: false,
 		allowDestructive: false,
 	};
+	const storedStackEnv = [...FIXTURE_STACK_ENV, { name: "FIXTURE_MARKER", value: `test:${auth.apiKey}` }];
+	const storedCompose = `${FIXTURE_COMPOSE}      FIXTURE_MARKER: ${auth.apiKey}\n`;
 	const writes: PortainerLowLevelRequest[] = [];
 	const transport = async (req: PortainerLowLevelRequest): Promise<PortainerLowLevelResponse> => {
 		if (req.method !== "GET") writes.push(req);
 		if (new URL(req.url).pathname.endsWith("/images/create")) {
 			return { status: 200, bodyText: '{"status":"Pulling image"}\n{"error":"registry denied the pull"}\n' };
 		}
-		return handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], auth.apiKey);
+		const response = handleMockPortainerRequest(req.method, req.url, req.headers["X-API-Key"], auth.apiKey);
+		const path = new URL(req.url).pathname;
+		if (req.method === "GET" && path.endsWith("/stacks")) {
+			const [stack] = JSON.parse(response.bodyText);
+			return { ...response, bodyText: JSON.stringify([{ ...stack, Env: storedStackEnv }]) };
+		}
+		if (req.method === "GET" && path.endsWith("/stacks/7/file")) {
+			return { ...response, bodyText: JSON.stringify({ StackFileContent: storedCompose }) };
+		}
+		if (req.method === "PUT" && path.endsWith("/stacks/7")) {
+			return { ...response, bodyText: JSON.stringify({ ...JSON.parse(response.bodyText), Env: storedStackEnv }) };
+		}
+		if (req.method === "POST" && path.endsWith("/stacks/create/standalone/string")) {
+			return { status: 201, bodyText: JSON.stringify({ Id: 8, Env: [] }) };
+		}
+		return response;
 	};
-	await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
+	const pulled = await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
+	assert.equal(JSON.stringify(pulled).includes(auth.apiKey), false);
 	assert.equal(writes.length, 1);
 	const update = writes.shift()!;
 	assert.equal(update.method, "PUT");
 	assert.equal(new URL(update.url).searchParams.get("endpointId"), "1");
 	const payload = JSON.parse(update.body!);
-	assert.deepEqual(payload.env, [{ name: "TZ", value: "UTC" }]);
-	assert.equal(payload.pullImage, true);
+	assert.deepEqual(payload, { env: storedStackEnv, stackFileContent: storedCompose, pullImage: true });
+
+	const revised =
+		"\nservices:\n  gitea:\n    image: gitea/gitea:1.23\n    environment:\n      APP_NOTE: |+\n        fixture block  \n\n";
+	await runPortainerWorkflow(
+		auth,
+		{ workflow: "stack.create_standalone", endpoint_id: 1, stack_name: "fixture", stack_file_content: revised },
+		{ transport },
+	);
+	assert.deepEqual(JSON.parse(writes.shift()!.body!), { Name: "fixture", StackFileContent: revised, Env: [] });
+	const saved = await runPortainerWorkflow(
+		auth,
+		{ workflow: "stack.update", endpoint_id: 1, stack_id: 7, stack_file_content: revised },
+		{ transport },
+	);
+	assert.deepEqual(JSON.parse(writes.shift()!.body!), { env: storedStackEnv, stackFileContent: revised });
+	assert.deepEqual((saved.result as { Env: unknown }).Env, {
+		...PUBLIC_ENV,
+		names: [...PUBLIC_ENV.names, "FIXTURE_MARKER"],
+	});
+	assert.equal(JSON.stringify(saved).includes(FIXTURE_ENV_VALUES[0]!), false);
 
 	await assert.rejects(
 		() =>

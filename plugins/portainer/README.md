@@ -8,7 +8,7 @@ The **Portainer** session pane shows running containers, Compose stacks and Dock
 
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Portainer endpoint**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full URL. A bare hostname uses HTTPS on port 9443. Paste a Portainer access token (`ptr_…`) into **API key**. Use an account with access only to the environments and actions you want to share.
-3. Select **Test connection** to count the Docker environments the key can see. Pi Roam also checks the Portainer version and stack count where available. If the test succeeds but shows no Docker environments, check the account’s access. After a failed test, **Save anyway** lets you add an offline server.
+3. Select **Test connection**. Pi Roam checks the Portainer version and counts the Docker environments the key can see. Draft tests only dial public addresses. For a LAN or tailnet server, select **Save anyway** when the draft test is refused, then run **Test connection** from the saved connection’s settings. The saved test requires **Edit**.
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends `X-API-Key` to the proxy in clear text. If you change the API URL, enter the key again.
 
@@ -39,8 +39,9 @@ In **Your preferences → Portainer**, choose the initial container filter (defa
 People with **Edit** manage the connection, key and **Workflow guardrails**. Changes apply to everyone with **Use**, including agents and people who inherit access. Portainer also checks the account’s permissions.
 
 - New endpoints have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the host and make raw `GET` requests.
-- Turning off **Read-only mode** allows actions such as redeploying a stack or running commands inside a container (`container.exec`).
-- Deleting a container, pruning images and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Turning off **Read-only mode** allows actions such as redeploying a stack.
+- Deleting a container, pruning images, running commands inside a container (`container.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Clearing or replacing the API key, or changing the safety settings, stops further local requests and discards stale results. Inspect the service before retrying: it may already have accepted the last request.
 
 ## Run a workflow in Code Mode
 
@@ -51,7 +52,7 @@ Use `capabilities` to browse 42 workflows by family (`container`, `endpoint`, `i
 - For a Compose stack, `stack.pull_and_update` pulls images and redeploys the stack.
 - For a standalone container, `container.upgrade` pulls the image before stopping the original. If the original was stopped, the replacement stays stopped. If the replacement fails to start, the workflow attempts to restore the original. After a lost connection or an incomplete rollback, inspect the containers before retrying.
 
-For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests.
+For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of retained response bodies, five minutes overall, at most 30 seconds per retry wait, and per-request query and body limits).
 
 ## Where the API key goes
 
@@ -81,6 +82,12 @@ Sealed API key`"]
   Vault <--> Endpoint
   Endpoint <--> Portainer
 ```
+
+## Inspect environment settings safely
+
+Stack and container inspection, including raw JSON responses, shows environment variable names but not their values. **Stack file** withholds the authored Compose file. A generated **Container compose** preview omits the environment and is not deployable. Use Portainer itself to review an authored file or change its variables.
+
+**Pull and update** still uses the original file and environment stored by Portainer. Logs, command output and arbitrary raw response text are not a general secret filter; review them before sharing.
 
 ## Installation
 

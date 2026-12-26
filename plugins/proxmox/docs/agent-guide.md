@@ -12,6 +12,8 @@ Inspect `api("rcarmo__proxmox__cluster")` in Code Mode. Use `rcarmo__proxmox__cl
 
 ## Check authority before changes
 
-New clusters default to read-only. People with Edit manage the token and guardrails. The token also limits access. Keep credentials private and respect refusals.
+New clusters default to read-only. People with Edit manage the token and guardrails. Running commands through the QEMU guest agent (`vm.agent.exec`) also requires destructive opt-in. The token also limits access. Keep credentials private and respect refusals.
 
-Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. For an operation that returns a task ID, verify its status before reporting success or retrying.
+Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. Use `backup.restore` for backups, with the source storage, backup volume, and QEMU or LXC guest type when needed. Leave `force` off unless the person explicitly approved replacing a guest. Read the task status before retrying an interrupted operation.
+
+People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.

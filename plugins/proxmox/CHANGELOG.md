@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.11] - 2026-12-26
+
+- Require destructive opt-in for guest-agent execution and host-level create options. Keep backup restores separate from ordinary guest creation.
+- Send restores through the QEMU or LXC guest API and check the resulting task before reporting success.
+- Limit draft connection tests to public addresses. Keep saved LAN connections available to editors and stop local operations when their credential or guardrails change.
+- Bound raw request batches by retained response size and total time.
+
 ## [0.2.10] - 2026-12-26
 
 - Add an agent guide for `rcarmo.proxmox:agent-guide` in Pi Roam’s built-in Docs.

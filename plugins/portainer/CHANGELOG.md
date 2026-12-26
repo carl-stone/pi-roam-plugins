@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.9] - 2026-12-26
+
+- Require destructive opt-in for container execution.
+- Limit draft connection tests to public addresses. Keep saved LAN connections available to editors and stop local operations when their credential or guardrails change.
+- Bound raw request batches by retained response size and total time.
+
+## [0.2.8] - 2026-12-26
+
+- Show environment variable names without their values in agent responses. Withhold authored stack files and omit the environment from diagnostic Compose previews, while retaining the original inputs for redeploys.
+
 ## [0.2.7] - 2026-12-26
 
 - Add an agent guide for `rcarmo.portainer:agent-guide` in Pi Roam’s built-in Docs.
