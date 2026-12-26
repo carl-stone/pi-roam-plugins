@@ -212,3 +212,34 @@ async fn loopback() -> Result<()> {
     parent_task.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn probes_do_not_compete_with_command_streams() -> Result<()> {
+    let tmp = TestDir::new();
+    tmp.slot(TICKET);
+    let state = State::open(&tmp.0)?;
+    state
+        .transaction()?
+        .admit(SLOT, &SecretKey::generate().public().to_string(), TICKET)?;
+    let parent = Arc::new(Parent::new(state));
+    let channels = Arc::new(Semaphore::new(1));
+    let _occupied = channels.clone().try_acquire_owned()?;
+    let headers = Arc::new(Semaphore::new(1));
+    for prefix in ["?", "H"] {
+        let (mut client, server) = UnixStream::pair()?;
+        client
+            .write_all(format!("{prefix}{SLOT}").as_bytes())
+            .await?;
+        open(
+            server,
+            parent.clone(),
+            headers.clone().try_acquire_owned()?,
+            channels.clone(),
+        )
+        .await?;
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await?;
+        assert_eq!(reply, "offline\n");
+    }
+    Ok(())
+}

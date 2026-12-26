@@ -8,9 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import {
+	awaitWithContext,
 	BACKGROUND_CONTEXT as ctx,
 	type PiRoamPrincipal,
 	type SessionId,
+	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import {
@@ -20,6 +22,7 @@ import {
 	testHarness,
 	testServer,
 	thingsStore,
+	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { piEnvDaemons } from "@earendil-works/pi-roam/v1/worker";
 import { MachineEnvs } from "@earendil-works/pi-roam/v1/worker/environments";
@@ -202,9 +205,35 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 				const replacement = await entry.env(machine, h.workspace, location, ctx);
 				assert.ok((await replacement.readTextFile(file, ctx)).ok);
 				assert.equal(streams, 3);
+				const running = await entry.process(
+					machine,
+					h.workspace,
+					location,
+					{ argv: ["cat"], onStdout: () => {} },
+					ctx,
+				);
+				const revoked = assert.rejects(running.exited);
+				await server.host.root(
+					async (c) => {
+						const ref = await c.get(Hydra.contract, { workspace: h.workspace, thing: machine });
+						assert.ok(ref.revoke && ref.pairingRevision);
+						const revision = await until(ref.pairingRevision, Boolean, within("owner revision", c));
+						await ref.revoke(revision, c);
+					},
+					ctx,
+					{ principal: by },
+				);
+				// The mock parent does not sweep pins. Pi must close the stream while Work is still granted.
+				await awaitWithContext(revoked, within("owner revocation closes pi-env", ctx));
+				await assert.rejects(entry.env(machine, h.workspace, location, ctx));
+				await writeFile(join(dir, slotOf(machine), "peer"), "fresh pairing");
+				assert.equal((await replacement.readTextFile(file, ctx)).ok, false);
+				const pairedAgain = await entry.env(machine, h.workspace, location, ctx);
+				assert.ok((await pairedAgain.readTextFile(file, ctx)).ok);
+				assert.equal(streams, 4);
 				await things.remove({ thing: machine, workspace: h.workspace }, ctx);
 				await assert.rejects(entry.env(machine, h.workspace, location, ctx));
-				assert.equal(streams, 3);
+				assert.equal(streams, 4);
 				assert.deepEqual(h.errors, []);
 			} finally {
 				await h.close(ctx);

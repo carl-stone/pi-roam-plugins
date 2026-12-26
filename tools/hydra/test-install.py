@@ -191,7 +191,7 @@ class Installer(unittest.TestCase):
         self.command("sleep", "exit 0")
         self.command("runuser", f'''
 [ "$1 $2 $3" = "-u pi-hydra-link --" ] || exit 2
-case "$*" in *{'d'*64}*|*{'e'*64}*) echo 'invitation in argv' >&2; exit 2;; esac
+case "$*" in *{'a'*64}*|*{'b'*32}*|*{'d'*64}*|*{'e'*64}*) echo 'private pairing field in argv' >&2; exit 2;; esac
 shift 3
 exec "$@"
 ''')
@@ -206,6 +206,11 @@ exec "$@"
         }.items():
             self.assertEqual(script.count(before), 1)
             script = script.replace(before, after)
+        # Interrupt between the link-owned and root-owned parent renames.
+        rename_parent = 'write_metadata .parent "$pairing"'
+        self.assertEqual(script.count(rename_parent), 1)
+        kill_flag = shlex.quote(str(self.root / "kill-route-rename"))
+        script = script.replace(rename_parent, f'if [ -e {kill_flag} ]; then rm -- {kill_flag}; kill -KILL $$; fi\n        ' + rename_parent)
         (self.bundle / "install.sh").write_text(script)
         for f in ("run-env", "pi-hydra.service", "pi-hydra-env.socket", "pi-hydra-env@.service"):
             shutil.copyfile(SOURCES / f, self.bundle / f)
@@ -230,8 +235,8 @@ exec "$@"
     def state(self):
         return json.loads(self.db.read_text())
 
-    def run_installer(self, *args, route="public", token="d" * 64, code=0):
-        record = f"{'a'*64} {route} {'b'*32} {token}\n" if not args else ""
+    def run_installer(self, *args, route="public", token="d" * 64, code=0, peer="a" * 64, slot="b" * 32):
+        record = f"{peer} {route} {slot} {token}\n" if not args else ""
         p = subprocess.run(["/bin/sh", "install.sh", *args], input=record, cwd=self.bundle,
                            text=True, capture_output=True, timeout=90)
         self.assertNotIn("d" * 64, p.stdout + p.stderr)
@@ -313,8 +318,62 @@ exec "$@"
         self.config(ack=True)
         self.run_installer(route=route, token="e" * 64)
         self.assertFalse((self.home / "invite").exists())
-        self.assertIn("Already configured", self.run_installer(route="auto", code=1))
+        self.assertIn("fresh invitation", self.run_installer(route="auto", token="e"*64, code=1))
         self.assertEqual((self.home / "key").read_bytes(), b"k" * 32)
+
+    def test_change_route_for_same_parent_and_slot(self):
+        old = "public,https://bad.example"
+        new = "auto,https://good.example"
+        self.config(ack=False)
+        self.assertIn("not confirmed", self.run_installer(route=old, code=1))
+        original = (self.home / "parent").read_bytes()
+        inode = (self.home / "key").stat().st_ino
+        for other in (dict(peer="c"*64), dict(slot="c"*32)):
+            self.assertIn("Already configured", self.run_installer(route=new, token="e"*64, code=1, **other))
+        receipt = self.bin / ".submitted"
+        old_receipt = receipt.read_bytes()
+        pending = self.home / "invite"
+        backup = self.home / ".install-route-invite"
+
+        def original_state(expected_invite, expected_receipt=old_receipt):
+            for path in (self.home / "parent", self.bin / ".parent"):
+                self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(receipt.read_bytes(), expected_receipt)
+            if expected_invite is None:
+                self.assertFalse(pending.exists())
+            else:
+                self.assertEqual(pending.read_bytes(), expected_invite)
+            self.assertFalse(backup.exists())
+            self.assertEqual((self.home / "key").stat().st_ino, inode)
+
+        self.config(fail_start="pi-hydra.service")
+        self.assertIn("restoring", self.run_installer(route=new, token="e"*64, code=1))
+        original_state(b"d" * 64)
+        # Recover an interrupted route change after it wrote both parent files and the new ticket.
+        self.config(kill_start="pi-hydra.service")
+        self.run_installer(route=new, token="e"*64, code=-9)
+        self.assertEqual(pending.read_bytes(), b"e" * 64)
+        self.assertIn("recovering", self.run_installer("upgrade"))
+        original_state(b"d" * 64)
+        # Recover a mismatch between the two parent files without overwriting an older pending offer.
+        (self.root / "kill-route-rename").touch()
+        self.run_installer(route=new, token="e"*64, code=-9)
+        self.assertNotEqual((self.home / "parent").read_bytes(), (self.bin / ".parent").read_bytes())
+        self.assertIn("recovering", self.run_installer("upgrade"))
+        original_state(b"d" * 64)
+        # A legacy receipt carries no ticket digest, and an absent old offer must be restored as absent.
+        self.config(ack=True)
+        self.run_installer(route=old)
+        receipt.write_bytes(b"yes\n")
+        self.config(fail_start="pi-hydra.service")
+        self.assertIn("restoring", self.run_installer(route=new, token="e"*64, code=1))
+        original_state(None, b"yes\n")
+        self.run_installer(route=new, token="e"*64)
+        for path in (self.home / "parent", self.bin / ".parent"):
+            self.assertEqual(path.read_bytes(), original.replace(old.encode(), new.encode()))
+        self.assertEqual((self.home / "key").stat().st_ino, inode)
+        self.assertFalse(backup.exists())
+        self.assertIn("already used", self.run_installer(route=new, token="e"*64))
 
     def test_fresh_group_partial_failure_and_invitation_retry(self):
         self.config(fail_useradd="pi-hydra-link", ack=False)

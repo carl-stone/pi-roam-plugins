@@ -97,14 +97,16 @@ export async function supervise(dir: string, signal: AbortSignal, failed: (reaso
 			const attempt = await managed(dir, signal);
 			if (!attempt) return;
 			const { child, done } = attempt;
+			let force: ReturnType<typeof setTimeout> | undefined;
 			const stop = () => {
-				child.kill("SIGTERM");
+				if (child.kill("SIGTERM")) force = setTimeout(() => child.kill("SIGKILL"), 5000).unref();
 			};
 			if (signal.aborted) stop();
 			else signal.addEventListener("abort", stop, { once: true });
 			try {
 				reason = await done;
 			} finally {
+				clearTimeout(force);
 				signal.removeEventListener("abort", stop);
 			}
 		} catch (error) {

@@ -102,6 +102,7 @@ try {
 	const runParent = () => start("parent", parent, relayFixture ? "relay-only" : addr);
 	const daemon = runParent();
 	await wait(() => exists(join(parent, "public")));
+	assert.equal((await stat(join(parent, "connect"))).mode & 0o777, 0o700);
 	const slot = slotOf("fixture");
 	assert.equal(await pathStatus(parent, slot), "offline");
 	const ticket = join(parent, slot, "invite");

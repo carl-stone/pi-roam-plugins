@@ -182,7 +182,8 @@ if exists "$bin"; then
     current=$(pointer current) && previous=$(pointer previous) || fail 'Invalid managed release pointer; recover from a trusted backup.'
     saved_parent=$(cat "$bin/.parent")
     if [ "$action" = pair ]; then
-        [ "$pairing" = "$saved_parent" ] || fail 'Already configured for another parent or machine slot; retained state was not changed.'
+        [ "${saved_parent%% *}" = "$1" ] && [ "${saved_parent##* }" = "$3" ] ||
+            fail 'Already configured for another parent or machine slot; retained state was not changed.'
     fi
 else
     for dir in "$linkhome" "$workhome"; do
@@ -301,17 +302,80 @@ if exists "$socket"; then
         [ "$(stat -c '%u %g %a' -- "$socket")" = "$link_uid $link_gid 600" ] || fail 'Conflicting Unix socket at the Hydra path.'
 fi
 
+link_file() {
+    runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
+        umask 077
+        cd "$1"
+        exists() { [ -e "$1" ] || [ -L "$1" ]; }
+        private() {
+            [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c "%u %a %h" -- "$1")" = "$(id -u) 600 1" ]
+        }
+        store() {
+            tmp=$(mktemp .install.XXXXXXXXXX)
+            trap '\''rm -f -- "$tmp"'\'' EXIT
+            cat > "$tmp"
+            sync "$tmp"
+            mv -fT -- "$tmp" "$1"
+            sync .
+        }
+        backup=.install-route-invite
+        case "$2" in
+            parent|invite) store "$2";;
+            backup)
+                ! exists "$backup" || exit 1
+                if exists invite; then
+                    private invite && [ "$(stat -c %s -- invite)" = 64 ] || exit 1
+                    store "$backup" < invite
+                else
+                    store "$backup" < /dev/null
+                fi;;
+            restore)
+                # No snapshot means the old invitation was never touched.
+                exists "$backup" || exit 0
+                private "$backup" || exit 1
+                case $(stat -c %s -- "$backup") in
+                    64) store invite < "$backup";;
+                    0) rm -f -- invite && sync .;;
+                    *) exit 1;;
+                esac;;
+            clean)
+                if exists "$backup"; then private "$backup" && rm -- "$backup" && sync .; fi;;
+            *) exit 1;;
+        esac
+    ' link-file "$linkhome" "$1"
+}
+# An interrupted route switch can leave one of the two atomic renames
+# outstanding. Only accept the exact pair recorded by the root journal.
+alternate=
+if [ "$managed" = yes ] && exists "$bin/.transaction"; then
+    private_file "$bin/.transaction" || fail 'Invalid maintenance record.'
+    read -r _ _ _ _ _ _ original destination old_receipt extra < "$bin/.transaction" || fail 'Invalid maintenance record.'
+    if [ -n "$original" ]; then
+        [ -n "$destination" ] && [ -z "$extra" ] || fail 'Invalid route recovery record.'
+        base=${saved_parent%% *}; slot=${saved_parent##* }
+        case "$saved_parent" in
+            "$base $original $slot") alternate="$base $destination $slot";;
+            "$base $destination $slot") alternate="$base $original $slot";;
+            *) fail 'Unexpected parent route during recovery.';;
+        esac
+    fi
+fi
+
 # All lookups below a service-owned home run as that service account.
 link_state() {
-    runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
+    printf '%s\n' "$saved_parent" "$alternate" | runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
         cd "$1"
+        IFS= read -r expected
+        IFS= read -r alternate
         check() {
             [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c "%u %a %h" -- "$1")" = "$(id -u) 600 1" ]
         }
         if [ -e parent ] || [ -L parent ]; then
-            check parent && [ "$(stat -c %s -- parent)" -eq "$((${#2}+1))" ] && [ "$(cat parent)" = "$2" ] || exit 1
+            check parent || exit 1
+            matches() { [ "$(stat -c %s -- parent)" -eq "$((${#1}+1))" ] && [ "$(cat parent)" = "$1" ]; }
+            matches "$expected" || { [ -n "$alternate" ] && matches "$alternate"; } || exit 1
         else
-            [ "$3" = optional ] && [ ! -e key ] && [ ! -L key ] && [ ! -e invite ] && [ ! -L invite ] || exit 1
+            [ "$2" = optional ] && [ ! -e key ] && [ ! -L key ] && [ ! -e invite ] && [ ! -L invite ] || exit 1
         fi
         for f in key invite; do
             if [ -e "$f" ] || [ -L "$f" ]; then
@@ -322,8 +386,8 @@ link_state() {
                 fi
             fi
         done
-        if [ "$4" = 1 ] && [ ! -e invite ]; then check key; fi
-    ' state "$linkhome" "$saved_parent" "$1" "$submitted"
+        if [ "$3" = 1 ] && [ ! -e invite ]; then check key; fi
+    ' state "$linkhome" "$1" "$submitted"
 }
 submitted=0
 receipt=
@@ -408,12 +472,20 @@ start_units() {
 clear_transaction() { rm -- "$bin/.transaction" && sync "$bin"; }
 restore() (
     private_file "$bin/.transaction" || return 1
-    read -r old oldprev bl bs al as extra < "$bin/.transaction" || return 1
+    read -r old oldprev bl bs al as original destination old_receipt extra < "$bin/.transaction" || return 1
     [ -z "$extra" ] || return 1
     [ "$old" = - ] || valid_release "$old" || return 1
     [ "$oldprev" = - ] || valid_release "$oldprev" || return 1
     case $bl$bs$al$as in [01][01][01][01]) :;; *) return 1;; esac
-    stop_units && configure "$old" "$oldprev" "$bl" "$bs" && start_units "$al" "$as" && clear_transaction
+    stop_units || return 1
+    if [ -n "$original" ]; then
+        [ -n "$destination" ] && { [ "$old_receipt" = yes ] || hex "$old_receipt" 64; } || return 1
+        prior="${saved_parent%% *} $original ${saved_parent##* }"
+        printf '%s\n' "$prior" | link_file parent || return 1
+        write_metadata .parent "$prior" && write_metadata .submitted "$old_receipt" && link_file restore || return 1
+    fi
+    configure "$old" "$oldprev" "$bl" "$bs" && start_units "$al" "$as" && clear_transaction || return 1
+    if [ -n "$original" ]; then link_file clean; fi
 )
 transaction=no
 init_dir=
@@ -437,6 +509,18 @@ if exists "$bin/.transaction"; then
     printf '%s\n' 'Hydra: recovering interrupted maintenance.' >&2
     restore || fail 'Could not restore the previous deployment; the recovery record was kept.'
     current=$(pointer current) && previous=$(pointer previous) || fail 'Invalid recovered release pointer.'
+    saved_parent=$(cat "$bin/.parent")
+    if exists "$bin/.submitted"; then receipt=$(cat "$bin/.submitted"); fi
+fi
+route_change=
+if [ "$action" = pair ] && [ "$managed" = yes ] && [ "$pairing" != "$saved_parent" ]; then
+    # Discard any snapshot left after a committed transaction. Do not copy
+    # invitation bytes outside the service account's private home.
+    link_file clean || fail 'Could not clear the previous route recovery snapshot.'
+    [ -n "$receipt" ] && [ "$fingerprint" != "$receipt" ] || fail 'Changing the route requires a fresh invitation for this parent and slot.'
+    old_route=${saved_parent#* }; old_route=${old_route% *}
+    new_route=${pairing#* }; new_route=${new_route% *}
+    route_change=" $old_route $new_route $receipt"
 fi
 
 same_bundle() {
@@ -457,18 +541,6 @@ create_home() (
     install -d -m 700 -o "$2" -g "$2" -- "$hd/home" && sync "$hd/home" "$hd" &&
         ! exists "$1" && mv -T -- "$hd/home" "$1" && sync "$vardir"
 )
-write_link_file() {
-    runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
-        umask 077
-        cd "$1"
-        tmp=$(mktemp .install.XXXXXXXXXX)
-        trap '\''rm -f -- "$tmp"'\'' EXIT
-        cat > "$tmp"
-        sync "$tmp"
-        mv -fT -- "$tmp" "$2"
-        sync .
-    ' write "$linkhome" "$1"
-}
 link_exists() {
     # Return 1 only for absence. A failed runuser cannot stand in for admission.
     le=$(runuser -u pi-hydra-link -- env -i PATH="$PATH" /bin/sh -eu -c '
@@ -532,7 +604,7 @@ case $action in
         if link_exists parent; then :
         else
             [ "$?" = 1 ] || fail 'Could not inspect the Hydra parent file.'
-            printf '%s\n' "$saved_parent" | write_link_file parent
+            printf '%s\n' "$saved_parent" | link_file parent
         fi
         if link_exists invite; then needs_ticket=yes
         else
@@ -555,10 +627,15 @@ esac
 bl=$old_bl; bs=$old_bs; al=$old_al; as=$old_as
 case $action in pair) bl=1; bs=1; al=1; as=1;; uninstall) bl=0; bs=0; al=0; as=0;; esac
 if [ "$new $bl $bs $al $as $needs_ticket" != "$current $old_bl $old_bs $old_al $old_as no" ]; then
-    write_metadata .transaction "$current $previous $old_bl $old_bs $old_al $old_as"
+    write_metadata .transaction "$current $previous $old_bl $old_bs $old_al $old_as$route_change"
     transaction=yes
     stop_units || fail 'Could not stop the old Hydra deployment.'
     if [ "$action" = uninstall ]; then require_idle_channels; fi
+    if [ -n "$route_change" ]; then
+        link_file backup
+        printf '%s\n' "$pairing" | link_file parent
+        write_metadata .parent "$pairing"
+    fi
     if [ "$needs_ticket" = yes ]; then
         # Recheck after stopping: the daemon could have acknowledged the old
         # invitation while the installer was staging. Do not re-enroll it.
@@ -568,13 +645,14 @@ if [ "$new $bl $bs $al $as $needs_ticket" != "$current $old_bl $old_bs $old_al $
             if [ "$receipt" = "$fingerprint" ]; then replace=no; else replace=yes; fi
         fi
         if [ "$replace" = yes ]; then
-            printf '%s' "$ticket" | write_link_file invite
+            printf '%s' "$ticket" | link_file invite
             write_metadata .submitted "$fingerprint"
         fi
     fi
     configure "$new" "$next_previous" "$bl" "$bs" && start_units "$al" "$as" || fail 'Could not activate Hydra.'
     clear_transaction
     transaction=no
+    if [ -n "$route_change" ]; then link_file clean; fi
 fi
 unset ticket
 prune_releases "$new" "$next_previous" || printf '%s\n' 'Hydra: unused release files remain; inspect the installation directory.' >&2

@@ -220,7 +220,12 @@ async fn tunnel(
     result
 }
 
-async fn open(mut local: UnixStream, parent: Arc<Parent>) -> Result<()> {
+async fn open(
+    mut local: UnixStream,
+    parent: Arc<Parent>,
+    header: OwnedSemaphorePermit,
+    channels: Arc<Semaphore>,
+) -> Result<()> {
     let mut buf = [0; 32];
     // Normal frames start with a hex slot. A ? prefix requests a read-only
     // path snapshot without opening a stream or starting remote pi-env.
@@ -246,6 +251,8 @@ async fn open(mut local: UnixStream, parent: Arc<Parent>) -> Result<()> {
         timeout(WAIT, local.write_all(status)).await??;
         return Ok(());
     }
+    let _channel = channels.try_acquire_owned()?;
+    drop(header);
     let (link, _permit) = spawn_blocking(move || parent.open(&id)).await??;
     let (send, recv) = timeout(WAIT, link.conn.open_bi()).await??;
     tunnel(local, &link.conn, send, recv).await
@@ -264,6 +271,8 @@ async fn watch(parent: Arc<Parent>) -> Result<()> {
 async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent>) -> Result<()> {
     let pending = Arc::new(Semaphore::new(MAX_HANDSHAKES));
     let channels = Arc::new(Semaphore::new(MAX_LOCAL));
+    // Long-lived command streams must not occupy the diagnostic budget.
+    let headers = Arc::new(Semaphore::new(64));
     let recorder = async {
         let mut timer = tokio::time::interval(Duration::from_secs(15));
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -296,11 +305,11 @@ async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent
             }
             result = socket.accept() => {
                 let (local, _) = result?;
-                let Ok(permit) = channels.clone().try_acquire_owned() else { continue };
+                let Ok(permit) = headers.clone().try_acquire_owned() else { continue };
                 let parent = parent.clone();
+                let channels=channels.clone();
                 tokio::spawn(async move {
-                    let _permit = permit;
-                    let _ = open(local, parent).await;
+                    let _ = open(local, parent,permit,channels).await;
                 });
             }
             result = &mut check => return result,
@@ -467,6 +476,7 @@ async fn run() -> Result<()> {
             "supervisor not running"
         );
     }
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     env::set_current_dir(dir)?;
     let state = State::open(".")?;
     let (key, _identity_guard) = state.transaction()?.identity()?;

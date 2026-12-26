@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import { locked, slotOf } from "./grants.ts";
@@ -29,8 +30,16 @@ function mode(route: string) {
 	return route.includes("://") ? "private" : "direct";
 }
 export async function setupMode(dir: string) {
-	const config = await readFile(join(dir, "distribution"), "utf8");
-	return mode(config.trim().split(/\s+/)[0] ?? "");
+	const file = await open(join(dir, "distribution"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	try {
+		if (!(await file.stat()).isFile()) return "unavailable";
+		const contents = Buffer.alloc(4097);
+		const { bytesRead } = await file.read(contents);
+		if (bytesRead >= contents.length) return "unavailable";
+		return mode(contents.toString("utf8", 0, bytesRead).trim().split(/\s+/)[0] ?? "");
+	} finally {
+		await file.close();
+	}
 }
 interface Options {
 	mode: string;

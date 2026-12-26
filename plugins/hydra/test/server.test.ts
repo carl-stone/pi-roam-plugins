@@ -98,8 +98,12 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			assert.ok(ref.invite);
 			await assert.rejects(ref.invite(c));
 		});
+		await rm(join(dir, "distribution"));
 		await k.holding(admin, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.invite);
+			assert.ok(ref.invite && ref.setupMode);
+			await until(ref.setupMode, (value) => value === "unavailable", within("missing distribution", c));
+			await writeFile(join(dir, "distribution"), distribution);
+			await until(ref.setupMode, (value) => value === "direct", within("configured while held", c));
 			const command = await ref.invite(c);
 			assert.ok(command.includes("x86_64") && command.includes("aarch64"));
 		});

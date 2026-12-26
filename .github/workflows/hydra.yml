@@ -1,10 +1,10 @@
 name: Hydra Linux packages
 on:
   pull_request:
-    paths: ['tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
   push:
     branches: [main]
-    paths: ['tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
+    paths: ['shared/**', 'scripts/lib/stage-plugin.ts', 'tools/hydra/**', 'plugins/hydra/**', '.github/workflows/hydra.yml', 'package.json', 'bun.lock', 'BUN_VERSION', 'NODE_VERSION', 'LICENSE']
   workflow_dispatch:
     inputs:
       release_tag:
@@ -19,7 +19,7 @@ jobs:
     # This workflow releases only from main; tag pushes are not a trigger.
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'rcarmo/pi-roam-plugins' && inputs.release_tag != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -31,6 +31,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: BUN_VERSION
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: NODE_VERSION
+      - run: bun install --ignore-scripts --frozen-lockfile
+      - run: bun run check
+      - run: SELECTED_PLUGINS=hydra bun run test:plugins
       - name: Require this main commit and matching package versions
         id: tag
         env:

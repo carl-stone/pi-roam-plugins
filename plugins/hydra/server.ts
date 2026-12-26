@@ -77,6 +77,13 @@ function targetWork(self: AdmitSelf, workspace: WorkspaceId, machine: string, pr
 }
 
 export default defineFacet((host, self) => {
+	// Close local streams under the same lock as owner revocation. Work can
+	// remain granted, and the Rust parent's periodic sweep may be delayed.
+	const brokers = new Map<string, Set<() => Promise<void>>>();
+	async function closeBrokers(machine: string) {
+		const closed = await Promise.allSettled([...(brokers.get(machine) ?? [])].map((close) => close()));
+		if (closed.some((result) => result.status === "rejected")) throw new Error("Hydra broker cleanup failed");
+	}
 	self.contribute(Preferences, [HydraPanePreference, HydraTimeframePreference]);
 	contribute(host, hydraPlugin.id("supervisor"), (part) => {
 		const runtime = part.registry(ServerRuntime);
@@ -116,8 +123,12 @@ export default defineFacet((host, self) => {
 							snapshot.set({ pin, revision: pin ? randomInt(1, 2 ** 48 - 1) : 0 });
 							path.set(pin ? "loading" : "unpaired");
 						}
-						const next = pin ? await readPath(dir, machine, life.signal) : "unpaired";
+						const [next, nextMode] = await Promise.all([
+							pin ? readPath(dir, machine, life.signal) : "unpaired",
+							setupMode(dir).catch(() => "unavailable"),
+						]);
 						if (life.signal.aborted) return;
+						mode.set(nextMode);
 						if ((pinVersion(dir, machine) ?? "") !== pin) changed = true;
 						else path.set(next);
 					} catch {
@@ -140,11 +151,6 @@ export default defineFacet((host, self) => {
 				} catch {
 					/* polling still reports status */
 				}
-				void setupMode(dir)
-					.catch(() => "unavailable")
-					.then((value) => {
-						if (!life.signal.aborted) mode.set(value);
-					});
 				void refresh();
 				return () => {
 					life.abort();
@@ -189,7 +195,11 @@ export default defineFacet((host, self) => {
 					const stale = () => forbidden("Hydra pairing changed", { message: messages.message("pairingChanged") });
 					if (!expected || expected !== revision.value || !pinAtConfirmation) throw stale();
 					const revoked = await revokePairing(parent.path.value, thing, pinAtConfirmation, async () => {
-						await reconnectMachine(thing, ctx);
+						try {
+							await closeBrokers(thing);
+						} finally {
+							await reconnectMachine(thing, ctx);
+						}
 					}).catch(() => {
 						throw forbidden("Hydra revocation failed", { message: messages.message("revokeFailed") });
 					});
@@ -250,17 +260,33 @@ export default defineFacet((host, self) => {
 			// A fresh worker pool entry gets a distinct reference, never a new pin
 			// on an old environment's reconnect. The binding is not authority.
 			let boundPin: string | undefined;
+			let retired = false;
 			const current = () => {
-				if (!work.value) return false;
+				if (retired || !work.value) return false;
 				const next = pinVersion(parent.path.value, machine);
 				boundPin ??= next;
 				return !!next && boundPin === next;
 			};
 			const channels = self.open(
-				(ctx) =>
-					broker(join(parent.path.value, "connect"), machine, current, ctx.abortSignal, () =>
-						pinVersion(parent.path.value, machine),
-					),
+				async (ctx) => {
+					const dir = parent.path.value;
+					const opened = await broker(join(dir, "connect"), machine, current, ctx.abortSignal, () =>
+						pinVersion(dir, machine),
+					);
+					const group = brokers.get(machine) ?? new Set<() => Promise<void>>();
+					let closing: Promise<void> | undefined;
+					const close = () => {
+						retired = true;
+						closing ??= opened.close().finally(() => {
+							group.delete(close);
+							if (group.size === 0) brokers.delete(machine);
+						});
+						return closing;
+					};
+					group.add(close);
+					brokers.set(machine, group);
+					return { open: opened.open, close };
+				},
 				(opened) => opened.close(),
 			);
 			self.onLive(async (ctx) => {

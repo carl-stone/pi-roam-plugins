@@ -17,7 +17,7 @@ it(
 		const marker = join(dir, "supervise.sha256");
 		const pid = join(dir, "pid");
 		const script =
-			'#!/bin/sh\nset -eu\ncd "$2"\ntest "$1" = parent && test "$3" = 0.0.0.0:0 && test "$PPID" = "$PI_HYDRA_SUPERVISOR_PID" || exit 1\necho $$ > pid\nexec /bin/sleep 90\n';
+			'#!/bin/sh\nset -eu\ncd "$2"\ntest "$1" = parent && test "$3" = 0.0.0.0:0 && test "$PPID" = "$PI_HYDRA_SUPERVISOR_PID" || exit 1\ntrap "" TERM\necho $$ > pid\nexec /bin/sleep 90\n';
 		await writeFile(executable, script, { mode: 0o700 });
 		const config = join(dir, "distribution");
 		await writeFile(config, "public\n");
