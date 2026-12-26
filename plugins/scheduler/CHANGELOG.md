@@ -2,7 +2,8 @@
 
 ## [0.2.8] - 2026-12-26
 
-- Feb 29 schedules now find their next firing up to eight years ahead instead of being stored enabled with no next run. Impossible dates such as Apr 31 or Feb 30, and schedules whose quiet hours cover every firing, are rejected when created or changed. Tasks already stuck enabled with no next run are repaired on the next scheduler pass, or disabled if they can never fire.
+- Search up to eight years for a cron firing so Feb 29 schedules work across non-leap centuries. Find matches on both sides of clock changes and reject impossible dates or quiet hours that cover every firing.
+- Preserve the next firing when editing a task’s name or other non-scheduling fields. Repair older tasks with no next run in batches after dispatching due tasks. Disable only schedules that provably cannot fire; report and retry unresolved schedules.
 
 ## [0.2.7] - 2026-12-26
 

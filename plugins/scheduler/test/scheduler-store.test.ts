@@ -10,6 +10,7 @@ import {
 	idOf,
 	PI_WORKSPACE,
 	ThingsList,
+	until,
 } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
@@ -22,48 +23,18 @@ import {
 	TEST_PLACES,
 	testHarness,
 	testServer,
+	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { SchedulerService } from "../contract.ts";
-import { assertCronDatePossible, isInQuietHours, nextCronFireMs, parseCronExpression } from "../cron.ts";
 import { SessionSchedulerBridge } from "../own.ts";
 import { SchedulerStore } from "../store.ts";
 
 const testSession = ids.session("sched-1");
 const mainConv = "1" as ConversationKey;
 
-it("evaluates 5-field cron expressions in IANA timezones and skips overnight quiet hours", () => {
-	const parsed = parseCronExpression("*/15 9-17 * * 1-5");
-	assert.equal(parsed.minutes.size, 4);
-	assert.equal(parsed.hours.has(9), true);
-	assert.equal(parsed.daysOfWeek.has(0), false);
-
-	const lateUtc = Date.parse("2026-12-24T23:30:00Z");
-	assert.equal(isInQuietHours(lateUtc, "UTC", { start: "23:00", end: "07:00" }), true);
-	assert.equal(isInQuietHours(Date.parse("2026-12-24T12:00:00Z"), "UTC", { start: "23:00", end: "07:00" }), false);
-
-	const next = nextCronFireMs("0 * * * *", "UTC", lateUtc, { start: "23:00", end: "07:00" });
-	assert.equal(next, Date.parse("2026-12-25T07:00:00Z"));
-});
-
-it("finds Feb 29 years ahead, rejects impossible dates, and repairs stuck legacy tasks", async () => {
-	// More than 366 days out, and across the non-leap century year 2100.
-	assert.equal(
-		nextCronFireMs("0 0 29 2 *", "UTC", Date.parse("2027-03-01T00:00:00Z")),
-		Date.parse("2028-02-29T00:00:00Z"),
-	);
-	assert.equal(
-		nextCronFireMs("0 0 29 2 *", "UTC", Date.parse("2096-03-01T00:00:00Z")),
-		Date.parse("2104-02-29T00:00:00Z"),
-	);
-	assert.equal(nextCronFireMs("0 0 31 4 *", "UTC", Date.parse("2027-01-01T00:00:00Z")), null);
-	for (const impossible of ["0 0 31 4 *", "0 0 30 2 *", "0 0 31 4,6,9,11 *"])
-		assert.throws(() => assertCronDatePossible(impossible), /can never fire/);
-	// Feb 29 exists in leap years; a restricted weekday fires on its own.
-	assertCronDatePossible("0 0 29 2 *");
-	assertCronDatePossible("0 0 31 4 1");
-
+it("accepts leap schedules, rejects proven impossibilities and repairs a legacy leap task", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "sched-leap-"));
 	try {
 		const dbFile = join(dir, "scheduler.sqlite");
@@ -95,17 +66,23 @@ it("finds Feb 29 years ahead, rejects impossible dates, and repairs stuck legacy
 			assert.throws(() => store.updateTask({ id: leap.id, cron: "0 0 30 2 *" }, nowMs), /can never fire/);
 			assert.equal(store.getTask(leap.id)?.cron, "0 0 29 2 *");
 
-			// Legacy rows stored enabled with a null next run: Feb 29 is
-			// repaired on the next claim pass, an impossible date disables.
+			// Legacy rows stored enabled with a null next run: Feb 29 lies
+			// beyond the old 366-day horizon, and April 31 can never fire.
 			const raw = new DatabaseSync(dbFile);
 			raw.exec(`UPDATE scheduled_tasks SET next_run_ms = NULL WHERE id = '${leap.id}';`);
 			raw.close();
-			assert.deepEqual(store.claimDueTasks(nowMs), []);
+			assert.deepEqual(store.claimDueTasks(nowMs).claimed, []);
+			assert.equal(store.getTask(leap.id)?.nextRunMs, null);
+			assert.deepEqual(store.repairCronSchedules(nowMs), { changed: true, issues: [] });
 			assert.equal(store.getTask(leap.id)?.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
 			const rawAgain = new DatabaseSync(dbFile);
 			rawAgain.exec(`UPDATE scheduled_tasks SET cron = '0 0 31 4 *', next_run_ms = NULL WHERE id = '${leap.id}';`);
 			rawAgain.close();
-			assert.deepEqual(store.claimDueTasks(nowMs), []);
+			assert.deepEqual(store.claimDueTasks(nowMs).claimed, []);
+			assert.equal(store.updateTask({ id: leap.id, name: "Renamed while enabled" }, nowMs).nextRunMs, null);
+			const repair = store.repairCronSchedules(nowMs);
+			assert.equal(repair.changed, true);
+			assert.match(String(repair.issues[0]?.error), /day of month does not exist/);
 			const stuck = store.getTask(leap.id);
 			assert.equal(stuck?.enabled, false);
 			assert.equal(stuck?.nextRunMs, null);
@@ -186,12 +163,12 @@ it("migrates v1 SQLite schemas in-place, persists global defaults, and enforces 
 			assert.equal(scriptTask.prompt, "df -h");
 			assert.equal(scriptTask.cwd, "/tmp");
 
-			const due1 = store.claimDueTasks(Date.parse("2026-12-24T08:31:00Z"));
+			const due1 = store.claimDueTasks(Date.parse("2026-12-24T08:31:00Z")).claimed;
 			assert.equal(due1.length, 1);
 			assert.equal(due1[0]!.task.id, scriptTask.id);
 			assert.equal(due1[0]!.task.enabled, false);
 
-			assert.deepEqual(store.claimDueTasks(Date.parse("2026-12-24T08:31:05Z")), []);
+			assert.deepEqual(store.claimDueTasks(Date.parse("2026-12-24T08:31:05Z")).claimed, []);
 
 			const completed = store.completeRun({
 				runId: due1[0]!.runId,
@@ -227,6 +204,257 @@ const cronTask = {
 	timezone: "UTC",
 	enabled: false,
 } as const;
+
+it("keeps an enabled task's due timestamp on schedule-neutral edits, including reordered quiet fields", () => {
+	const store = new SchedulerStore(":memory:");
+	const minute = Date.parse("2026-12-24T09:00:00Z");
+	try {
+		const task = store.createTask(
+			{
+				...cronTask,
+				session: testSession,
+				conversation: mainConv,
+				prompt: "Check",
+				enabled: true,
+				quietHours: { start: "23:00", end: "07:00" },
+			},
+			minute - 1,
+		);
+		assert.equal(task.nextRunMs, minute);
+		assert.deepEqual(store.claimDueTasks(minute - 1).claimed, []);
+		const renamed = store.updateTask(
+			{ id: task.id, name: "Renamed", quietHours: { end: "07:00", start: "23:00" } },
+			minute,
+		);
+		assert.equal(renamed.nextRunMs, minute);
+		const [due] = store.claimDueTasks(minute).claimed;
+		assert.equal(due?.task.id, task.id);
+		assert.equal(due.task.nextRunMs, minute + 3_600_000);
+		assert.equal(store.updateTask({ id: task.id, cron: "30 * * * *" }, minute).nextRunMs, minute + 1_800_000);
+		assert.equal(store.setEnabled(task.id, false, minute).nextRunMs, null);
+		assert.equal(store.setEnabled(task.id, true, minute + 1_800_000).nextRunMs, minute + 5_400_000);
+	} finally {
+		store.close();
+	}
+});
+
+it("does not disable a valid due firing when its future search ends at the horizon", () => {
+	const store = new SchedulerStore(":memory:");
+	const dueAtMs = 8.64e15;
+	try {
+		const task = store.createTask(
+			{
+				...cronTask,
+				session: testSession,
+				conversation: mainConv,
+				prompt: "Check",
+				enabled: true,
+			},
+			dueAtMs - 1,
+		);
+		assert.equal(task.nextRunMs, dueAtMs);
+		const due = store.claimDueTasks(dueAtMs);
+		assert.equal(due.claimed.length, 1);
+		assert.equal(due.claimed[0]?.task.enabled, true);
+		assert.equal(due.claimed[0]?.task.nextRunMs, null);
+		assert.match(String(due.issues[0]?.error), /eight-year search window/);
+		assert.throws(
+			() =>
+				store.createTask(
+					{
+						...cronTask,
+						session: testSession,
+						conversation: mainConv,
+						prompt: "Check",
+						enabled: true,
+					},
+					dueAtMs,
+				),
+			/eight-year search window/,
+		);
+	} finally {
+		store.close();
+	}
+});
+
+it("isolates malformed due schedules and retries uncertain legacy rows in bounded, rotating batches", async (test) => {
+	const dir = await mkdtemp(join(tmpdir(), "sched-bad-cron-"));
+	const dbPath = join(dir, "scheduler.sqlite");
+	const store = new SchedulerStore(dbPath);
+	const raw = new DatabaseSync(dbPath);
+	test.after(async () => {
+		raw.close();
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const dueAtMs = Date.parse("2028-02-29T00:00:00Z");
+	const make = () =>
+		store.createTask(
+			{
+				...cronTask,
+				session: testSession,
+				conversation: mainConv,
+				prompt: "Check",
+				enabled: true,
+			},
+			dueAtMs - 1,
+		);
+	const bad = Array.from({ length: 4 }, make);
+	const good = make();
+	const stuck = make();
+	raw.prepare("UPDATE scheduled_tasks SET cron = NULL WHERE id = ?").run(bad[0]!.id);
+	raw.prepare("UPDATE scheduled_tasks SET timezone = 'Invalid/Zone' WHERE id = ?").run(bad[1]!.id);
+	raw.prepare("UPDATE scheduled_tasks SET quiet_start = '23:00' WHERE id = ?").run(bad[2]!.id);
+	raw.prepare("UPDATE scheduled_tasks SET cron = 'invalid' WHERE id = ?").run(bad[3]!.id);
+	raw.prepare("UPDATE scheduled_tasks SET next_run_ms = NULL WHERE id = ?").run(stuck.id);
+
+	const due = store.claimDueTasks(dueAtMs);
+	assert.deepEqual(
+		due.claimed.map(({ task }) => task.id),
+		[good.id],
+	);
+	assert.equal(due.issues.length, 4);
+	assert.equal(due.changed, true);
+	assert.equal(store.getTask(stuck.id)?.nextRunMs, null);
+	const first = store.repairCronSchedules(dueAtMs);
+	assert.equal(first.changed, false);
+	assert.equal(first.issues.length, 4);
+	for (const item of bad) assert.equal(store.getTask(item.id)?.enabled, true);
+	const second = store.repairCronSchedules(dueAtMs + 15_000);
+	assert.deepEqual(second, { changed: true, issues: [] });
+	assert.equal(store.getTask(stuck.id)?.nextRunMs, dueAtMs + 3_600_000);
+	assert.deepEqual(store.repairCronSchedules(dueAtMs + 30_000), { changed: false, issues: [] });
+	assert.equal(store.repairCronSchedules(dueAtMs + 300_000).issues.length, 4);
+
+	const partialWindow = bad[2]!;
+	assert.equal(store.updateTask({ id: partialWindow.id, name: "Still half a window" }, dueAtMs).enabled, true);
+	assert.equal(store.setEnabled(partialWindow.id, false, dueAtMs).enabled, false);
+	assert.throws(() => store.setEnabled(partialWindow.id, true, dueAtMs), /Expected HH:MM/);
+	assert.equal(store.updateTask({ id: partialWindow.id, quietHours: null, enabled: true }, dueAtMs).enabled, true);
+
+	const legacy = bad[3]!;
+	assert.equal(store.updateTask({ id: legacy.id, name: "New name" }, dueAtMs).enabled, true);
+	assert.equal(store.setEnabled(legacy.id, false, dueAtMs).enabled, false);
+	assert.throws(() => store.setEnabled(legacy.id, true, dueAtMs), /5-field cron/);
+});
+
+it("projects repair candidates without a write lock, then fences the saved revision and lease", async (test) => {
+	const dir = await mkdtemp(join(tmpdir(), "sched-repair-fence-"));
+	const dbPath = join(dir, "scheduler.sqlite");
+	const store = new SchedulerStore(dbPath);
+	const raw = new DatabaseSync(dbPath);
+	test.after(async () => {
+		raw.close();
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const now = Date.parse("2027-03-01T00:00:00Z");
+	const make = () =>
+		store.createTask(
+			{
+				...cronTask,
+				session: testSession,
+				conversation: mainConv,
+				prompt: "Check",
+				enabled: true,
+				cron: "0 0 29 2 *",
+			},
+			now,
+		);
+	const staleRevision = make();
+	const staleLease = make();
+	const activeLease = make();
+	raw.exec("PRAGMA busy_timeout = 0; UPDATE scheduled_tasks SET next_run_ms = NULL;");
+	raw.prepare("UPDATE scheduled_tasks SET lease_token = 'active', lease_until_ms = ? WHERE id = ?").run(
+		now + 60_000,
+		activeLease.id,
+	);
+
+	const original = Intl.DateTimeFormat.prototype.formatToParts;
+	const parts = test.mock.method(
+		Intl.DateTimeFormat.prototype,
+		"formatToParts",
+		function (this: Intl.DateTimeFormat, date?: number | Date) {
+			// Write from a second connection after selection and before the repair CAS.
+			// This would fail immediately under a write transaction on the first connection.
+			raw.prepare("UPDATE scheduled_tasks SET updated_at_ms = updated_at_ms + 1 WHERE id = ?").run(staleRevision.id);
+			raw.prepare("UPDATE scheduled_tasks SET lease_token = 'new', lease_until_ms = ? WHERE id = ?").run(
+				now + 60_000,
+				staleLease.id,
+			);
+			return original.call(this, date);
+		},
+		{ times: 1 },
+	);
+	try {
+		const repair = store.repairCronSchedules(now);
+		assert.deepEqual(repair, { changed: false, issues: [] });
+		for (const task of [staleRevision, staleLease, activeLease])
+			assert.equal(store.getTask(task.id)?.nextRunMs, null);
+	} finally {
+		parts.mock.restore();
+	}
+	assert.equal(store.repairCronSchedules(now + 1).changed, true);
+	assert.equal(store.getTask(staleRevision.id)?.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
+	assert.equal(store.getTask(staleLease.id)?.nextRunMs, null);
+	assert.equal(store.getTask(activeLease.id)?.nextRunMs, null);
+	assert.equal(store.repairCronSchedules(now + 60_000).changed, true);
+	assert.equal(store.getTask(staleLease.id)?.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
+	assert.equal(store.getTask(activeLease.id)?.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
+});
+
+it("publishes one revision from a repair-only tick, with no scheduled attempts", { timeout: 35_000 }, async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "sched-repair-tick-"));
+	test.after(() => rm(isolated, { recursive: true, force: true }));
+	await stagePlugin(isolated, "scheduler");
+	const server = await testServer({ plugins: [isolated] }, context);
+	try {
+		const dbPath = join(server.dataDir, "scheduler", "scheduler.sqlite");
+		const fixture = new SchedulerStore(dbPath);
+		const taskIds: string[] = [];
+		try {
+			for (const name of ["First legacy task", "Second legacy task"]) {
+				const task = fixture.createTask(
+					{
+						...cronTask,
+						name,
+						session: testSession,
+						conversation: mainConv,
+						prompt: "Check",
+						enabled: true,
+					},
+					Date.parse("2096-03-01T00:00:00Z"),
+				);
+				taskIds.push(task.id);
+			}
+		} finally {
+			fixture.close();
+		}
+		const admin = await server.client(await owner(server, context), context);
+		await admin.root(async (call) => {
+			const svc = await call.get(SchedulerService, {});
+			const initial = await until(svc.revision, () => true, within("initial scheduler revision", call));
+			const raw = new DatabaseSync(dbPath);
+			try {
+				raw.exec("UPDATE scheduled_tasks SET next_run_ms = NULL;");
+			} finally {
+				raw.close();
+			}
+			const revised = await until(
+				svc.revision,
+				(revision) => revision > initial,
+				within("repair-only revision", call),
+			);
+			assert.equal(revised, initial + 1);
+			const { tasks, runs } = await svc.list({}, call);
+			assert.deepEqual(runs, []);
+			assert.equal(tasks.filter((task) => taskIds.includes(task.id) && task.nextRunMs !== null).length, 2);
+			assert.equal(await until(svc.revision, () => true, call), initial + 1);
+		}, context);
+	} finally {
+		await server.close(context);
+	}
+});
 
 it("requires a fresh body in the destination mode and rejects mismatched body fields", () => {
 	const store = new SchedulerStore(":memory:");
@@ -308,7 +536,7 @@ it("disables v2 script tasks until an owner explicitly saves a command", async (
 			assert.equal(old?.command, null);
 			assert.equal(old?.prompt, "printf old");
 			assert.throws(() => after.setEnabled(task.id, true), /requires.*command/);
-			assert.deepEqual(after.claimDueTasks(task.nextRunMs!), []);
+			assert.deepEqual(after.claimDueTasks(task.nextRunMs!).claimed, []);
 			const approved = after.updateTask({ id: task.id, command: "printf reviewed", enabled: true });
 			assert.equal(approved.command, "printf reviewed");
 			assert.equal(approved.enabled, true);
