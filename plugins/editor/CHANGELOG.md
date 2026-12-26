@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.2] - 2026-12-26
+
+- Choosing a filename no longer leaves an extra Editor tab behind. Finish pending edits and saves before switching files.
+- The file picker and toolbar use compact controls. Editor uses the same monospace type for **Wrap**, **Vim** and the cursor position.
+- Property text follows the body font size. Smaller type icons keep their original click targets.
+
 ## [0.6.1] - 2026-12-26
 
 - Switch between **Source** and **Live preview** without losing the draft or undo history. These replace the separate **Live** and **View** buttons. **Files** now has one **Edit** entry for Markdown.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.6] - 2026-12-26
+
+- Show RAM in decimal MB or GB, and disk usage and cumulative I/O in matching binary units across the dashboard.
+
 ## [0.2.5] - 2026-12-26
 
 - Show progress while loading connections or host details.

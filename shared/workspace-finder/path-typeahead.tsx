@@ -1,7 +1,7 @@
-import { Button } from "@earendil-works/elanor-react";
+import { Button, Search, Stack } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, type Context, type WorkspaceId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { DescriptionIcon, FolderIcon, SearchIcon } from "@earendil-works/pi-roam/v1/web";
+import { DescriptionIcon, FolderIcon } from "@earendil-works/pi-roam/v1/web";
 import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import styles from "./path-typeahead.module.css";
 import type { FindFilesInput, FindFilesResult } from "./schema.ts";
@@ -29,6 +29,7 @@ interface WorkspacePathFinderProps {
 	readonly placeholder: string;
 	readonly openLabel: string;
 	readonly noMatchesLabel: string;
+	readonly folderLabel: string;
 	readonly onChange: (next: string) => void;
 	readonly onOpenFile: (path: string, resolvedMachine?: MachineId) => void;
 }
@@ -49,6 +50,7 @@ function ScopedPathFinder({
 	placeholder,
 	openLabel,
 	noMatchesLabel,
+	folderLabel,
 	onChange,
 	onOpenFile,
 }: WorkspacePathFinderProps) {
@@ -64,6 +66,11 @@ function ScopedPathFinder({
 	const containerRef = useRef<HTMLDivElement>(null);
 	const draftRef = useRef(value);
 	const showList = open && (items.length > 0 || value.trim().length > 0);
+
+	const activeId = showList && items[activeIndex] ? `${listboxId}-opt-${activeIndex}` : undefined;
+	useEffect(() => {
+		if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+	}, [activeId]);
 
 	const showResults = useCallback((results: SearchResults | undefined) => {
 		setResolvedMachine(results?.machine);
@@ -178,6 +185,7 @@ function ScopedPathFinder({
 	};
 
 	const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+		if (e.nativeEvent.isComposing) return;
 		if (e.key === "Escape") {
 			if (open) {
 				e.preventDefault();
@@ -242,12 +250,12 @@ function ScopedPathFinder({
 	return (
 		<div className={styles.typeaheadWrap} ref={containerRef}>
 			<form className={styles.pathBar} onSubmit={handleSubmit}>
-				<div className={styles.inputShell}>
-					<span aria-hidden="true" className={styles.inputIcon}>
-						<SearchIcon />
-					</span>
-					<input
-						aria-activedescendant={showList && items[activeIndex] ? `${listboxId}-opt-${activeIndex}` : undefined}
+				<Stack direction="row" gap="xSmall" align="center">
+					<Search
+						density="compact"
+						type="text"
+						rootClassName={styles.inputShell}
+						aria-activedescendant={activeId}
 						aria-autocomplete="list"
 						aria-controls={showList ? listboxId : undefined}
 						aria-expanded={showList}
@@ -261,7 +269,7 @@ function ScopedPathFinder({
 								cancelPending();
 							}
 						}}
-						onChange={(e) => handleInputChange(e.target.value)}
+						onValueChange={handleInputChange}
 						onFocus={() => {
 							setOpen(true);
 							executeSearch(value, true);
@@ -272,16 +280,29 @@ function ScopedPathFinder({
 						spellCheck={false}
 						value={value}
 					/>
-				</div>
-				<span data-workspace-finder-open="" style={{ display: "contents" }}>
-					<Button density="compact" disabled={!value.trim()} hierarchy="secondary" type="submit">
-						{openLabel}
-					</Button>
-				</span>
+					<span data-workspace-finder-open="" style={{ display: "contents" }}>
+						<Button
+							className={styles.openButton}
+							density="compact"
+							disabled={!value.trim()}
+							hierarchy="secondary"
+							type="submit"
+						>
+							{openLabel}
+						</Button>
+					</span>
+				</Stack>
 			</form>
 
 			{showList ? (
-				<div className={styles.dropdown} data-workspace-finder-list="" id={listboxId} role="listbox" tabIndex={-1}>
+				<div
+					className={styles.dropdown}
+					data-workspace-finder-list=""
+					id={listboxId}
+					role="listbox"
+					aria-label={placeholder}
+					tabIndex={-1}
+				>
 					{items.length === 0 ? (
 						<div className={styles.dropdownEmpty}>{noMatchesLabel}</div>
 					) : (
@@ -289,7 +310,10 @@ function ScopedPathFinder({
 							const active = idx === activeIndex;
 							const segments = splitHighlightedLabel(item.displayPath, item.marks);
 							return (
-								<div
+								<Stack
+									direction="row"
+									gap="xSmall"
+									align="center"
 									aria-selected={active}
 									className={active ? `${styles.option} ${styles.optionActive}` : styles.option}
 									data-workspace-finder-option={item.displayPath}
@@ -324,8 +348,8 @@ function ScopedPathFinder({
 											),
 										)}
 									</span>
-									{item.kind === "directory" ? <span className={styles.optionMeta}>folder</span> : null}
-								</div>
+									{item.kind === "directory" ? <span className={styles.optionMeta}>{folderLabel}</span> : null}
+								</Stack>
 							);
 						})
 					)}

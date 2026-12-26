@@ -108,6 +108,18 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 	border-block: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
 }
 
+/* Use the editor's size for the entire row, including Elanor buttons and form controls.
+ * Elanor IconButton normally expands its child SVG; shrink only the mark, not the target. */
+[data-editor-frontmatter],
+[data-editor-frontmatter] :is(button, input, [data-editor-frontmatter-pill], [data-editor-frontmatter-link]) {
+	font-size: var(--editor-font-size, 0.875rem);
+}
+svg[data-editor-field-mark] {
+	inline-size: 12px;
+	block-size: 12px;
+	flex: none;
+}
+
 [data-editor-frontmatter-fields] {
 	display: flex;
 	flex-direction: column;
@@ -119,7 +131,7 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 	grid-template-columns: minmax(0, min(36%, 11rem)) minmax(0, 1fr);
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-medium);
-	min-block-size: 30px;
+	min-block-size: var(--semantic-dimension-size-small);
 	padding-block: 4px;
 }
 
@@ -191,7 +203,6 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 		color-mix(in oklch, var(--semantic-color-text-link) 28%, transparent);
 	background-color: color-mix(in oklch, var(--semantic-color-text-link) 12%, transparent);
 	color: var(--semantic-color-text-link);
-	font-size: 0.9em;
 	font-weight: 500;
 	line-height: 1.4;
 }
@@ -256,7 +267,7 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 	margin: 0;
 	padding-block: 6px;
 	color: var(--semantic-color-text-secondary);
-	font-size: 0.92em;
+	font-size: inherit;
 	line-height: 1.45;
 }
 
@@ -267,7 +278,13 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 
 /* The labels still identify the current input and its neighbours while edits are paused. */
 [data-editor-frontmatter-structured]
-	:is([data-editor-frontmatter-label], [data-editor-frontmatter-edit], [data-editor-frontmatter-icon]):disabled {
+	:is(
+		[data-editor-frontmatter-label],
+		[data-editor-frontmatter-edit],
+		[data-editor-frontmatter-icon],
+		[data-editor-frontmatter-item-text],
+		[data-editor-property-toggle]
+	):disabled {
 	opacity: 1;
 	color: var(--semantic-color-text-secondary);
 }
@@ -301,12 +318,12 @@ html[data-editor-prose-font="serif"] [data-files-markdown] {
 	display: none;
 }
 [data-editor-frontmatter-structured] [data-editor-frontmatter-row] {
-	padding-block: 1px;
+	padding-block: var(--semantic-dimension-space-padding-xx-small);
 	border-block-start: none;
 }
 [data-editor-frontmatter-structured] [data-editor-frontmatter-key] {
 	align-self: start;
-	min-block-size: 30px;
+	min-block-size: var(--semantic-dimension-size-small);
 }
 [data-editor-frontmatter-structured] [data-editor-frontmatter-icon] {
 	color: var(--semantic-color-icon-secondary);

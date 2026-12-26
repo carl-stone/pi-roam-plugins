@@ -2,6 +2,8 @@
 
 Editor and Viewer use this source for workspace file search. Pi Roam bundles it from the Git catalog into each plugin's facets. Neither plugin needs the other enabled or installed. A detached plugin directory does not include these files; install the catalog root or keep its `plugins/` and `shared/` layout when staging one plugin for tests.
 
+The picker uses Elanor `Search`, `Stack` and `Button`. Keep the editable combobox and its listbox together. Unlike a fixed-choice dropdown, the picker accepts paths outside the results, completes folders with `Tab` and keeps focus in the field while you move through matches. Supply translated `placeholder`, `openLabel`, `folderLabel` and `noMatchesLabel` strings.
+
 To add the finder to another plugin in this catalog:
 
 1. Add `method(FindFilesInputSchema, FindFilesResultSchema)` from `schema.ts` to the plugin's own service contract.

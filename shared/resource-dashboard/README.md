@@ -12,6 +12,12 @@ Used by the Proxmox and Portainer cluster/endpoint pages and session panes. The 
 
 Use the stylesheet’s `compact` class on session dashboards for 11.5 px labels and 12.5 px headings at the default browser text size. It also sets the metric grid’s type scale, without changing host controls or full-page dashboards.
 
+## Format byte readings
+
+Proxmox and Portainer use [`byte-readings.ts`](byte-readings.ts) for the value next to each reading. Import `formatRamBytes` for decimal MB, GB or TB, `formatBinaryBytes` for storage and cumulative counters, and `formatByteRate` for binary bytes per second. Pass the original byte count or rate, not a value already scaled to the chart axis. Each reading picks its own unit; the formatter never changes the chart scale. `null` or invalid readings show a dash, whereas zero is a reading.
+
+For example, `formatRamBytes(312_000_000)` shows `312 MB`; `formatByteRate(1024)` shows `1 KiB/s`. Run `bun test shared/resource-dashboard/byte-readings.test.ts` for unit boundaries and run both plugins’ page tests for their labels and tooltips.
+
 ## Share one resource
 
 Call [`useDashboardSend`](resource-send.tsx) once per dashboard. Pass the session pane’s own target, or `undefined` on a detached page. The plugin checks source access and formats the summary and reference separately. The [sender](../send-to-agent/README.md) checks conversation access and handles review and submission.
