@@ -1051,10 +1051,20 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	assert.equal(document.activeElement === minutes, true);
 	fireEvent.change(minutes, { target: { value: "7" } });
 	await waitFor(() => assert.equal(minutes.value, "7"));
-	await user.keyboard("{Enter}");
-	await page.loaded();
-	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7);
-	assert.equal(minutes.hasAttribute("readonly"), false);
+	// Loading the page is not a barrier for preference writes. Observe both sides of the save.
+	page.frames.gate('"value":7');
+	try {
+		await user.keyboard("{Enter}");
+		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1));
+		assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
+	} finally {
+		page.frames.release();
+	}
+	await waitFor(async () => assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7));
+	await waitFor(() => {
+		assert.equal(minutes.value, "7");
+		assert.equal(minutes.readOnly, false);
+	});
 	assert.ok(screen.getByRole("combobox", { name: /Refresh scale/ }));
 	await page.user.click(document.querySelector<HTMLElement>('[data-portainer-pref-filter="standalone"]')!);
 	await waitFor(() => {
