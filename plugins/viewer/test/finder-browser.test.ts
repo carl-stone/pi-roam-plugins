@@ -225,8 +225,8 @@ it(
 							const root = ${visibleRoot};
 							const input = root.querySelector('[data-workspace-finder-input]');
 							const list = root.querySelector('[data-workspace-finder-list]');
-							const option = list.firstElementChild;
-							const elements = [input, input.previousElementSibling, list, option, option.querySelector('mark'),
+							const option = list.querySelector('[role="option"][aria-selected="true"]');
+							const elements = [input, input.form, list, option, option.querySelector('mark'),
 								root.querySelector('[data-workspace-finder-open] button')];
 							const styles = elements.map(el => {
 								const s = getComputedStyle(el);
@@ -237,8 +237,26 @@ it(
 						})()`);
 							assert.ok(measured.contained, `${pane} ${viewport.width}px ${scheme}`);
 							appearance.push(measured.styles);
-							if (pane === "rcarmo.viewer.pane")
+							const oldColor = await browser.evaluate(`getComputedStyle(${inputExpression}).color`);
+							await browser.colorScheme(scheme === "light" ? "dark" : "light");
+							await browser.wait(`getComputedStyle(${inputExpression}).color !== ${JSON.stringify(oldColor)}`);
+							assert.equal(
+								await browser.evaluate(
+									`document.activeElement === ${inputExpression} && ${inputExpression}.value === 'hsng' && ${selected}`,
+								),
+								true,
+							);
+							await browser.colorScheme(scheme);
+							await browser.wait(`getComputedStyle(${inputExpression}).color === ${JSON.stringify(oldColor)}`);
+							if (pane === "rcarmo.viewer.pane") {
 								await verifyViewerControls(browser, visibleRoot, inputExpression, folder);
+							} else {
+								// Opening from + → Editor replaces the empty tab. On later visits the file is already open.
+								await browser.enter();
+								await browser.wait(
+									`location.pathname.endsWith('/housing.step') && document.querySelectorAll('[data-editor-pane]').length === 1 && !!document.querySelector('[data-editor-viewer] [data-editor-status]')`,
+								);
+							}
 						}
 						assert.deepEqual(appearance[0], appearance[1], `${viewport.width}px ${scheme}`);
 					}
