@@ -38,6 +38,8 @@ Mark the visible content with `data-selectable` and enable both `user-select: te
 
 [Browse component previews and entry points](https://rcarmo.github.io/pi-roam-plugins/components/) or [read the generated index as JSON](https://rcarmo.github.io/pi-roam-plugins/components/index.json). The catalogue build finds each component in this directory. The plugin owns permissions, navigation and actions. Import shared source without enabling another plugin.
 
+- [Worker write target](write-target/README.md): `resolveWriteTarget` prepares new or replacement files in Draw.io and Office.
+
 ### Publish a component
 
 Keep the component’s adoption guide and example together. Add a `README.md` with a title, an opening paragraph, an example, any required permissions and a test. Put the site-only declaration in `preview/index.ts` next to the guide. For example:
