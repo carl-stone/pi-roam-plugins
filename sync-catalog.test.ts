@@ -105,6 +105,12 @@ describe("sync-catalog", () => {
 		expect(() => assertPureCommonMark("# Sample counter\n\n<picture><img src=\"./icon.svg\"/></picture>\n", "bad.md")).toThrow(/raw HTML/);
 	});
 
+	test("treats comments and custom tags as raw HTML, but accepts autolinks and code blocks", () => {
+		expect(() => assertPureCommonMark("<!-- note -->", "bad.md")).toThrow(/raw HTML/);
+		expect(() => assertPureCommonMark("Inline <example-card>text</example-card> markup.", "bad.md")).toThrow(/raw HTML/);
+		expect(() => assertPureCommonMark("<https://example.test/>\n\n    <example-card>\n", "ok.md")).not.toThrow();
+	});
+
 	test("enforces rcarmo.<slug> single-word plugin namespacing", async () => {
 		const root = await mkdtemp(join(tmpdir(), "piroam-cat-ns-"));
 		try {

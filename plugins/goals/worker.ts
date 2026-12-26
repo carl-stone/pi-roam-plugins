@@ -10,21 +10,18 @@ import {
 	type Host,
 	invalid,
 	lit,
-	method,
 	obj,
 	opt,
 	type PiRoamPrincipal,
-	plugin,
-	Session,
-	SessionId,
+	type SessionId,
 	str,
-	unknown,
 	until,
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, inputDraft, type ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import {
 	admitBySessionAccess,
+	ConversationBusy,
 	type ConversationId,
 	chord,
 	configure,
@@ -32,6 +29,9 @@ import {
 	defineExtension,
 	GenerationTask,
 	hook,
+	LiveDoc,
+	type LiveState,
+	type RunEnd,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -43,40 +43,33 @@ import {
 	SessionSettings,
 	Shows,
 } from "@earendil-works/pi-roam/v1/worker/harness";
+import { SessionPlan } from "../../shared/plan-contract.ts";
 import {
+	accountGoalTurn,
 	applyAgentResumeMutation,
 	applyAgentSetGoalMutation,
 	applyCheckpointMutation,
 	applyPaneSetGoalMutation,
+	budgetLimitReason,
 	buildGoalContinuationPrompt,
 	CheckpointGoalInputSchema,
+	deriveLinkedPlanProgress,
 	emptyStoredGoalState,
 	evaluateTurnBoundary,
+	type GoalIdentity,
 	GoalsService,
 	GoalsSettingsSchema,
+	goalIdentityOf,
 	type LinkedPlanProgress,
 	SessionGoal,
 	type SessionGoalSnapshot,
 	SessionGoalSnapshotSchema,
 	SetGoalInputSchema,
 	type StoredGoalState,
+	sameGoalIdentity,
+	shouldPublishGoalSnapshot,
 } from "./contract.ts";
 import { goalsPlugin } from "./plugin.ts";
-
-/** Loose-coupled remote descriptor for `rcarmo.plan.session-plan` (zero runtime sibling package dependency). */
-const RemoteSessionPlan = plugin("rcarmo.plan").remote("session-plan", {
-	version: 1,
-	params: { session: SessionId },
-	hostAddress: ({ session }) => Session({ session }),
-	admission: obj({}),
-	state: {},
-	methods: {
-		readPlan: method(obj({}), unknown()),
-	},
-	ticks: {
-		read: { gives: ["readPlan"] },
-	},
-});
 
 export const SessionGoalDoc = defineDoc<StoredGoalState>({
 	kind: "rcarmo.goals.session",
@@ -86,49 +79,42 @@ export const SessionGoalDoc = defineDoc<StoredGoalState>({
 	initial: emptyStoredGoalState,
 });
 
-interface RawPlanShape {
-	readonly adopted?: boolean;
-	readonly revision?: number;
-	readonly plan?: ReadonlyArray<{ readonly step?: string; readonly status?: string }>;
-	readonly summary?: {
-		readonly total?: number;
-		readonly completed?: number;
-		readonly percent?: number;
-	};
+/**
+ * A Plan read is progress, absent (`null`: Plan not adopted/available), or
+ * `"unknown"` (the read timed out). Unknown must not read as zero completed
+ * steps: it neither resets nor increments the no-progress breaker.
+ */
+type LinkedPlanRead = LinkedPlanProgress | "unknown" | null;
+
+function linkedPlanOf(read: LinkedPlanRead): LinkedPlanProgress | null {
+	return read === "unknown" ? null : read;
 }
 
 async function readLinkedPlan(
 	workerHost: Host<PiRoamPrincipal>,
 	session: SessionId,
-	_ctx?: Context,
-): Promise<LinkedPlanProgress | null> {
+	ctx: Context,
+): Promise<LinkedPlanRead> {
+	const deadline = AbortSignal.timeout(80);
+	const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, deadline]) : deadline;
+	let reading = false;
 	try {
-		const fastCtx = withAbortSignal(AbortSignal.timeout(80), BACKGROUND_CONTEXT);
-		const raw = (await workerHost.root(async (root) => {
-			const planSvc = await root.get(RemoteSessionPlan, { session });
-			return planSvc.readPlan ? planSvc.readPlan({}, root) : null;
-		}, fastCtx)) as RawPlanShape | null;
-		if (!raw || typeof raw !== "object") return null;
-		const items = Array.isArray(raw.plan) ? raw.plan : [];
-		const nextItem = items.find((i) => i.status === "in_progress") ?? items.find((i) => i.status === "pending");
-		return {
-			adopted: Boolean(raw.adopted),
-			revision: Number(raw.revision ?? 0),
-			completed: Number(raw.summary?.completed ?? 0),
-			total: Number(raw.summary?.total ?? items.length),
-			percent: Number(raw.summary?.percent ?? 0),
-			nextStep: typeof nextItem?.step === "string" ? nextItem.step : null,
-		};
+		const fastCtx = withAbortSignal(signal, BACKGROUND_CONTEXT);
+		const raw = await workerHost.root(async (root) => {
+			const planSvc = await root.get(SessionPlan, { session });
+			if (!planSvc.readPlan) return null;
+			reading = true;
+			return planSvc.readPlan({}, root);
+		}, fastCtx);
+		return raw === null ? null : (deriveLinkedPlanProgress(raw) ?? "unknown");
 	} catch {
-		return null;
+		// Plan is optional. When it cannot bind, there is no linked checklist;
+		// a failed read from an available Plan must not look like zero progress.
+		return reading || ctx.abortSignal?.aborted ? "unknown" : null;
 	}
 }
 
-function toSnapshot(
-	session: SessionId,
-	doc: StoredGoalState,
-	linkedPlan: LinkedPlanProgress | null,
-): SessionGoalSnapshot {
+function toSnapshot(session: SessionId, doc: StoredGoalState, linkedPlan: LinkedPlanRead): SessionGoalSnapshot {
 	return {
 		session,
 		revision: doc.revision,
@@ -149,7 +135,7 @@ function toSnapshot(
 		maxNoProgressStrikes: doc.maxNoProgressStrikes,
 		startedAtMs: doc.startedAtMs,
 		updatedAtMs: doc.updatedAtMs,
-		linkedPlan,
+		linkedPlan: linkedPlanOf(linkedPlan),
 		checkpoints: doc.checkpoints.map((cp) => ({ ...cp })),
 	};
 }
@@ -192,6 +178,22 @@ export async function selectContinuationModel(options: {
 
 type Conversation = NonNullable<Awaited<ReturnType<OpenHarness["durable"]["conversation"]>>>;
 
+type RunEnding = "answered" | "failed" | "aborted" | "fresh";
+
+export function goalRunEnding(end: RunEnd): RunEnding {
+	if (end.kind === "answered") {
+		if (end.cut === "aborted") return "aborted";
+		return end.cut === undefined ? "answered" : "failed";
+	}
+	if (end.reason === "aborted") return "aborted";
+	if (end.reason === "nothing_to_answer" || end.reason === "reset") return "fresh";
+	return end.reason === "turn_limit" ? "answered" : "failed";
+}
+
+function isIdle(live: Pick<LiveState, "run" | "compactions"> | undefined): boolean {
+	return live?.run === undefined && (live?.compactions?.length ?? 0) === 0;
+}
+
 export async function admitGoalContinuation(
 	open: OpenHarness,
 	args: {
@@ -211,6 +213,31 @@ export async function admitGoalContinuation(
 	const { convId, prompt, requestId, session, linkedPlan, revision, selectModel, prepareModel } = args;
 	const conv = await open.durable.conversation(convId, BACKGROUND_CONTEXT);
 	if (!conv || open.closing) return null;
+	const [current, live] = await Promise.all([
+		open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT),
+		open.durable.snapshot(LiveDoc, convId, BACKGROUND_CONTEXT),
+	]);
+	if (open.closing || current?.status !== "active" || current.revision !== revision || !isIdle(live)) return null;
+
+	// Budget recheck before model selection: tokens charged since the
+	// boundary evaluation, or time elapsed while queued, may already have
+	// crossed a limit. Transition instead of admitting another turn.
+	const transitionIfBudgetLimited = async (): Promise<SessionGoalSnapshot | null> =>
+		open.durable.commit(async (tx) => {
+			const doc = await tx.doc(SessionGoalDoc);
+			if (doc.status !== "active" || doc.revision !== revision || !isIdle(await tx.doc(LiveDoc, convId)))
+				return null;
+			const limit = budgetLimitReason(doc);
+			if (limit === null) return null;
+			doc.status = "budget_limited";
+			doc.stopReason = limit;
+			doc.revision += 1;
+			doc.updatedAtMs = Date.now();
+			return toSnapshot(session, doc, linkedPlan);
+		}, BACKGROUND_CONTEXT);
+	const limited = await transitionIfBudgetLimited();
+	if (limited) return limited;
+
 	let model: ContinuationModel = { kind: "unavailable" };
 	const rejected: ModelChoice[] = [];
 	// At most one attempt for each possible configured choice: goal, global, conversation, session.
@@ -222,8 +249,13 @@ export async function admitGoalContinuation(
 			break;
 		}
 		// Check before changing Pi Roam's conversation settings and again before admitting any input.
-		const before = await open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT);
-		if (open.closing || before?.status !== "active" || before.revision !== revision) return null;
+		const [before, currentRun] = await Promise.all([
+			open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT),
+			open.durable.snapshot(LiveDoc, convId, BACKGROUND_CONTEXT),
+		]);
+		if (open.closing || before?.status !== "active" || before.revision !== revision || !isIdle(currentRun))
+			return null;
+		if (budgetLimitReason(before) !== null) return transitionIfBudgetLimited();
 		if (await prepareModel(conv, selected.choice)) {
 			model = selected;
 			break;
@@ -233,26 +265,44 @@ export async function admitGoalContinuation(
 	}
 	if (open.closing) return null;
 	const draft = inputDraft({ kind: "plugin", plugin: goalsPlugin.name, name: "Goals" }, prompt, []);
-	return open.durable.commit(async (tx) => {
-		const doc = await tx.doc(SessionGoalDoc);
-		if (doc.status !== "active" || doc.revision !== revision) return null;
-		if (model.kind === "unavailable") {
-			doc.status = "blocked";
-			doc.stopReason = "Goals could not verify an available continuation model.";
-			doc.revision += 1;
-			doc.updatedAtMs = Date.now();
-			return toSnapshot(session, doc, linkedPlan);
-		}
-		if (model.kind === "change") {
-			// Keep the verified model and admission in the same Durable commit.
-			await configure(tx, convId, {
-				model: { provider: model.choice.provider, modelId: model.choice.model },
-				thinkingLevel: model.choice.thinking,
-			});
-		}
-		await conv.admit(tx, { ...draft, whenBusy: "followUp", requestId });
-		return null;
-	}, BACKGROUND_CONTEXT);
+	try {
+		return await open.durable.commit(async (tx) => {
+			const doc = await tx.doc(SessionGoalDoc);
+			if (doc.status !== "active" || doc.revision !== revision || !isIdle(await tx.doc(LiveDoc, convId)))
+				return null;
+			// Final budget recheck in the admission commit itself: a limit
+			// crossed during model selection must not queue another turn.
+			const limit = budgetLimitReason(doc);
+			if (limit !== null) {
+				doc.status = "budget_limited";
+				doc.stopReason = limit;
+				doc.revision += 1;
+				doc.updatedAtMs = Date.now();
+				return toSnapshot(session, doc, linkedPlan);
+			}
+			if (model.kind === "unavailable") {
+				doc.status = "blocked";
+				doc.stopReason = "Goals could not verify an available continuation model.";
+				doc.revision += 1;
+				doc.updatedAtMs = Date.now();
+				return toSnapshot(session, doc, linkedPlan);
+			}
+			if (model.kind === "change") {
+				// Keep the verified model and admission in the same Durable commit.
+				await configure(tx, convId, {
+					model: { provider: model.choice.provider, modelId: model.choice.model },
+					thinkingLevel: model.choice.thinking,
+				});
+			}
+			await conv.admit(tx, { ...draft, whenBusy: "reject", requestId });
+			return null;
+		}, BACKGROUND_CONTEXT);
+	} catch (error) {
+		// Idle-only admission raced a turn starting: that turn's boundary
+		// evaluation owns the next continuation.
+		if (error instanceof ConversationBusy) return null;
+		throw error;
+	}
 }
 
 function sameModel(choice: ModelChoice | null | undefined, expected: ModelChoice): boolean {
@@ -291,20 +341,32 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 	serveGoalsPaneClose(host);
 	const coordinator = new GoalCoordinator();
 
+	// Registered by the harness contribution, which owns model selection.
+	// Pane mutations reach it through here so activating or resuming a goal
+	// in an idle conversation starts work immediately instead of waiting
+	// for an unrelated user turn to end.
+	let admitIfIdle: ((snap: SessionGoalSnapshot, convId?: ConversationId) => Promise<void>) | null = null;
+
 	const mutateAndNotify = async (
 		open: OpenHarness,
 		workerHost: Host<PiRoamPrincipal>,
 		session: SessionId,
 		fn: (doc: StoredGoalState, plan: LinkedPlanProgress | null) => void,
 		ctx: Context,
+		convId?: ConversationId,
 	): Promise<SessionGoalSnapshot> => {
 		const linkedPlan = await readLinkedPlan(workerHost, session, ctx);
 		const snap = await open.durable.commit(async (tx) => {
 			const doc = await tx.doc(SessionGoalDoc);
-			fn(doc, linkedPlan);
+			fn(doc, linkedPlanOf(linkedPlan));
 			return toSnapshot(session, doc, linkedPlan);
 		}, ctx);
 		coordinator.notify(snap);
+		if (snap.status === "active" && admitIfIdle) {
+			// Fire-and-forget: admission rechecks status, revision, budgets,
+			// and idleness itself, and a busy conversation simply declines.
+			void admitIfIdle(snap, convId).catch(() => {});
+		}
 		return snap;
 	};
 
@@ -327,6 +389,16 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			return toSnapshot(session, doc ?? emptyStoredGoalState(), linkedPlan);
 		};
 
+		// Goal identity captured when a run starts (first `beforeRequest`),
+		// so its responses and boundary are charged to that goal even if the
+		// goal is replaced mid-run. Agent tools that activate a goal mid-run
+		// adopt the run explicitly; pane activation mid-run does not, and is
+		// admitted fresh at the boundary instead of charging the old run.
+		const runGoalIdentity = new Map<string, GoalIdentity | null>();
+		const adoptRunGoal = (convId: ConversationId, snap: SessionGoalSnapshot) => {
+			if (snap.status === "active") runGoalIdentity.set(String(convId), goalIdentityOf(snap));
+		};
+
 		const readTool = defineTool({
 			name: "rcarmo__goals__goal__read",
 			description:
@@ -340,44 +412,56 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const setTool = defineTool({
 			name: "rcarmo__goals__goal__set",
 			description:
-				"Configure and optionally activate a bounded autonomous Goal for this session. Budgets are tighten-only from tools: finite values can only lower an existing bound (or bound an unbounded one); null/omitted keeps it. Usage counters and start time are never reset by tools, and blocked/budget-limited/complete/stopped goals cannot be reactivated by tools — raising/removing budgets, resetting, or resuming those needs the Goals pane.",
+				"Configure a Goal or activate an idle or paused one. Agent tools can only tighten budgets. Omitted and null values keep their bounds. Counters and start time stay unchanged; use the Goals pane to raise or remove a limit, reset counters, or reactivate a terminal goal.",
 			parameters: SetGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
-			execute: async (input, _api, context) => {
+			execute: async (input, api, context) => {
 				const open = await requireOpen(context);
 				if (input.modelOverride) {
 					await validateGoalModel(runtime.value.host, session, input.modelOverride, context);
 				}
 				const nowMs = Date.now();
-				return answered(
-					await mutateAndNotify(
-						open,
-						runtime.value.host,
-						session,
-						(doc, plan) => applyAgentSetGoalMutation(doc, input, plan, nowMs),
-						context,
-					),
+				let activated = false;
+				const snap = await mutateAndNotify(
+					open,
+					runtime.value.host,
+					session,
+					(doc, plan) => {
+						const before = doc.status;
+						applyAgentSetGoalMutation(doc, input, plan, nowMs);
+						activated = before !== "active" && doc.status === "active";
+					},
+					context,
+					api.conversationId,
 				);
+				if (activated) adoptRunGoal(api.conversationId, snap);
+				return answered(snap);
 			},
 		});
 
 		const checkpointTool = defineTool({
 			name: "rcarmo__goals__goal__checkpoint",
 			description:
-				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`). `progressMade` is recorded for display but does not reset the no-progress breaker; only a net-new completed Plan step does. Tools cannot reactivate blocked/budget-limited/complete/stopped goals.",
+				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), Progress is recorded for display. Only new completed Plan steps clear strikes, and a checkpoint cannot reactivate a terminal goal.",
 			parameters: CheckpointGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
-			execute: async (input, _api, context) => {
+			execute: async (input, api, context) => {
 				const open = await requireOpen(context);
-				return answered(
-					await mutateAndNotify(
-						open,
-						runtime.value.host,
-						session,
-						(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now()),
-						context,
-					),
+				let activated = false;
+				const snap = await mutateAndNotify(
+					open,
+					runtime.value.host,
+					session,
+					(doc, plan) => {
+						const before = doc.status;
+						applyCheckpointMutation(doc, input, plan, Date.now());
+						activated = before !== "active" && doc.status === "active";
+					},
+					context,
+					api.conversationId,
 				);
+				if (activated) adoptRunGoal(api.conversationId, snap);
+				return answered(snap);
 			},
 		});
 
@@ -409,20 +493,26 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const resumeTool = defineTool({
 			name: "rcarmo__goals__goal__resume",
 			description:
-				"Resume a paused Goal. Blocked, budget-limited, complete, and stopped goals can only be resumed from the Goals pane.",
+				"Resume a paused Goal without clearing strikes or resetting counters. Terminal goals require the Goals pane.",
 			parameters: obj({}),
 			structuredOutputSchema: SessionGoalSnapshotSchema,
-			execute: async (_args, _api, context) => {
+			execute: async (_args, api, context) => {
 				const open = await requireOpen(context);
-				return answered(
-					await mutateAndNotify(
-						open,
-						runtime.value.host,
-						session,
-						(doc) => applyAgentResumeMutation(doc, Date.now()),
-						context,
-					),
+				let activated = false;
+				const snap = await mutateAndNotify(
+					open,
+					runtime.value.host,
+					session,
+					(doc, plan) => {
+						const before = doc.status;
+						applyAgentResumeMutation(doc, plan, Date.now());
+						activated = before !== "active" && doc.status === "active";
+					},
+					context,
+					api.conversationId,
 				);
+				if (activated) adoptRunGoal(api.conversationId, snap);
+				return answered(snap);
 			},
 		});
 
@@ -492,34 +582,14 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				),
 		});
 
-		const handleTurnEnd = async (convId: ConversationId, turnTokens: number) => {
+		const dispatchContinuation = async (snap: SessionGoalSnapshot, convId: ConversationId): Promise<void> => {
 			const open = harness.value;
-			if (!open || open.closing) return;
-			const linkedPlan = await readLinkedPlan(runtime.value.host, session, BACKGROUND_CONTEXT);
-
-			let continuationPrompt: string | null = null;
-			let requestId = "";
-
-			const snap = await open.durable.commit(async (tx) => {
-				const doc = await tx.doc(SessionGoalDoc);
-				if (doc.status !== "active") return null;
-
-				const outcome = evaluateTurnBoundary(doc, turnTokens, linkedPlan, Date.now());
-				if (outcome.shouldContinue) {
-					continuationPrompt = buildGoalContinuationPrompt(doc, linkedPlan);
-					requestId = `rcarmo.goals:rev${doc.revision}:turn${doc.turnsUsed}`;
-				}
-				return toSnapshot(session, doc, linkedPlan);
-			}, BACKGROUND_CONTEXT);
-
-			if (!snap) return;
-			coordinator.notify(snap);
-
-			if (continuationPrompt === null) return;
-			const blocked = await admitGoalContinuation(open, {
+			if (!open || open.closing || snap.status !== "active") return;
+			const linkedPlan = snap.linkedPlan;
+			const result = await admitGoalContinuation(open, {
 				convId,
-				prompt: continuationPrompt,
-				requestId,
+				prompt: buildGoalContinuationPrompt(snap, linkedPlan),
+				requestId: `rcarmo.goals:rev${snap.revision}:turn${snap.turnsUsed}`,
 				session,
 				linkedPlan,
 				revision: snap.revision,
@@ -583,7 +653,74 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					}
 				},
 			});
-			if (blocked) coordinator.notify(blocked);
+			if (result) coordinator.notify(result);
+		};
+
+		// Activate/resume admission: only into an idle conversation. A busy
+		// conversation declines here (`whenBusy: "reject"` is the atomic
+		// guard) and its run boundary admits the continuation instead.
+		admitIfIdle = async (snap, convId) => {
+			const open = harness.value;
+			if (!open || open.closing || snap.status !== "active") return;
+			const target = convId ?? (await open.durable.root(BACKGROUND_CONTEXT)).id;
+			await dispatchContinuation(snap, target);
+		};
+
+		const handleRunEnd = async (
+			convId: ConversationId,
+			ending: RunEnding,
+			identity: GoalIdentity | null | undefined,
+		) => {
+			const open = harness.value;
+			if (!open || open.closing) return;
+			// With no first model request (for example no model resolved), we cannot
+			// safely attribute a turn. In the main conversation block, without billing
+			// a replacement goal or retrying for free. Do not recover another conversation.
+			const untrackedFailure = identity === undefined && ending === "failed";
+			const observed = untrackedFailure ? await open.durable.snapshot(SessionGoalDoc, BACKGROUND_CONTEXT) : null;
+			if (
+				untrackedFailure &&
+				(!observed || observed.status !== "active" || (await open.durable.root(BACKGROUND_CONTEXT)).id !== convId)
+			)
+				return;
+			const linkedPlan = await readLinkedPlan(runtime.value.host, session, BACKGROUND_CONTEXT);
+
+			const result = await open.durable.commit(async (tx) => {
+				const doc = await tx.doc(SessionGoalDoc);
+				const tracked = ending !== "fresh" && sameGoalIdentity(identity, doc);
+				if (doc.status !== "active") {
+					if (!tracked) return null;
+					accountGoalTurn(doc, Date.now());
+					return { snap: toSnapshot(session, doc, linkedPlan), shouldContinue: false };
+				}
+				let shouldContinue = false;
+				if (untrackedFailure) {
+					if (doc.revision !== observed?.revision || !isIdle(await tx.doc(LiveDoc, convId))) return null;
+					doc.status = "blocked";
+					doc.stopReason = "Run failed before the first model request; check the session model and resume.";
+					doc.revision += 1;
+					doc.updatedAtMs = Date.now();
+				} else if (tracked) {
+					shouldContinue = evaluateTurnBoundary(doc, 0, linkedPlanOf(linkedPlan), Date.now(), {
+						ending,
+						planUnknown: linkedPlan === "unknown",
+					}).shouldContinue;
+				} else if (ending === "aborted") {
+					// A replacement goal never inherits the cancelled run's costs.
+					doc.status = "paused";
+					doc.stopReason = "Turn aborted; resume the goal to continue.";
+					doc.revision += 1;
+					doc.updatedAtMs = Date.now();
+				} else {
+					// A newly activated or replacement goal gets a fresh turn if idle.
+					shouldContinue = true;
+				}
+				return { snap: toSnapshot(session, doc, linkedPlan), shouldContinue };
+			}, BACKGROUND_CONTEXT);
+
+			if (!result) return;
+			coordinator.notify(result.snap);
+			if (result.shouldContinue) await dispatchContinuation(result.snap, convId);
 		};
 
 		const extension = defineExtension({
@@ -606,25 +743,69 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			],
 			hooks: [
 				hook(GenerationTask, {
-					afterResponse(message, api) {
-						const turnTokens =
-							(message.usage?.input ?? 0) + (message.usage?.output ?? 0) + (message.usage?.cacheWrite ?? 0);
-						// Only evaluate turn boundary when the model finishes a turn (`stopReason === "stop"`), not mid-tool-loop!
-						if (message.stopReason === "stop") {
-							void handleTurnEnd(api.conversationId, turnTokens).catch(() => {});
-						} else if (turnTokens > 0) {
+					async beforeRequest(_request, api, context) {
+						const key = String(api.conversationId);
+						if (runGoalIdentity.has(key)) return undefined;
+						let doc: StoredGoalState | undefined;
+						try {
+							doc = await api.snapshot(SessionGoalDoc, context);
+						} catch {
+							doc = undefined;
+						}
+						runGoalIdentity.set(key, doc?.status === "active" ? goalIdentityOf(doc) : null);
+						// Execution recheck: a continuation queued before a limit
+						// was crossed (or an ordinary turn after the duration
+						// budget elapsed while idle) records `budget_limited`
+						// now, so no further continuation is admitted. The run
+						// itself cannot be cancelled from this hook.
+						if (doc?.status === "active" && budgetLimitReason(doc) !== null) {
 							const open = harness.value;
 							if (open && !open.closing) {
-								void open.durable
+								const revision = doc.revision;
+								const linkedPlan = await readLinkedPlan(runtime.value.host, session, BACKGROUND_CONTEXT);
+								const snap = await open.durable
 									.commit(async (tx) => {
-										const doc = await tx.doc(SessionGoalDoc);
-										if (doc.status === "active") {
-											doc.tokensUsed += Math.round(turnTokens);
-										}
+										const current = await tx.doc(SessionGoalDoc);
+										if (current.status !== "active" || current.revision !== revision) return null;
+										const limit = budgetLimitReason(current);
+										if (limit === null) return null;
+										current.status = "budget_limited";
+										current.stopReason = limit;
+										current.revision += 1;
+										current.updatedAtMs = Date.now();
+										return toSnapshot(session, current, linkedPlan);
 									}, BACKGROUND_CONTEXT)
-									.catch(() => {});
+									.catch(() => null);
+								if (snap) coordinator.notify(snap);
 							}
 						}
+						return undefined;
+					},
+					async afterResponse(message, api) {
+						// Charge every terminal response (tool rounds, length,
+						// retryable errors) to the goal the run started under —
+						// never to a goal activated or replaced since.
+						const identity = runGoalIdentity.get(String(api.conversationId));
+						if (!identity) return;
+						const turnTokens =
+							(message.usage?.input ?? 0) + (message.usage?.output ?? 0) + (message.usage?.cacheWrite ?? 0);
+						if (turnTokens <= 0) return;
+						const open = harness.value;
+						if (!open || open.closing) return;
+						await open.durable
+							.commit(async (tx) => {
+								const doc = await tx.doc(SessionGoalDoc);
+								if (sameGoalIdentity(identity, doc)) {
+									doc.tokensUsed += Math.round(turnTokens);
+								}
+							}, BACKGROUND_CONTEXT)
+							.catch(() => {});
+					},
+					onRunEnd(end, api) {
+						const key = String(api.conversationId);
+						const identity = runGoalIdentity.get(key);
+						runGoalIdentity.delete(key);
+						void handleRunEnd(api.conversationId, goalRunEnding(end), identity).catch(() => {});
 					},
 				}),
 			],
@@ -644,20 +825,45 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			const requireOpen = async (ctx: Context): Promise<OpenHarness> =>
 				(await until(harness, (v) => v !== undefined && !v.closing, ctx))!;
 
+			// Revision-monotonic publication, as Plan's `publishPlan`: a
+			// delayed refresh must not overwrite a newer mutation, and a
+			// mutation during a refresh must not be missed.
+			let notifySeq = 0;
+			let nextRead = 0;
+			let publishedRead = 0;
+			const publish = (snap: SessionGoalSnapshot) => {
+				if (shouldPublishGoalSnapshot(cell.value.revision, snap.revision)) cell.set(snap);
+			};
+
 			const refreshCell = async (ctx: Context): Promise<SessionGoalSnapshot> => {
+				const seqAtStart = notifySeq;
+				const read = ++nextRead;
 				const open = await requireOpen(ctx);
 				const [doc, linkedPlan] = await Promise.all([
 					open.durable.snapshot(SessionGoalDoc, ctx),
 					readLinkedPlan(runtime.value.host, session, ctx),
 				]);
 				const snap = toSnapshot(session, doc ?? emptyStoredGoalState(), linkedPlan);
-				cell.set(snap);
-				return snap;
+				// Publish only if no mutation landed during the read; that
+				// mutation's notification already published a newer snapshot.
+				// Equal revision is allowed here so a fresh Plan read still
+				// reaches the cell when the goal itself has not changed.
+				const current = cell.value;
+				if (notifySeq === seqAtStart && snap.revision >= current.revision && read > publishedRead) {
+					publishedRead = read;
+					cell.set(linkedPlan === "unknown" ? { ...snap, linkedPlan: current.linkedPlan } : snap);
+				}
+				return cell.value;
 			};
 
 			self.onLive(async (ctx) => {
+				// Subscribe before refreshing, so a mutation during the
+				// initial read is published rather than lost.
+				const unsub = coordinator.subscribe((snap) => {
+					notifySeq += 1;
+					publish(snap);
+				});
 				await refreshCell(ctx).catch(() => {});
-				const unsub = coordinator.subscribe((snap) => cell.set(snap));
 				try {
 					await new Promise<void>((resolve) => {
 						if (ctx.abortSignal?.aborted) {

@@ -1,17 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { marked, type Tokens } from "marked";
+import type { Tokens } from "marked";
 import type { Gallery } from "./components.ts";
+import { catalogMarkdown, markdownUrl } from "./markdown.ts";
 
 const source = "https://github.com/rcarmo/pi-roam-plugins/blob/main/";
 const shared = join(import.meta.dir, "../../shared");
 const index = readFileSync(join(shared, "README.md"), "utf8");
 // Keep source references usable from Pages, including links inside table cells.
 function markdown(text: string, path: string, localExamples = false) {
-	const tokens = marked.lexer(text);
-	marked.walkTokens(tokens, (token) => {
+	const tokens = catalogMarkdown.lexer(text);
+	catalogMarkdown.walkTokens(tokens, (token) => {
 		if (token.type !== "link") return;
-		const url = new URL(token.href, source + path).href;
+		const url = markdownUrl(token.href, source + path)?.href;
+		if (url === undefined) return;
 		if (localExamples && url.startsWith(`${source}shared/`)) {
 			const key = url.slice(`${source}shared/`.length).split("/")[0]!;
 			if (key && url === `${source}shared/${key}/README.md`) {
@@ -21,9 +23,9 @@ function markdown(text: string, path: string, localExamples = false) {
 		}
 		token.href = url;
 	});
-	return marked.parser(tokens);
+	return catalogMarkdown.parser(tokens);
 }
-const tables = marked.lexer(index).filter((token): token is Tokens.Table => token.type === "table");
+const tables = catalogMarkdown.lexer(index).filter((token): token is Tokens.Table => token.type === "table");
 
 const controls = tables.find((table) => table.header[0]?.text === "Task")!;
 const nav = (links: string[]) => `<nav class="topic-nav" aria-label="On this page">${links.join("")}</nav>`;
@@ -55,7 +57,7 @@ export function designPage(design: string, gallery: Gallery) {
 	${reference
 		.map((part) => {
 			const [label, ...body] = part.trim().split("\n");
-			return `<details class="manual"><summary>${marked.parseInline(label!)}</summary>${markdown(body.join("\n").replace(/\n---\s*$/, ""), "DESIGN.md")}</details>`;
+			return `<details class="manual"><summary>${catalogMarkdown.parseInline(label!)}</summary>${markdown(body.join("\n").replace(/\n---\s*$/, ""), "DESIGN.md")}</details>`;
 		})
 		.join("")}
 	</article>`;
@@ -70,11 +72,11 @@ function entry(item: Gallery["entries"][number]) {
 		)
 		.join(", ");
 	return `<section class="example-row" id="${name}" data-component aria-labelledby="heading-${name}">
-	<div class="component-copy"><h3 id="heading-${name}"><a href="#${name}">${marked.parseInline(title)}</a></h3>
+	<div class="component-copy"><h3 id="heading-${name}"><a href="#${name}">${catalogMarkdown.parseInline(title)}</a></h3>
 	${markdown(summary, path)}${examples ? `<div class="consumers"><b>Used by</b> ${examples}</div>` : ""}
 	<details><summary>How to use it</summary>${markdown(intro, path)}${markdown(entry, path)}<a href="${source}shared/${name}/preview/index.ts">Preview source ↗</a></details>
 	<a class="guide-link" href="${source}${path}">Adoption guide ↗</a></div>
-	<figure class="specimen" data-example="${name}" data-clarity-mask="true"><div class="demo">${html}</div><figcaption><strong>${item.interactive ? "Try it" : "Example"}</strong> · ${marked.parseInline(caption)}</figcaption></figure>
+	<figure class="specimen" data-example="${name}" data-clarity-mask="true"><div class="demo">${html}</div><figcaption><strong>${item.interactive ? "Try it" : "Example"}</strong> · ${catalogMarkdown.parseInline(caption)}</figcaption></figure>
 	</section>`;
 }
 

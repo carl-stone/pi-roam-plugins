@@ -34,6 +34,9 @@ You can fold headings, use **Copy** on fenced code blocks and read GitHub or Obs
 - Follow `./SPEC.md` to open another file or `../src/app.ts#L42` to jump to line 42. `Mod+Click` opens a separate tab without moving focus. Folder links open **Files**. In **View**, `#heading` scrolls to the matching heading.
 - Relative images such as `./assets/arch.svg` and `../docs/plot.png` resolve from the document’s folder. The limit is 16 MiB per image. **View** uses an image’s title as its caption unless the image is itself a link.
 - **View** displays YAML or TOML frontmatter as properties with field types, dates and tags. **Edit** highlights the original syntax. The plugin also formats frontmatter in the built-in Markdown viewer and highlights it in **Source** where the browser supports `CSS.highlights`.
+- In a writable Markdown file, use **Edit** beside a property to change its value, select the property name to rename it, or use **Add property**. This creates a YAML block if the file has none. For lists, add items or confirm removal of a specific item. Links remain clickable.
+- **Apply** puts the change in the local draft; **Save** writes the draft with the usual conflict checks. **Cancel** or `Escape` closes the property editor without applying it. Finish the open property edit before saving, switching to source, reverting or reloading. Use **Clear value**, then **Apply**, to empty a number or date.
+- Untouched YAML tokens, comments and document text stay in place. Use source **Edit** for nested maps, multiline values, anchors, duplicate keys, TOML and values that need a YAML type change.
 
 ## Send a file reference or excerpt
 
