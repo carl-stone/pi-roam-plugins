@@ -288,6 +288,12 @@ it("selects a confirmed exhausted or sooner forecast window without guessing a r
 	assert.equal(selectSummaryWindow([rolling, forecast, exhausted], at), exhausted);
 	assert.equal(selectSummaryWindow([due, rolling], at), rolling);
 	assert.equal(selectSummaryWindow([due], at)?.usedPercent, 100, "keeps the only reading after reset is due");
+	const rounded = { ...weekly, usedPercent: 100, limitReached: false };
+	assert.equal(selectSummaryWindow([rolling, rounded], at), rolling);
+	assert.equal(
+		estimatedTimeToHitLimitSeconds({ reported: rounded, timing: usageWindowTiming(rounded, at) }),
+		Infinity,
+	);
 });
 
 it("keeps a reading through transient failures but clears it on revoked usage access", async () => {
@@ -323,6 +329,46 @@ it("keeps a reading through transient failures but clears it on revoked usage ac
 		assert.equal(refused.stale, false);
 		assert.ok(refused.error);
 		assert.equal((await refresh(503)).usage, null, "a transient failure cannot resurrect a refused reading");
+	}
+});
+
+it("invalidates an explicitly refused reading even if the credential recheck does not publish", async () => {
+	for (const recheck of ["revoked", "error"] as const) {
+		let now = 0;
+		let calls = 0;
+		let check = false;
+		const window = { status: "ok", percent: 25, resetsAt: "2026-12-23T21:00:00Z" };
+		const poll = createSubscriptionService({
+			now: () => now,
+			listAccounts: async () => {
+				if (check) {
+					if (recheck === "error") throw new Error("Credential recheck failed");
+					return [];
+				}
+				return [
+					{
+						providerId: "fixture" as ProviderId,
+						provider: "opencode-go",
+						accountName: "Fixture",
+						token: "fake-token",
+					},
+				];
+			},
+			fetcher: async () => {
+				calls++;
+				if (calls === 1) return jsonResponse({ usage: { rolling: window, weekly: window, monthly: window } });
+				if (calls === 2) check = true;
+				return jsonResponse({}, 401);
+			},
+		});
+		assert.equal((await poll())[0]?.usage?.windows[0]?.usedPercent, 25);
+		now += 16000;
+		assert.deepEqual(await poll(undefined, true), []);
+		check = false;
+		const [restored] = await poll();
+		assert.equal(calls, 3, "automatic polling must not serve the old cached row");
+		assert.equal(restored?.usage, null);
+		assert.equal(restored?.stale, false);
 	}
 });
 

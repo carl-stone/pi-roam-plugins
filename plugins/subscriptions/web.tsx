@@ -171,7 +171,8 @@ function windowLabels(w: UsageWindow) {
 }
 
 function buildWindowView(w: UsageWindow, now: number) {
-	const timing = usageWindowTiming(w, new Date(now));
+	const at = new Date(now);
+	const timing = usageWindowTiming(w, at);
 	const elapsed = timing.elapsedPercent;
 	const diff = timing.paceDifferenceSeconds;
 	const reset = w.resetsAt === null ? null : Date.parse(w.resetsAt) - now;
@@ -187,14 +188,13 @@ function buildWindowView(w: UsageWindow, now: number) {
 			: Math.abs(diff) < 60
 				? "On pace"
 				: `${fmtDuration(Math.abs(diff))} ${diff > 0 ? "ahead of" : "behind"} pace`;
-	const forecast =
-		timing.state !== "active"
+	const forecast = isExhaustedWindow(w, at)
+		? "Limit reached"
+		: timing.state !== "active" || (w.limitReached === false && w.usedPercent >= 100)
 			? "Unavailable"
-			: w.limitReached || w.usedPercent >= 100
-				? "Limit reached"
-				: Number.isFinite(estimate)
-					? `in ${fmtDuration(estimate)}`
-					: "Not before reset";
+			: Number.isFinite(estimate)
+				? `in ${fmtDuration(estimate)}`
+				: "Not before reset";
 	const { short, label } = windowLabels(w);
 	const used = clampPct(w.usedPercent);
 	const reference = clampPct(elapsed ?? used);

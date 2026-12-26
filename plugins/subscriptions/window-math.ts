@@ -84,7 +84,8 @@ export interface PacedUsageWindow {
 /** Forecast at the average consumption rate since this window began (`Infinity` = not before reset). */
 export function estimatedTimeToHitLimitSeconds({ reported, timing }: PacedUsageWindow): number {
 	if (timing.state !== "active" || reported.durationSeconds === null) return Number.POSITIVE_INFINITY;
-	if (reported.usedPercent >= 100) return 0;
+	if (reported.limitReached === true) return 0;
+	if (reported.usedPercent >= 100) return reported.limitReached === false ? Number.POSITIVE_INFINITY : 0;
 	if (reported.usedPercent === 0 || timing.elapsedPercent === 0) return Number.POSITIVE_INFINITY;
 	if (reported.usedPercent <= timing.elapsedPercent) return Number.POSITIVE_INFINITY;
 	const elapsedSeconds = (timing.elapsedPercent / 100) * reported.durationSeconds;

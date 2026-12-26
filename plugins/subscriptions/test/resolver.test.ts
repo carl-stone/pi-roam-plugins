@@ -237,6 +237,11 @@ it("only gets a Mistral inference API key for a session granted Use", async () =
 	assert.ok(account && account.provider === "mistral");
 	assert.equal(account.token, "configured-key");
 	assert.ok(!calls.some((entry) => entry.startsWith("vault:")));
+	state.refresh = () => {
+		throw new Error("This key requires a model binding");
+	};
+	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), []);
+	assert.ok(!calls.some((entry) => entry.startsWith("vault:")));
 	state.refresh = () => grants.set(work, []);
 	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), []);
 });
