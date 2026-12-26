@@ -1,18 +1,24 @@
+// catalogue-test: preferences subscriptions
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, type KindName } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
+import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
+import { openModalRoute, PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor } from "@testing-library/dom";
 import { Profiler } from "react";
 import { createPortal } from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { useRailSlots } from "../../../shared/rail-slot/rail-slot.ts";
+// A fresh module instance stands in for the copy compiled into a separate plugin web bundle.
+// @ts-expect-error The browser bundler resolves this suffix as a distinct module.
+import { useRailSlots as independentSlots } from "../../../shared/rail-slot/rail-slot.ts?independent";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../../subscriptions/contract.ts";
 import subscriptionsWeb from "../../subscriptions/web.tsx";
 import {
@@ -27,24 +33,23 @@ import powertoysWeb from "../web.tsx";
 
 const pi = ids.workspace("pi");
 
-function Root() {
+function Root({ settingsAction }: { readonly settingsAction: boolean }) {
 	const Page = useRegistry(PageRoot);
-	return Page === undefined ? null : <Page />;
+	return (
+		<>
+			{settingsAction ? (
+				<button
+					style={{ position: "fixed", top: 8, right: 8, zIndex: 1 }}
+					onClick={() => openModalRoute(MeModalRoute, ["powertoys"])}
+					type="button"
+				>
+					Open PowerToys preferences
+				</button>
+			) : null}
+			{Page === undefined ? null : <Page />}
+		</>
+	);
 }
-
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-	window.localStorage.clear();
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
 
 const ACCOUNT: SubscriptionAccount = {
 	providerId: ids.thing("radius", ModelProvider),
@@ -219,7 +224,7 @@ function sample(): SystemMetricsSnapshot {
 async function startPage(includeSubscriptions = false, address = "/?modal=pi.chrome.me/powertoys") {
 	const fakeSnapshot = sample();
 	const ownerPerson = ids.person("owner");
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			as: { person: ownerPerson, name: "Alex", owner: true },
 			tree: {
@@ -293,7 +298,7 @@ async function startPage(includeSubscriptions = false, address = "/?modal=pi.chr
 		},
 		context,
 	);
-	page.render(<Root />);
+	page.render(<Root settingsAction={includeSubscriptions} />);
 	return { activePage: page, fakeSnapshot };
 }
 
@@ -311,10 +316,13 @@ function metersPreference() {
 
 it("commits once per background sample and shares pending reads with manual refresh", async (t) => {
 	let reads = 0;
-	const onRender = t.mock.fn();
+	let renders = 0;
+	const onRender = () => {
+		renders++;
+	};
 	const snapshot = sample();
 	let pending = Promise.withResolvers<SystemMetricsSnapshot>();
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			serve: [
 				{
@@ -354,16 +362,16 @@ it("commits once per background sample and shares pending reads with manual refr
 			return handler;
 		});
 		assert.equal(reads, 1, "learning the interval does not trigger a second read");
-		const before = onRender.mock.callCount();
+		const before = renders;
 		const resume = () => document.dispatchEvent(new Event("visibilitychange"));
 		tick();
 		await waitFor(() => assert.equal(reads, 2));
-		assert.equal(onRender.mock.callCount(), before, "no render for the start of a background read");
+		assert.equal(renders, before, "no render for the start of a background read");
 		resume();
 		pending.resolve({ ...snapshot, cpuPercent: 33 });
 		await waitFor(() => assert.equal(cpu(), "33%"));
 		assert.equal(reads, 2, "no additional read on resuming while busy");
-		assert.equal(onRender.mock.callCount(), before + 1);
+		assert.equal(renders, before + 1);
 
 		pending = Promise.withResolvers<SystemMetricsSnapshot>();
 		await page.user.click(refresh);
@@ -380,9 +388,9 @@ it("commits once per background sample and shares pending reads with manual refr
 	}
 });
 
-it("formats a collapsed summary without visiting sparkline history", async (t) => {
-	page = await pageStandIns({}, context);
-	const history = t.mock.fn(() => [24]);
+it("formats a collapsed summary without visiting sparkline history", async () => {
+	const page = await componentPage({ builtIns: [] });
+	let historyReads = 0;
 	page.render(
 		<SystemMetersRailSection
 			collapsed
@@ -392,7 +400,8 @@ it("formats a collapsed summary without visiting sparkline history", async (t) =
 			snapshot={{
 				...sample(),
 				get cpuSeries() {
-					return history();
+					historyReads++;
+					return [24];
 				},
 			}}
 		/>,
@@ -403,7 +412,7 @@ it("formats a collapsed summary without visiting sparkline history", async (t) =
 			"CPU 24% · RAM 38% · 210G free",
 		),
 	);
-	assert.equal(history.mock.callCount(), 0);
+	assert.equal(historyReads, 0);
 	assert.deepEqual(page.errors, []);
 });
 
@@ -500,7 +509,7 @@ it("removes the last dock when System meters are disabled", async () => {
 });
 
 it("shares a dock with Subscriptions and leaves its panel and permanent gauge mounted when meters are disabled", async () => {
-	const { activePage } = await startPage(true);
+	const { activePage } = await startPage(true, "/");
 	const { dock, sub, meters, gauge } = await waitFor(() => {
 		const dock = document.querySelector<HTMLElement>(DOCK);
 		const sub = dock?.querySelector<HTMLElement>(SUBSCRIPTIONS);
@@ -530,7 +539,8 @@ it("shares a dock with Subscriptions and leaves its panel and permanent gauge mo
 	await activePage.user.click(collapse);
 	await waitFor(() => assert.ok(meters.querySelector("[data-powertoys-meters]")));
 
-	await activePage.user.click(metersPreference());
+	await activePage.user.click(activePage.screen.getByRole("button", { name: "Open PowerToys preferences" }));
+	await activePage.user.click(await waitFor(metersPreference));
 	await waitFor(() => {
 		assert.ok(!meters.isConnected);
 		assert.ok(dock.isConnected && sub.parentElement === dock);
@@ -546,10 +556,8 @@ it("shares a dock with Subscriptions and leaves its panel and permanent gauge mo
 	assert.deepEqual(activePage.errors, []);
 });
 
-// A fresh module instance stands in for the copy compiled into a separate plugin web bundle.
-const { useRailSlots: useIndependentSlots } = (await import(
-	new URL("../../../shared/rail-slot/rail-slot.ts?independent", import.meta.url).href
-)) as typeof import("../../../shared/rail-slot/rail-slot.ts");
+const useIndependentSlots: typeof useRailSlots = independentSlots;
+
 const SUB_NAME = "subscriptions";
 const METERS_NAME = "powertoys-meters";
 type SlotName = typeof SUB_NAME | typeof METERS_NAME;
@@ -590,8 +598,7 @@ for (const [first, second] of [
 	[METERS_NAME, SUB_NAME],
 ] as const) {
 	it(`mounts and releases ${first} before ${second} across separate bundles and rails`, async () => {
-		page = await pageStandIns({}, context);
-		const activePage = page;
+		const activePage = await componentPage({ builtIns: [] });
 		const sidebar = addRail("data-coding-sidebar");
 		const drawer = addRail("data-coding-drawer-kept");
 		const draw = (...names: SlotName[]) =>
@@ -654,8 +661,7 @@ for (const [first, second] of [
 }
 
 it("does not borrow a live name or let a stale observer recreate its slot after cleanup", async () => {
-	page = await pageStandIns({}, context);
-	const activePage = page;
+	const activePage = await componentPage({ builtIns: [] });
 	const { host } = addRail("data-coding-sidebar");
 	const observers: { deliver: () => void; disconnected: boolean }[] = [];
 	const Original = window.MutationObserver;

@@ -1,13 +1,15 @@
+// roam-test: server shared/test/scheme.node.ts
+// catalogue-test: preferences
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { assertCloseReporters } from "../../../shared/pane-close/test/close-request.tsx";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { HydraPane } from "../contract.web.ts";
 import { HydraPaneClose, HydraPanePreference, HydraTimeframePreference } from "../pane-contract.ts";
 import web from "../web.tsx";
@@ -51,7 +53,7 @@ function PreferencesPage() {
 for (const width of [375, 1280]) {
 	it(`updates personal Hydra preferences from the keyboard at ${width}px`, async () => {
 		const viewport = { phone: width < 600, width, height: 800 };
-		const page = await pageStandIns(
+		const page = await fixturePage(
 			{
 				viewport,
 				tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "This Pi" },
@@ -80,7 +82,7 @@ for (const width of [375, 1280]) {
 			const day = await page.screen.findByRole("button", { name: "Day", pressed: true });
 			assert.ok(document.querySelector('[data-hydra-menu="menu"][data-hydra-command="available"]'));
 			toggle.focus();
-			page.behavior.setViewport(viewport, "dark");
+			await page.behavior.setViewport(viewport, "dark");
 			await waitFor(() => assert.equal(document.activeElement === toggle, true));
 			await page.user.keyboard(" ");
 			await waitFor(() => assert.ok(document.querySelector('[data-hydra-menu="open"]:not([data-hydra-command])')));
@@ -90,9 +92,14 @@ for (const width of [375, 1280]) {
 			const week = page.screen.getByRole("button", { name: "Week" });
 			week.focus();
 			await page.user.keyboard("{Enter}");
-			await waitFor(() => assert.equal(week.getAttribute("aria-pressed"), "true"));
+			// With a real server the selected value can arrive before the save action re-enables the buttons.
+			await waitFor(() => {
+				assert.equal(week.getAttribute("aria-pressed"), "true");
+				assert.ok(!week.matches(':disabled, [aria-disabled="true"]'));
+			});
 			week.focus();
-			page.behavior.setViewport(viewport, "light");
+			assert.ok(document.activeElement === week, "Week has focus before the live scheme change");
+			await page.behavior.setViewport(viewport, "light");
 			await waitFor(() => assert.equal(document.activeElement === week, true));
 			assert.equal(toggle.getAttribute("aria-checked"), "false");
 			assert.equal(week.getAttribute("aria-pressed"), "true");

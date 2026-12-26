@@ -1,7 +1,7 @@
 import { allow, constant, type SessionId, type Static } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentConversation, type Send } from "@earendil-works/pi-roam/v1/sessions";
-import type { StandIn } from "@earendil-works/pi-roam/v1/testing/page";
+import type { StandIn } from "../../test/component.ts";
 
 /** No real worker or transcript. A test may refuse a call or hold it pending. */
 export function sendStandIn(

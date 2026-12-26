@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { EntryRenderers } from "@earendil-works/pi-roam/v1/web/transcript";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { MapKind } from "../contract.ts";
 import { MapSend, type MapSendData } from "../send.contract.ts";
 import web from "../web.tsx";
 
 it("renders queued selections from transcript data, even when the map cannot be opened", async (test) => {
-	const page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			builtIns: ["things", "chrome", "commands", "preferences", "sessions", "transcript", "mentions", "layout"],
 			facets: [{ name: "rcarmo.systemmap", facet: web }],

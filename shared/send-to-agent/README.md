@@ -33,6 +33,6 @@ For structured submissions, retain the plugin’s own permission checks, revisio
 
 ## Test the boundary
 
-Use [`sendStandIn(session, onSend, canSend)`](test/stand-in.ts) in the `serve` array of `pageStandIns`. Put that session in the test tree. Use a real pointer click for DOM selections. Verify the exact submitted text, recipient and omitted fields, not just the presence of the icon. See the [control tests](../../plugins/usage/test/send-control.test.tsx) and [Viewer browser test](../../plugins/viewer/test/finder-browser.test.ts).
+Use [`sendStandIn(session, onSend, canSend)`](test/stand-in.ts) in the `serve` array of [`fixturePage`](../test/README.md). Put that session in the test tree. Use a real pointer click for DOM selections. Verify the exact submitted text, recipient and omitted fields, not just the presence of the icon. See the [control tests](../../plugins/usage/test/send-control.test.tsx) and [Viewer browser test](../../plugins/viewer/test/finder-browser.test.ts).
 
 Test refusal, a changed target, the same request ID on retry and a late reply after reopening. Change the theme with the note focused. Test both narrow and wide layouts. Use fictional data and a stand-in for every submission.

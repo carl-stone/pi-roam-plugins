@@ -4,6 +4,9 @@
 	"description": "Provider subscription window, pacing, and prepaid credit meters for Pi Roam with a sidebar dock, footer gauge, and session split pane.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/subscriptions/",
 	"exports": {
 		"./contract": "./contract.ts",

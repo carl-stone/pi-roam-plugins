@@ -1,5 +1,7 @@
+// catalogue-test: preferences
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, type KindName } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
@@ -7,16 +9,11 @@ import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type ModelId, ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import {
-	type PageStandIns,
-	type PageStandInsOptions,
-	pageStandIns,
-	standInValue,
-} from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePageOptions, fixturePage, standInValue } from "../../../shared/test/component.ts";
 import { RailPanelPreference, type SubscriptionAccount, Subscriptions } from "../contract.ts";
 import subscriptionsWeb, { SubscriptionsSidePane, selectFeaturedAccount } from "../web.tsx";
 
@@ -73,23 +70,20 @@ function Root() {
 	return Page === undefined ? null : <Page />;
 }
 
-let page: PageStandIns | undefined;
-let servedAccounts: SubscriptionAccount[] = [];
-let listCalls = 0;
-
 async function startPage(
+	t: TestContext,
 	accounts: SubscriptionAccount[],
-	address = "/?modal=pi.chrome.me/subscriptions",
-	viewport?: PageStandInsOptions["viewport"],
+	address = "/",
+	viewport?: FixturePageOptions["viewport"],
 	sessionFixture?: {
 		session: ReturnType<typeof ids.session>;
 		model: ReturnType<typeof standInValue<ModelChoice | null>>;
 	},
-	colorScheme?: PageStandInsOptions["colorScheme"],
+	colorScheme?: FixturePageOptions["colorScheme"],
 ) {
-	servedAccounts = accounts;
-	listCalls = 0;
-	page = await pageStandIns(
+	let servedAccounts = accounts;
+	let listCalls = 0;
+	const page = await fixturePage(
 		{
 			as: { person: ownerPerson, name: "Alex", owner: true },
 			tree: {
@@ -173,26 +167,22 @@ async function startPage(
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<Root />);
-	return page;
+	return {
+		...page,
+		listCalls: () => listCalls,
+		setAccounts(next: SubscriptionAccount[]) {
+			servedAccounts = next;
+		},
+	};
 }
 
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("hides the sidebar dock, footer gauge, and pacing legend when no supported provider is connected", async () => {
-	const activePage = await startPage([]);
+it("hides the sidebar dock, footer gauge, and pacing legend when no supported provider is connected", async (t) => {
+	const activePage = await startPage(t, [], "/?modal=pi.chrome.me/subscriptions");
 	await waitFor(() => {
 		assert.ok(document.querySelector("[data-subscriptions-settings]") !== null);
-		assert.equal(listCalls, 1);
+		assert.equal(activePage.listCalls(), 1);
 	});
 
 	assert.ok(document.querySelector("[data-subscriptions-rail]") === null, "no empty sidebar pane when 0 accounts");
@@ -201,8 +191,8 @@ it("hides the sidebar dock, footer gauge, and pacing legend when no supported pr
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge beside Inbox, tracks the active chat provider, and stays visible when collapsed", async () => {
-	const activePage = await startPage([RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
+it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge beside Inbox, tracks the active chat provider, and stays visible when collapsed", async (t) => {
+	const activePage = await startPage(t, [RADIUS_ACCOUNT, COPILOT_ACCOUNT], "/?modal=pi.chrome.me/subscriptions");
 
 	await waitFor(() => {
 		assert.ok(document.querySelector("[data-subscriptions-settings]") !== null);
@@ -214,6 +204,10 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 			"renders legend when window provider connected",
 		);
 	});
+
+	// Close Your settings before interacting with the sidebar, which is behind its modal backdrop.
+	await activePage.user.click(await activePage.screen.findByRole("button", { name: "Close" }));
+	await waitFor(() => assert.ok(document.querySelector("[data-subscriptions-settings]") === null));
 
 	// Verify the dock sits at the bottom of the sidebar immediately before `[data-coding-rail-foot]` (outside scroll)
 	const dock = document.querySelector<HTMLElement>("[data-coding-sidebar] [data-rcarmo-rail-dock]");
@@ -294,6 +288,8 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 
 	// Expand sidebar again and uncheck preference -> hides bottom pane while keeping permanent gauge beside Inbox!
 	await activePage.user.click(collapseBtn);
+	await activePage.user.click(await activePage.screen.findByRole("link", { name: /your settings/i }));
+	await activePage.user.click(await activePage.screen.findByRole("link", { name: "Subscriptions" }));
 	const railCheckbox = document.querySelector<HTMLElement>(
 		"[data-subscriptions-rail-checkbox][role='checkbox'], [data-subscriptions-rail-checkbox] [role='checkbox']",
 	);
@@ -312,8 +308,8 @@ it("docks at the bottom of the sidebar, mounts a permanent rich-popover gauge be
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("docks in the phone drawer and keeps its portal targets when the host drawer is closed and reopened", async () => {
-	const activePage = await startPage([COPILOT_ACCOUNT], "/", PHONE);
+it("docks in the phone drawer and keeps its portal targets when the host drawer is closed and reopened", async (t) => {
+	const activePage = await startPage(t, [COPILOT_ACCOUNT], "/", PHONE);
 	const openRail = await waitFor(() => {
 		const trigger = document.querySelector<HTMLElement>("[data-coding-rail-open]");
 		assert.ok(trigger);
@@ -336,7 +332,7 @@ it("docks in the phone drawer and keeps its portal targets when the host drawer 
 		return { slot, gauge };
 	});
 
-	activePage.back();
+	history.back();
 	await waitFor(() => {
 		assert.ok(document.querySelector("[data-coding-drawer]") === null);
 		assert.ok(document.querySelector("[data-coding-drawer-kept]")?.contains(slot));
@@ -356,7 +352,7 @@ for (const [width, viewport, scheme] of [
 	["desktop", DESKTOP, "light"],
 	["phone", PHONE, "dark"],
 ] as const) {
-	it(`names the exhausted weekly allowance and keeps the ${width} popover open across a theme change`, async () => {
+	it(`names the exhausted weekly allowance and keeps the ${width} popover open across a theme change`, async (t) => {
 		assert.ok(COPILOT_ACCOUNT.usage);
 		const end = new Date(Date.now() + 3600000).toISOString();
 		const account: SubscriptionAccount = {
@@ -389,7 +385,7 @@ for (const [width, viewport, scheme] of [
 				],
 			},
 		};
-		const activePage = await startPage([account], "/", viewport, undefined, scheme);
+		const activePage = await startPage(t, [account], "/", viewport, undefined, scheme);
 		if (width === "phone") {
 			const openRail = await waitFor(() => {
 				const trigger = document.querySelector<HTMLElement>("[data-coding-rail-open]");
@@ -415,15 +411,23 @@ for (const [width, viewport, scheme] of [
 			assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Limit reached");
 			assert.match(popup.textContent ?? "", /Stale · last checked/);
 			const focus = document.activeElement;
-			activePage.behavior.setViewport(viewport, scheme === "dark" ? "light" : "dark");
+			await activePage.behavior.setViewport(viewport, scheme === "dark" ? "light" : "dark");
 			await waitFor(() => {
 				assert.equal(document.querySelector("[data-subscriptions-popover]") === popup, true);
 				assert.equal(document.activeElement === focus, true);
 			});
 			assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Limit reached");
 
-			servedAccounts = [{ ...account, usage: null, stale: false, error: "Usage access refused" }];
-			await activePage.user.click(within(popup).getByRole("button", { name: "Refresh subscriptions" }));
+			activePage.setAccounts([{ ...account, usage: null, stale: false, error: "Usage access refused" }]);
+			const refresh = within(popup).getByRole("button", { name: "Refresh subscriptions" });
+			if (width === "phone") {
+				// Continue the keyboard flow in the same popup after the scheme change.
+				refresh.focus();
+				assert.ok(document.activeElement === refresh);
+				await activePage.user.keyboard("{Enter}");
+			} else {
+				await activePage.user.click(refresh);
+			}
 			await waitFor(() =>
 				assert.equal(popup.querySelector("[data-subscriptions-headline]")?.textContent, "Unavailable"),
 			);
@@ -437,9 +441,9 @@ for (const [width, viewport, scheme] of [
 	});
 }
 
-it("links ChatGPT sign-in to usage settings in the sidebar and footer without a false error", async () => {
+it("links ChatGPT sign-in to usage settings in the sidebar and footer without a false error", async (t) => {
 	const providerId = ids.thing("openai", ModelProvider);
-	const activePage = await startPage([
+	const activePage = await startPage(t, [
 		{ providerId, provider: "openai", accountName: "OpenAI", usage: null, error: null, stale: false },
 	]);
 
@@ -482,14 +486,14 @@ it("matches the start-screen picker by unique account name, never a generic prov
 	assert.equal(selectFeaturedAccount([work], undefined, "Work"), work);
 });
 
-it("drops a newly unmetered account on targeted refresh and keeps a neutral footer", async () => {
-	const activePage = await startPage([RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
+it("drops a newly unmetered account on targeted refresh and keeps a neutral footer", async (t) => {
+	const activePage = await startPage(t, [RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
 	await waitFor(() => {
 		const rail = document.querySelector<HTMLElement>("[data-subscriptions-rail]");
 		assert.ok(rail !== null);
 		assert.equal(rail.querySelectorAll("[data-subscription-account]").length, 2);
 	});
-	servedAccounts = [RADIUS_ACCOUNT];
+	activePage.setAccounts([RADIUS_ACCOUNT]);
 	const composer = document.createElement("div");
 	composer.setAttribute("data-focused", "");
 	composer.innerHTML = `<div data-composer-root=""><span><span data-providers-name="">Claude Sonnet</span><span>(GitHub Copilot)</span></span></div>`;
@@ -513,7 +517,7 @@ it("drops a newly unmetered account on targeted refresh and keeps a neutral foot
 });
 
 it("ignores streaming and meter changes but tracks edits to the selected provider label", async (t) => {
-	await startPage([RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
+	await startPage(t, [RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
 	const gauge = await waitFor(() => {
 		const el = document.querySelector<HTMLElement>("[data-subscriptions-foot-gauge]");
 		assert.ok(el);
@@ -557,8 +561,8 @@ it("ignores streaming and meter changes but tracks edits to the selected provide
 	}
 });
 
-it("resets the account list on provider changes only if it was scrolled", async () => {
-	await startPage([RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
+it("resets the account list on provider changes only if it was scrolled", async (t) => {
+	await startPage(t, [RADIUS_ACCOUNT, COPILOT_ACCOUNT]);
 	const stack = await waitFor(() => {
 		const element = document.querySelector<HTMLElement>("[data-subscriptions-rail] [data-subscriptions-stack]");
 		assert.ok(element);
@@ -604,7 +608,7 @@ it("resets the account list on provider changes only if it was scrolled", async 
 	}
 });
 
-it("previews just the pane conversation's active provider quota without account names or billing details", async () => {
+it("previews just the pane conversation's active provider quota without account names or billing details", async (t) => {
 	const session = ids.session("subscription-share-fixture");
 	const model = standInValue<ModelChoice | null>({
 		provider: copilotId,
@@ -612,7 +616,7 @@ it("previews just the pane conversation's active provider quota without account 
 		thinking: "off",
 	});
 	const fakeAccount = { ...COPILOT_ACCOUNT, accountName: "Private subscription account" };
-	const activePage = await startPage([fakeAccount, RADIUS_ACCOUNT], "/", undefined, { session, model });
+	const activePage = await startPage(t, [fakeAccount, RADIUS_ACCOUNT], "/", undefined, { session, model });
 	const routeShape = { parse: () => ({ value: undefined, inner: [] }), format: () => [] };
 	function QuotaPane() {
 		const route = useHostedRoute(routeShape, [], () => {});

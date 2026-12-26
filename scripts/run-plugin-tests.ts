@@ -1,7 +1,10 @@
 #!/usr/bin/env bun
 import { existsSync, realpathSync } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { stagePlugin } from "./lib/stage-plugin.ts";
+import { stageTestPreferences } from "./lib/stage-test-preferences.ts";
 
 const repoRoot = resolve(import.meta.dir, "..");
 
@@ -37,6 +40,8 @@ const allSlugs = entries
 	.sort();
 const slugs = filterEnv.length > 0 ? allSlugs.filter((s) => filterEnv.includes(s)) : allSlugs;
 
+const pattern = process.env.COMPONENT_NAME;
+let matchedFiles = 0;
 for (const slug of slugs) {
 	const testDir = join(repoRoot, "plugins", slug, "test");
 	if (!existsSync(testDir)) continue;
@@ -44,7 +49,7 @@ for (const slug of slugs) {
 	const serverTests = files.filter((f) => f.endsWith(".test.ts")).map((f) => join(testDir, f));
 	const pageTests = files.filter((f) => f.endsWith(".test.tsx")).map((f) => join(testDir, f));
 
-	if (serverTests.length > 0) {
+	if (serverTests.length > 0 && !process.env.COMPONENT_TEST && !pattern) {
 		// Run Draw.io against its bundled editor whenever Chromium is available. The host driver still needs its opt-in.
 		const chromium =
 			slug === "drawio"
@@ -70,21 +75,66 @@ for (const slug of slugs) {
 		if ((await proc.exited) !== 0) process.exit(1);
 	}
 
-	if (pageTests.length > 0) {
-		console.log(`Running page tests for plugins/${slug}...`);
-		const proc = Bun.spawn(
-			[
-				nodeBin,
-				"--disable-warning=ExperimentalWarning",
-				"--import",
-				"@earendil-works/pi-roam/v1/testing/page",
-				"--test",
-				"--test-timeout=120000",
-				"--test-force-exit",
-				...pageTests,
-			],
-			{ cwd: repoRoot, stdout: "inherit", stderr: "inherit" },
-		);
-		if ((await proc.exited) !== 0) process.exit(1);
+	const selected = pageTests.filter(
+		(file) => !process.env.COMPONENT_TEST || basename(file).includes(process.env.COMPONENT_TEST),
+	);
+	if (selected.length > 0) {
+		matchedFiles += selected.length;
+		console.log(`Running Chromium component tests for plugins/${slug}...`);
+		// See shared/test/README.md. The SDK treats a nested entry as a standalone plugin,
+		// losing shared/ and loading its web facet twice. Only explicit tests opt into its server.
+		const root = await mkdtemp(join(tmpdir(), `catalogue-${slug}-`));
+		try {
+			const wrappers: string[] = [];
+			const catalogue = join(root, "catalogue");
+			for (const file of selected) {
+				const source = await readFile(file, "utf8");
+				const directives = source.match(/^\/\/ roam-test: .+$/gm) ?? [];
+				const preferences = /^\/\/ catalogue-test: preferences(?: ([a-z0-9]+))?$/m.exec(source);
+				if (preferences) {
+					if (/^\/\/ catalogue-test: server$/m.test(source))
+						throw new Error(`${file}: choose either preferences or server`);
+					const roots: string[] = [];
+					for (const name of preferences[1] ? [slug, preferences[1]] : [slug]) {
+						const folder = join(root, `preferences-${name}`);
+						if (!existsSync(folder)) await stageTestPreferences(folder, name);
+						roots.push(folder);
+					}
+					directives.push(`// roam-test: plugins ${roots.join(" ")}`);
+				} else if (/^\/\/ catalogue-test: server$/m.test(source)) {
+					if (!existsSync(catalogue)) await stagePlugin(catalogue, slug);
+					directives.push(`// roam-test: plugins ${catalogue}`);
+				}
+				const entry = join(root, basename(file));
+				await writeFile(
+					entry,
+					[
+						...directives,
+						'import "@earendil-works/pi-roam/v1/testing/component";',
+						`import ${JSON.stringify(file)};`,
+					].join("\n"),
+				);
+				wrappers.push(entry);
+			}
+			const proc = Bun.spawn(
+				[
+					nodeBin,
+					"--disable-warning=ExperimentalWarning",
+					"--import",
+					"@earendil-works/pi-roam/v1/testing/register",
+					"--test",
+					"--test-force-exit",
+					"--test-concurrency=1",
+					...(pattern ? [`--test-name-pattern=${pattern}`] : []),
+					...wrappers,
+				],
+				{ cwd: repoRoot, stdout: "inherit", stderr: "inherit" },
+			);
+			if ((await proc.exited) !== 0) throw new Error(`Component tests failed for ${slug}`);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
 	}
 }
+
+if ((process.env.COMPONENT_TEST || pattern) && !matchedFiles) throw new Error("No component test file matched");

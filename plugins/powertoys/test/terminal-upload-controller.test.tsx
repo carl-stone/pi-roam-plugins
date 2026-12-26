@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { fireEvent, waitFor } from "@testing-library/dom";
+import { waitFor } from "@testing-library/dom";
 import { mountTerminalDropPasteController } from "../terminal-upload.ts";
+import { dispatchDrag, dispatchPaste, fileTransfer } from "./transfer-fixture.ts";
 
 const session = ids.session("terminal-session");
 const machine = ids.thing("terminal-machine", Machine);
@@ -44,7 +45,7 @@ it("cancels file drops on an ended or unattached terminal without selecting anot
 				labels,
 			),
 		);
-		assert.equal(fireEvent.drop(view.field, { dataTransfer: { files: [file], types: ["Files"] } }), false);
+		assert.equal(dispatchDrag(view.field, "drop", fileTransfer(file)), false);
 		assert.equal(view.term.querySelector('[role="alert"]')?.textContent, message);
 		assert.equal(view.field.value, "");
 	}
@@ -62,12 +63,22 @@ it("does not start an upload if the bound machine becomes ambiguous while prepar
 			{ ...labels, machineFor: () => (available ? machine : undefined) },
 		),
 	);
-	const pasted = new File(["fixture"], "paste.txt");
+	const clipboardData = fileTransfer(new File(["fixture"], "paste.txt"));
+	let reading = false;
 	const read = Promise.withResolvers<ArrayBuffer>();
-	Object.defineProperty(pasted, "arrayBuffer", { value: () => read.promise });
-	assert.equal(fireEvent.paste(field, { clipboardData: { files: [pasted], getData: () => "" } }), false);
-	available = false;
-	read.resolve(new ArrayBuffer(1));
+	Object.defineProperty(clipboardData.files[0]!, "arrayBuffer", {
+		value: () => {
+			reading = true;
+			return read.promise;
+		},
+	});
+	try {
+		assert.equal(dispatchPaste(field, clipboardData), false);
+		assert.ok(reading, "the paste is waiting on the captured file read");
+		available = false;
+	} finally {
+		read.resolve(new ArrayBuffer(1));
+	}
 	await waitFor(() => assert.equal(root.querySelector('[role="alert"]')?.textContent, labels.targetChanged));
 	assert.equal(field.value, "");
 });
@@ -93,7 +104,7 @@ it("does not insert or move focus if the terminal ends or is replaced before the
 				labels,
 			),
 		);
-		assert.equal(fireEvent.drop(term, { dataTransfer: { files: [file] } }), false);
+		assert.equal(dispatchDrag(term, "drop", fileTransfer(file)), false);
 		await started.promise;
 		const replacement = field.cloneNode() as HTMLTextAreaElement;
 		if (change === "end") term.setAttribute("data-terminal-state", "ended");

@@ -1,7 +1,7 @@
 import { allow, constant, deny } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { type ProviderRows, SessionModels } from "@earendil-works/pi-roam/v1/providers";
-import type { StandIn } from "@earendil-works/pi-roam/v1/testing/page";
+import type { StandIn } from "../../../shared/test/component.ts";
 import { PowertoysModelCatalog, PowertoysTerminalUpload } from "../contract.ts";
 
 /** The fixture catalog is the only source with models. Other page holds resolve without background retries. */

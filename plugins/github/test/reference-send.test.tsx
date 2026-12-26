@@ -1,13 +1,14 @@
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, type Static } from "@earendil-works/pi-roam/v1";
 import type { Send } from "@earendil-works/pi-roam/v1/sessions";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
 import { DAY, type Repo, type Snapshot, Tracker } from "../contract.ts";
 import { GithubPane } from "../contract.web.ts";
 import web, { TrackerPane } from "../web.tsx";
@@ -56,7 +57,7 @@ async function setup(test: TestContext, { canSend = true, refuse = false } = {})
 	};
 	const calls: { args: Static<typeof Send>; key: string }[] = [];
 	let update: ((next: Snapshot) => void) | undefined;
-	const page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: ids.workspace("pi"),
@@ -115,6 +116,15 @@ const trigger = (item: string) => `${send}: team/public · ${item}`;
 const previewText = () => document.querySelector("[data-pane-send-preview]")?.textContent;
 const hour = 3_600_000;
 
+async function clickReference(page: FixturePage, action: HTMLElement) {
+	const row = action.closest("tr");
+	assert.ok(row);
+	// The desktop action only takes pointer input once its row is hovered or focused.
+	await page.user.hover(row);
+	assert.ok(action.isConnected, "the row action is still present after hover");
+	await page.user.click(action);
+}
+
 it("sends only the confirmed PR URL and note to the pane's routed conversation", async (test) => {
 	const { page, calls } = await setup(test);
 	page.render(<SessionPane />);
@@ -141,7 +151,7 @@ it("sends only the confirmed PR URL and note to the pane's routed conversation",
 	await user.keyboard("{Enter}");
 	const note = await screen.findByLabelText<HTMLTextAreaElement>("Optional note");
 	await user.type(note, "Review this");
-	page.behavior.setViewport(PHONE, "dark");
+	await page.behavior.setViewport(PHONE, "dark");
 	assert.equal(document.activeElement === note, true, "Theme change keeps focus in the note");
 	assert.equal(note.value, "Review this");
 	assert.equal(previewText(), link);
@@ -162,7 +172,7 @@ it("mounts issue actions when expanded and discards an open preview on collapse"
 	await screen.findByRole("button", { name: trigger("PR #1") });
 	const repo = within(screen.getByRole("region", { name: "team/public" }));
 	await user.click(repo.getByRole("button", { name: "Show 1 more" }));
-	await user.click(repo.getByRole("button", { name: trigger("Issue #6") }));
+	await clickReference(page, repo.getByRole("button", { name: trigger("Issue #6") }));
 	await screen.findByRole("dialog", { name: send });
 	assert.equal(previewText(), "https://github.com/team/public/issues/6");
 	await user.type(screen.getByLabelText("Optional note"), "Draft to discard");
@@ -171,7 +181,7 @@ it("mounts issue actions when expanded and discards an open preview on collapse"
 	await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true));
 	assert.equal(repo.queryByRole("button", { name: trigger("Issue #6") }) === null, true);
 	await user.click(repo.getByRole("button", { name: "Show 1 more" }));
-	await user.click(repo.getByRole("button", { name: trigger("Issue #6") }));
+	await clickReference(page, repo.getByRole("button", { name: trigger("Issue #6") }));
 	assert.equal((await screen.findByLabelText<HTMLTextAreaElement>("Optional note")).value, "");
 	assert.deepEqual(calls, []);
 });
@@ -179,7 +189,7 @@ it("mounts issue actions when expanded and discards an open preview on collapse"
 it("drops row actions and previews on failure, removal, or loss of public visibility", async (test) => {
 	const { page, calls, snapshot, replace } = await setup(test);
 	page.render(<SessionPane />);
-	const { screen, user } = page;
+	const { screen } = page;
 	const name = trigger("PR #1");
 	const changes: Snapshot[] = [
 		{ ...snapshot, failed: ["team/public"] },
@@ -189,7 +199,7 @@ it("drops row actions and previews on failure, removal, or loss of public visibi
 		{ ...snapshot, rows: snapshot.rows.slice(1) },
 	];
 	for (const [index, next] of changes.entries()) {
-		await user.click(await screen.findByRole("button", { name }));
+		await clickReference(page, await screen.findByRole("button", { name }));
 		await screen.findByRole("dialog", { name: send });
 		replace(next);
 		await waitFor(() => {
@@ -208,9 +218,9 @@ for (const gate of ["visibility check", "item age", "repository activity"] as co
 	it(`expires an open preview at its ${gate} deadline without a refresh or the age tick`, async (test) => {
 		const { page, calls, snapshot, replace } = await setup(test);
 		page.render(<SessionPane />);
-		const { screen, user } = page;
+		const { screen } = page;
 		const name = trigger("PR #1");
-		await user.click(await screen.findByRole("button", { name }));
+		await clickReference(page, await screen.findByRole("button", { name }));
 		await screen.findByRole("dialog", { name: send });
 		const end = Date.now() + 400;
 		replace({
@@ -234,8 +244,8 @@ for (const gate of ["visibility check", "item age", "repository activity"] as co
 it("refuses an expired preview if confirmation runs before the expiry timer", async (test) => {
 	const { page, calls, snapshot } = await setup(test);
 	page.render(<SessionPane />);
-	const { screen, user } = page;
-	await user.click(await screen.findByRole("button", { name: trigger("PR #1") }));
+	const { screen } = page;
+	await clickReference(page, await screen.findByRole("button", { name: trigger("PR #1") }));
 	await screen.findByRole("dialog", { name: send });
 	const submit = screen.getByRole("button", { name: "Send" });
 	const clock = test.mock.method(Date, "now", () => snapshot.rows[0]!.at + hour);

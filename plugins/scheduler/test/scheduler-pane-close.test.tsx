@@ -6,6 +6,7 @@ import { CommandScope, useCommandKeys, useHostedRoute } from "@earendil-works/pi
 import { waitFor } from "@testing-library/dom";
 import { assertCloseReporters, closePage, closeTabFixture } from "../../../shared/pane-close/test/close-request.tsx";
 import { TestSessionTabsProvider } from "../../../shared/pane-close/test/tabs.tsx";
+import { writePreference } from "../../../shared/test/preferences.node.ts";
 import { SchedulerService } from "../contract.ts";
 import { SchedulerPane, schedulerPaneRoute } from "../contract.web.ts";
 import { SchedulerPaneClose } from "../pane-close.ts";
@@ -52,26 +53,26 @@ it("runs Scheduler's keyboard close command only in the mounted pane's area", as
 	const otherSession = ids.session("scheduler-close-other");
 	const active = closeTabFixture(SchedulerPane.part);
 	const other = closeTabFixture(SchedulerPane.part);
-	const page = await closePage(
-		[session, otherSession],
-		{ name: "rcarmo.scheduler", facet: web },
-		[
-			{
-				serve: (host) =>
-					host.serve(
-						SchedulerService,
-						() => {
-							throw new Error("Not used");
-						},
-						{
-							admit: () => constant(deny("Only close requests are served by this fixture")),
-						},
-					),
-			},
-		],
-		CloseSchedulerPaneCommand.id,
-	);
+	const page = await closePage([session, otherSession], { name: "rcarmo.scheduler", facet: web }, [
+		{
+			serve: (host) =>
+				host.serve(
+					SchedulerService,
+					() => {
+						throw new Error("Not used");
+					},
+					{
+						admit: () => constant(deny("Only close requests are served by this fixture")),
+					},
+				),
+		},
+	]);
 	try {
+		// The native commands facet already follows the real key layers when the page opens.
+		await writePreference({ person: page.person, name: page.name }, "pi.commands.keys", {
+			version: 1,
+			value: { [CloseSchedulerPaneCommand.id]: { add: ["alt+shift+q"] } },
+		});
 		const render = (mounted: boolean) =>
 			page.render(
 				<>

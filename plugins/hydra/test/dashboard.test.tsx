@@ -1,12 +1,14 @@
+// roam-test: server shared/test/scheme.node.ts
+// catalogue-test: preferences
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as ctx, deny, type SessionId } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns, standIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
-import { fireEvent, waitFor } from "@testing-library/dom";
+import { waitFor } from "@testing-library/dom";
 import type { RefreshScale } from "../../../shared/resource-dashboard/refresh.ts";
+import { fixturePage, standIn } from "../../../shared/test/component.ts";
 import { Hydra, type HydraId } from "../contract.ts";
 import { HydraDashboard } from "../dashboard.tsx";
 import { LinkMetrics, type Report, windows } from "../metrics.ts";
@@ -50,7 +52,7 @@ for (const width of [375, 1280])
 		const viewport = { width, height: 820, phone: width < 600 };
 		const calls: { machine: HydraId; scale: RefreshScale }[] = [];
 		const slow = Promise.withResolvers<void>();
-		const page = await pageStandIns(
+		const page = await fixturePage(
 			{
 				viewport,
 				as: { person: ids.person("owner"), name: "Alex", owner: true },
@@ -128,9 +130,10 @@ for (const width of [375, 1280])
 		try {
 			page.render(<HydraDashboard session={session} />);
 			await page.screen.findByRole("slider", { name: "Lab machine · RTT" });
-			assert.equal(page.screen.queryByText("No access"), null);
-			assert.equal(page.screen.queryByRole("button", { name: "Open machine settings for View machine" }), null);
+			assert.ok(page.screen.queryByText("No access") === null);
+			assert.ok(page.screen.queryByRole("button", { name: "Open machine settings for View machine" }) === null);
 			await page.screen.findByRole("button", { name: "Week", pressed: true });
+			await waitFor(() => assert.equal(page.screen.getAllByText("Iroh · 60 min averages").length, 2));
 			const readOnlyRefresh = page.screen.getByRole("button", { name: "Refresh link for View machine" });
 			readOnlyRefresh.focus();
 			await page.user.keyboard("{Enter}");
@@ -138,13 +141,14 @@ for (const width of [375, 1280])
 			assert.deepEqual(calls, [{ machine: readOnly, scale: "week" }]);
 
 			await page.user.click(page.screen.getByRole("button", { name: "Day" }));
-			await page.screen.findByRole("slider", { name: "View machine · RTT" });
-			assert.equal(page.screen.queryByText("Connected · Direct"), null);
-			const search = page.screen.getByPlaceholderText("Find a machine");
+			await waitFor(() => assert.equal(page.screen.getAllByText("Iroh · 15 min averages").length, 2));
+			assert.ok(page.screen.queryByText("Connected · Direct") === null);
+			const search = page.screen.getByPlaceholderText<HTMLInputElement>("Find a machine");
 			await page.user.type(search, "Lab");
 			const chart = page.screen.getByRole("slider", { name: "Lab machine · RTT" });
 			chart.focus();
-			fireEvent.input(chart, { target: { value: "94" } });
+			await page.user.keyboard("{End}{ArrowLeft}");
+			await page.screen.findByText("Iroh · 15 min averages");
 			assert.match(chart.getAttribute("aria-valuetext") ?? "", /5 ms/);
 			await page.user.keyboard("{Escape}");
 			const settingsTrigger = page.screen.getByRole("button", { name: "Open machine settings for Lab machine" });
@@ -154,7 +158,7 @@ for (const width of [375, 1280])
 			assert.equal(document.activeElement === refresh, true);
 			await page.user.keyboard("{Enter}");
 			await waitFor(() => assert.equal(refresh.getAttribute("aria-disabled"), "true"));
-			page.behavior.setViewport(viewport, "dark");
+			await page.behavior.setViewport(viewport, "dark");
 			await page.user.keyboard("{Enter}");
 			assert.equal(document.activeElement === refresh, true);
 			assert.deepEqual(calls, [
@@ -167,13 +171,13 @@ for (const width of [375, 1280])
 			await waitFor(() => assert.notEqual(refresh.getAttribute("aria-disabled"), "true"));
 			assert.equal(document.activeElement === refresh, true);
 			assert.ok(page.screen.getByRole("button", { name: "Day", pressed: true }));
-			assert.equal((search as HTMLInputElement).value, "Lab");
-			assert.equal(page.screen.queryByText("View machine"), null);
+			assert.equal(search.value, "Lab");
+			assert.ok(page.screen.queryByText("View machine") === null);
 			assert.equal(page.screen.getAllByRole("slider").length, 8);
 			assert.equal(chart.isConnected, true);
 			assert.match(chart.getAttribute("aria-valuetext") ?? "", /15 ms/);
 			chart.focus();
-			page.behavior.setViewport(viewport, "light");
+			await page.behavior.setViewport(viewport, "light");
 			await waitFor(() => assert.equal(document.activeElement === chart, true));
 			assert.match(chart.getAttribute("aria-valuetext") ?? "", /15 ms/);
 			await page.user.keyboard("{Escape}");
@@ -184,14 +188,19 @@ for (const width of [375, 1280])
 			page.behavior.setTicks(thing, ["read", "use", "pair"]);
 			const settings = await page.screen.findByRole("button", { name: "Open machine settings for Lab machine" });
 			settings.focus();
-			page.behavior.setViewport(viewport, "dark");
+			await page.behavior.setViewport(viewport, "dark");
 			await waitFor(() => assert.equal(document.activeElement === settings, true));
+			const callsBeforeSettings = page.log.calls.length;
 			await page.user.keyboard("{Enter}");
-			await waitFor(() => assert.equal(page.history.url, `/w/${pi}/${session}/t/${thing}/settings`));
+			await waitFor(() => assert.equal(location.pathname, `/w/${pi}/${session}/t/${thing}/settings`));
 			page.render(<SettingsPage />);
 			const status = await page.screen.findByRole("status", { name: "Link status" });
 			assert.equal(status.textContent, "Waiting for pairing");
-			assert.deepEqual(page.log.calls, []);
+			assert.equal(
+				page.log.calls.length,
+				callsBeforeSettings,
+				"Opening settings does not change pairing or refresh",
+			);
 			assert.deepEqual(page.errors, []);
 		} finally {
 			slow.resolve();

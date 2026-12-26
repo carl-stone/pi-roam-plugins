@@ -67,9 +67,9 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(readFileSync(join(ogDir, "proxmox.svg"), "utf8")).toContain("Inspect Proxmox VE clusters");
 	});
 
-	test("publishes one component-owned preview, guide and index entry per shared directory", async () => {
+	test("publishes one component-owned preview, guide and index entry per shared UX component", async () => {
 		const folders = readdirSync(join(ROOT, "shared"), { withFileTypes: true })
-			.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+			.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "test")
 			.map(entry => entry.name).sort();
 		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
 		const index = JSON.parse(readFileSync(join(DOCS, "components/index.json"), "utf8"));
