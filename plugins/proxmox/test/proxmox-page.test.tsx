@@ -561,6 +561,11 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		weekReading.resolve();
 	}
 	await waitFor(() => assert.match(history(), /CPU70%80%/));
+	const ramWithoutSamples = within(
+		document.querySelector('[data-proxmox-node="pve1"] [data-proxmox-series="ram"]') as HTMLElement,
+	);
+	assert.ok(ramWithoutSamples.getByRole("img", { name: "RAM: no samples" }));
+	assert.ok(!ramWithoutSamples.queryByText(/^RAM ·/));
 	assert.equal(document.querySelector('[data-proxmox-tf="week"]')?.getAttribute("aria-pressed"), "true");
 	assert.equal(search.value, "117");
 	assert.ok(screen.getByRole("heading", { name: /^Guests\s*1 of 2$/ }));

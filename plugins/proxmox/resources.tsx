@@ -262,7 +262,7 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 			: t("chartMissing", t(line.label));
 		return (
 			<div key={line.label} className={styles.series} data-proxmox-series={line.label}>
-				{scaleLabel ? (
+				{scaleLabel && (!ram || line.max > 1) ? (
 					<span className={styles.rateLabel}>{t("historyScaleValue", scaleLabel, spoken(line.max))}</span>
 				) : null}
 				<span>{t(line.label)}</span>
