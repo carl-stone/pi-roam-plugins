@@ -1199,18 +1199,17 @@ export function OfficePresentationViewer({ file, onStatus, shareFile }: OfficeVi
 
 // ── 4. CSV / TSV Sortable & Filterable Data Grid (`holds: "text"`) ───────────
 
-async function loadDelimitedText(file: ViewedFile, ctx: Context): Promise<string> {
-	return new TextDecoder("utf-8").decode(await fetchViewedBytes(file, ctx));
+async function loadDelimitedGrid(file: ViewedFile, ctx: Context) {
+	const text = new TextDecoder("utf-8").decode(await fetchViewedBytes(file, ctx));
+	return parseCsvGrid(text, file.name);
 }
 
 export function OfficeGridViewer({ file, line, onStatus, shareFile }: OfficeViewerProps) {
 	const { t } = useMessages(messages);
-	const text = useOfficeLoader(file, loadDelimitedText, onStatus);
+	const parsed = useOfficeLoader(file, loadDelimitedGrid, onStatus);
 	const gridRef = useRef<HTMLTableSectionElement>(null);
 
 	const { searchQuery, changeQuery, sortState, toggleSortColumn, rowLimit, loadMore } = useOfficeGridControls();
-
-	const parsed = useMemo(() => (text === undefined ? undefined : parseCsvGrid(text, file.name)), [text, file.name]);
 
 	const visibleRows = useMemo(() => {
 		if (!parsed) return [];
@@ -1264,7 +1263,7 @@ export function OfficeGridViewer({ file, line, onStatus, shareFile }: OfficeView
 										key={rowItem.sourceRowNumber}
 									>
 										<td className={styles.rowNumberCell}>{rowItem.sourceRowNumber}</td>
-										{parsed.headers.map((_header, colIdx) => {
+										{rowItem.cells.map((cell, colIdx) => {
 											const address = XLSX.utils.encode_cell({ c: colIdx, r: rowItem.sourceRowNumber - 1 });
 											return (
 												<td
@@ -1272,10 +1271,17 @@ export function OfficeGridViewer({ file, line, onStatus, shareFile }: OfficeView
 													data-office-cell={shareFile ? address : undefined}
 													key={address}
 												>
-													<HighlightedOfficeText query={searchQuery} text={rowItem.cells[colIdx] ?? ""} />
+													<HighlightedOfficeText query={searchQuery} text={cell} />
 												</td>
 											);
 										})}
+										{rowItem.cells.length < parsed.headers.length && (
+											<td
+												aria-hidden="true"
+												colSpan={parsed.headers.length - rowItem.cells.length}
+												className={styles.dataCell}
+											/>
+										)}
 									</tr>
 								);
 							})}

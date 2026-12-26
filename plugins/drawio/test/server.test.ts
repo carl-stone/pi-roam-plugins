@@ -72,6 +72,34 @@ it("refuses diagram writes through final-component and escaping parent symlinks"
 	assert.equal(await readFile(join(outside, "nested", "direct.drawio"), "utf8"), "direct");
 });
 
+it("applies the working-folder write policy to an equivalent machine path, not a distinct sibling", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "drawio-working-folder-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const cwd = join(root, "diagrams");
+	const alias = join(root, "Diagrams");
+	const outside = join(root, "shared");
+	await mkdir(cwd);
+	await mkdir(outside);
+	await symlink(cwd, alias);
+	await symlink(outside, join(cwd, "shared"));
+	const env = new NodeExecutionEnv({ cwd });
+	const canonical = await env.canonicalPath(cwd, ctx);
+	assert.ok(canonical.ok);
+	const aliased = await resolveWriteTarget(env, join(alias, "local", "draft.dio"), undefined, ctx);
+	assert.equal(aliased, join(canonical.value, "local", "draft.dio"));
+	await assert.rejects(
+		resolveWriteTarget(env, join(alias, "shared", "drafts", "draft.dio"), undefined, ctx),
+		/escapes the working folder/,
+	);
+	await assert.rejects(stat(join(outside, "drafts")), /ENOENT/);
+	await unlink(alias);
+	await mkdir(alias);
+	const sibling = await resolveWriteTarget(env, join(alias, "drafts", "draft.dio"), undefined, ctx);
+	const written = await env.writeFile(sibling, "draft", ctx);
+	assert.equal(written.ok, true);
+	assert.equal(await readFile(join(alias, "drafts", "draft.dio"), "utf8"), "draft");
+});
+
 const xml = await readFile(new URL("fixtures/example.drawio", import.meta.url), "utf8");
 const svg = await readFile(new URL("fixtures/example.drawio.svg", import.meta.url), "utf8");
 

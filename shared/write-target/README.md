@@ -11,7 +11,7 @@ const target = await resolveWriteTarget(env, fullPath, overwrite, ctx);
 const written = await env.writeFile(target, content, ctx);
 ```
 
-For paths within the working folder, the nearest existing ancestor must resolve within that folder before the helper creates directories. An explicitly named path outside the working folder is allowed if the worker has write access. A final symlink is refused, and a regular file can be replaced only with `overwrite: true`.
+For paths within the working folder, the nearest existing ancestor must resolve within that folder before the helper creates directories. The check also applies when the output folder prefix at working-folder depth resolves to the same canonical path. This depends on the machine returning the same spelling for equivalent paths; the SDK does not expose directory identity. A path outside that scope is allowed if the worker has write access. A final symlink is refused, and a regular file can be replaced only with `overwrite: true`.
 
 These are best-effort pathname checks. `ExecutionEnv.writeFile` has no no-follow or exclusive-create option. Another process can replace the target or any directory on the path between operations. The helper is not an authorization boundary, an atomic overwrite check or a compare-and-swap.
 

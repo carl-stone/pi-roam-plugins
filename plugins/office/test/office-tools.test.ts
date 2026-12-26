@@ -37,6 +37,7 @@ import {
 	splitSearchHighlights,
 } from "../csv-grid.ts";
 import { sanitizeCssForShadowSheet, sanitizeSafeHref, sanitizeSafeImageSrc } from "../dom-sanitize.ts";
+import { checkWorkbookGrid, GRID_MAX_CELLS, GRID_MAX_COLUMNS, GRID_MAX_ROWS } from "../grid-limits.ts";
 import { generateDocxBytes, generateXlsxBytes, readOfficeDocument } from "../office-codec.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -61,6 +62,11 @@ it("creates a stored ZIP of the verified entries for third-party parsers", () =>
 		level: 0,
 	});
 	assert.throws(() => readCanonicalPackage(many), /4096 entries/);
+});
+
+it("refuses colliding Office ZIP part names", () => {
+	const parts = { "notes/Team.txt": strToU8("meeting"), "notes/team.txt": strToU8("agenda") };
+	assert.throws(() => readPackage(zipSync(parts)), /entry names are ambiguous after normalization/);
 });
 
 it("refuses packages whose local headers or streams expand beyond the central directory", () => {
@@ -330,6 +336,81 @@ it("parses CSV/TSV delimiters, quoted multiline cells, type-aware column sorting
 	assert.equal(spans.filter((s) => s.match).length, 2);
 });
 
+it("keeps ragged delimited data sparse and stops at row, column and cell limits", () => {
+	const ragged = parseCsvGrid("Name\tTeam\tRole\nGrace\nAda\tResearch", "staff.tsv");
+	assert.deepEqual(ragged.headers, ["Name", "Team", "Role"]);
+	assert.deepEqual(ragged.rows, [["Grace"], ["Ada", "Research"]]);
+	assert.match(readOfficeDocument(strToU8("Name\tTeam\tRole\nGrace"), "staff.tsv").markdown, /\n\| Grace \|$/);
+	assert.equal(parseCsvGrid("name\n".repeat(GRID_MAX_ROWS), "names.csv").rows.length, GRID_MAX_ROWS - 1);
+	assert.throws(() => parseCsvGrid("name\n".repeat(GRID_MAX_ROWS + 1), "names.csv"), /100,000 rows/);
+	assert.throws(() => parseCsvGrid(`${"name\t".repeat(GRID_MAX_COLUMNS)}name`, "names.tsv"), /1,024 columns/);
+	const row = `${"note\t".repeat(999)}done\n`;
+	assert.throws(() => parseCsvGrid(row.repeat(GRID_MAX_CELLS / 1000 + 1), "notes.tsv"), /250,000 cells/);
+});
+
+it("validates worksheet dimensions and aggregate merge work before materializing grids", () => {
+	const book = (sheet: XLSX.WorkSheet): XLSX.WorkBook => ({ SheetNames: ["Notes"], Sheets: { Notes: sheet } });
+	assert.doesNotThrow(() => checkWorkbookGrid(book({ "!ref": "XFC1048575:XFD1048576" })));
+	assert.throws(() => checkWorkbookGrid(book({ "!ref": "A1:Z10000" })), /worksheet range exceeds/);
+	assert.throws(
+		() =>
+			checkWorkbookGrid(
+				book({
+					"!ref": "A1",
+					"!merges": [XLSX.utils.decode_range("A1:Z5000"), XLSX.utils.decode_range("A5001:Z10000")],
+				}),
+			),
+		/workbook merges exceed/,
+	);
+	assert.throws(
+		() =>
+			checkWorkbookGrid({
+				SheetNames: ["January", "February"],
+				Sheets: { January: { "!ref": "A1:Z5000" }, February: { "!ref": "A1:Z5000" } },
+			}),
+		/workbook ranges exceed/,
+	);
+});
+
+it("dispatches standard spreadsheet files by their named format", () => {
+	const workbook = XLSX.utils.book_new();
+	XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Workplan"], ["Next steps"]]), "Agenda");
+	const bytes = (bookType: "xlsx" | "ods" | "biff5") =>
+		new Uint8Array(XLSX.write(workbook, { type: "array", bookType }) as ArrayBuffer);
+	assert.match(readOfficeDocument(bytes("biff5"), "plan.xls").markdown, /Next steps/);
+	assert.throws(() => readOfficeDocument(bytes("ods"), "plan.xlsx"), /alternate workbook format/);
+	assert.throws(() => readOfficeDocument(bytes("xlsx"), "plan.ods"), /alternate workbook format/);
+	assert.throws(() => readOfficeDocument(bytes("xlsx"), "plan.xls"), /expected a legacy OLE2/i);
+	const sparse = XLSX.utils.aoa_to_sheet([["January"]]);
+	XLSX.utils.sheet_add_aoa(sparse, [["December"]], { origin: "A100001" });
+	const plan = XLSX.utils.book_new();
+	XLSX.utils.book_append_sheet(plan, sparse, "Schedule");
+	const large = new Uint8Array(XLSX.write(plan, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+	assert.throws(() => readOfficeDocument(large, "plan.xlsx"), /worksheet range exceeds/);
+});
+
+it("checks the work of ordinary ODS row and cell repeats before reading the workbook", () => {
+	const office = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+	const table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
+	const text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+	const manifest = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+	const mime = "application/vnd.oasis.opendocument.spreadsheet";
+	const bytes = (rows: number, columns: number) =>
+		zipSync({
+			mimetype: strToU8(mime),
+			"META-INF/manifest.xml": strToU8(
+				`<manifest:manifest xmlns:manifest="${manifest}"><manifest:file-entry manifest:full-path="/" manifest:media-type="${mime}"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>`,
+			),
+			"content.xml": strToU8(
+				`<office:document-content xmlns:office='${office}' xmlns:table='${table}' xmlns:text='${text}'><office:body><office:spreadsheet><table:table table:name='Roster'><table:table-row table:number-rows-repeated='${rows}'><table:table-cell table:number-columns-repeated='${columns}' office:value-type='string'><text:p>Ready</text:p></table:table-cell><table:table-cell office:value-type='string'><text:p>Done</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`,
+			),
+		});
+	const repeated = readOfficeDocument(bytes(2, 2), "roster.ods");
+	assert.deepEqual(repeated.sheetNames, ["Roster"]);
+	assert.equal(repeated.markdown.match(/\| Ready \| Ready \| Done \|/g)?.length, 2);
+	assert.throws(() => readOfficeDocument(bytes(501, 500), "roster.ods"), /ODS expands beyond 250,000 cell records/);
+});
+
 it("sanitizes unsafe URLs and ShadowRoot CSS rules", () => {
 	assert.equal(sanitizeSafeHref("javascript:alert(1)"), undefined);
 	assert.equal(sanitizeSafeHref("data:text/html,<script>alert(1)</script>"), undefined);
@@ -473,9 +554,9 @@ it("exposes rcarmo__office__doc__* tools in Code Mode and registers Office FileT
 	await cp(join(REPO_ROOT, "node_modules", "@e965", "xlsx"), join(pluginDir, "node_modules", "@e965", "xlsx"), {
 		recursive: true,
 	});
-	await cp(join(REPO_ROOT, "node_modules", "fflate"), join(pluginDir, "node_modules", "fflate"), {
-		recursive: true,
-	});
+	for (const name of ["fflate", "saxes", "xmlchars"]) {
+		await cp(join(REPO_ROOT, "node_modules", name), join(pluginDir, "node_modules", name), { recursive: true });
+	}
 
 	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {

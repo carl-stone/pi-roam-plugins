@@ -212,10 +212,11 @@ function parsePackage(bytes: Uint8Array): ArchiveEntry[] {
 			throw invalidArchive("entry names must be UTF-8.");
 		}
 		const parts = name.replace(/\/$/, "").split("/");
-		if (name.includes("\0") || name.includes("\\") || parts.some((part) => !part || part === "." || part === ".."))
+		if (/[\p{Cc}\\]/u.test(name) || parts.some((part) => !part || part === "." || part === ".."))
 			throw invalidArchive("entry names must be relative package paths.");
-		if (seenNames.has(name)) throw invalidArchive(`duplicate entry "${name}".`);
-		seenNames.add(name);
+		const key = parts.join("/").toUpperCase().toLowerCase();
+		if (seenNames.has(key)) throw invalidArchive("entry names are ambiguous after normalization.");
+		seenNames.add(key);
 		if (method === 0 && compressedSize !== originalSize) throw invalidArchive("stored entry size mismatch.");
 		if (originalSize > MAX_ENTRY_BYTES || expandedTotal + originalSize > MAX_EXPANDED_BYTES)
 			throw new Error("Office archive exceeds the expanded size limit (32 MiB per file, 128 MiB total).");
@@ -362,12 +363,20 @@ export function readPackage(bytes: Uint8Array): OfficePackageEntries {
 }
 
 /** A stored ZIP with fresh headers and only the validated contents. */
+export function packVerifiedEntries(entries: OfficePackageEntries): Uint8Array {
+	let total = 0;
+	for (const data of Object.values(entries)) {
+		total += data.byteLength;
+		if (data.byteLength > MAX_ENTRY_BYTES || total > MAX_EXPANDED_BYTES)
+			throw new Error("Office archive exceeds the expanded size limit (32 MiB per file, 128 MiB total).");
+	}
+	return zipSync(entries, { level: 0 });
+}
+
 export function readCanonicalPackage(bytes: Uint8Array): {
 	readonly entries: OfficePackageEntries;
 	readonly bytes: Uint8Array;
 } {
 	const entries = readPackage(bytes);
-	// Stored entries do not give downstream parsers another compressed stream
-	// to interpret. Size is bounded by the expanded budget plus ZIP headers and names.
-	return { entries, bytes: zipSync(entries, { level: 0 }) };
+	return { entries, bytes: packVerifiedEntries(entries) };
 }

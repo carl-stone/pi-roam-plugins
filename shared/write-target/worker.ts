@@ -4,6 +4,7 @@ import {
 	lastName,
 	parentPath,
 	pathBelow,
+	pathOf,
 	pathParts,
 	resolvedPath,
 } from "@earendil-works/pi-roam/v1";
@@ -16,8 +17,22 @@ function comparable(path: string): string {
 	return pathParts(normal)?.rules.system === "windows" ? normal.toLowerCase() : normal;
 }
 
-function inside(root: string, path: string): boolean {
-	return pathBelow(comparable(root), comparable(path)) !== undefined;
+async function containingWorkingFolder(env: WriteEnv, parent: string, ctx: Context): Promise<string | undefined> {
+	if (pathBelow(env.cwd, parent) !== undefined) {
+		const resolved = await env.canonicalPath(env.cwd, ctx);
+		if (!resolved.ok) throw invalid("args", `Cannot resolve the working folder: ${resolved.error.message}`);
+		return resolved.value;
+	}
+	const working = pathParts(env.cwd);
+	const candidate = pathParts(parent);
+	if (!working || !candidate || candidate.names.length < working.names.length) return undefined;
+	const prefix = pathOf({ ...candidate, names: candidate.names.slice(0, working.names.length) });
+	// Let the machine resolve a differently spelled prefix (including case on
+	// a case-insensitive volume). Do not fold case to classify a sibling as cwd.
+	const other = await env.canonicalPath(prefix, ctx);
+	if (!other.ok) return undefined;
+	const cwd = await env.canonicalPath(env.cwd, ctx);
+	return cwd.ok && pathBelow(cwd.value, other.value)?.length === 0 ? cwd.value : undefined;
 }
 
 /**
@@ -36,12 +51,7 @@ export async function resolveWriteTarget(
 	const parent = parentPath(fullPath);
 	const basename = lastName(fullPath);
 	if (!parent || !basename || basename === "." || basename === "..") throw invalid("args", "Invalid output path.");
-	let canonicalCwd: string | undefined;
-	if (inside(env.cwd, fullPath)) {
-		const resolved = await env.canonicalPath(env.cwd, ctx);
-		if (!resolved.ok) throw invalid("args", `Cannot resolve the working folder: ${resolved.error.message}`);
-		canonicalCwd = resolved.value;
-	}
+	const canonicalCwd = await containingWorkingFolder(env, parent, ctx);
 	const requireInside = (path: string) => {
 		// Canonical paths have the machine's spelling and can be compared exactly.
 		if (canonicalCwd !== undefined && pathBelow(canonicalCwd, path) === undefined)

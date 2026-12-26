@@ -468,6 +468,25 @@ it("renders multi-sheet XLSX workbooks with formulae toggle, merged cells, sanit
 	assert.deepEqual(page.errors, []);
 });
 
+it("reports a delimited grid limit through the loader rather than rendering an error", async () => {
+	let status: ViewerStatus = { kind: "loading" };
+	page = await pageStandIns(
+		{ builtIns: PAGE_BUILT_INS, facets: [{ name: "rcarmo.office", facet: officeWeb }] },
+		context,
+	);
+	page.render(
+		<OfficeGridViewer
+			file={makeTextViewedFile("wide.tsv", `${"Name\t".repeat(1024)}Name`)}
+			onStatus={(next) => {
+				status = next;
+			}}
+		/>,
+	);
+	await waitFor(() => assert.match(status.kind === "failed" ? status.text : "", /Office grid resource limit/));
+	assert.equal(document.querySelectorAll("table").length, 0);
+	assert.deepEqual(page.errors, []);
+});
+
 it("shows the empty CSV state without sortable headers or paging", async () => {
 	page = await pageStandIns(
 		{

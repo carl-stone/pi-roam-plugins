@@ -73,6 +73,10 @@ For Word files, `docx-preview` runs with `renderAltChunks: false`. Before displa
 
 Office strips `@import`, `expression()` and external `url()` references from document styles. It applies the filtered styles inside a `ShadowRoot` using `adoptedStyleSheets`.
 
+The spreadsheet reader checks that the package matches its extension. It accepts standard XLSX workbook parts, ODS spreadsheets with a matching MIME type and manifest, and legacy OLE2 XLS workbooks. It checks ODS repeats before reading the worksheet.
+
+Each worksheet or delimited grid can have at most 100,000 rows and 1,024 columns. Worksheet ranges are limited to 250,000 cells across a workbook, including empty cells within those ranges. CSV and TSV count the fields present in the file. Workbooks can have up to 128 sheets and 4,096 merged regions covering at most 250,000 cells in total.
+
 The spreadsheet viewer uses `@e965/xlsx` for workbook data, including number and date formats. It checks external links before displaying them. Both table viewers render cell text through React without `innerHTML`. For presentations, `pptxviewjs` draws slides on an HTML canvas and uses `chart.js` for charts.
 
 ## Installation

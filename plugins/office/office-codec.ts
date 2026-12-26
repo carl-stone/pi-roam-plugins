@@ -39,24 +39,21 @@ function escapeXml(value: string): string {
 	return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-function renderMarkdownTable(rows: readonly (readonly string[])[]): string {
-	if (rows.length === 0) return "";
-	const cols = Math.max(...rows.map((r) => r.length), 0);
+function renderMarkdownTable(rows: readonly (readonly string[])[], explicitHeader?: readonly string[]): string {
+	const header = explicitHeader ?? rows[0];
+	if (!header) return "";
+	const cols = explicitHeader
+		? header.length
+		: rows.reduce((width, row) => Math.max(width, row.length), header.length);
 	if (cols === 0) return "";
-	return rows
-		.map((row, idx) => {
-			const padded: string[] = [];
-			for (let c = 0; c < cols; c += 1) {
-				const cell = String(row[c] ?? "")
-					.replace(/\r?\n/g, " ")
-					.replaceAll("|", "\\|")
-					.trim();
-				padded.push(cell);
-			}
-			const line = `| ${padded.join(" | ")} |`;
-			return idx === 0 ? `${line}\n|${" --- |".repeat(cols)}` : line;
-		})
-		.join("\n");
+	const escapeCell = (cell: string) => cell.replace(/\r?\n/g, " ").replaceAll("|", "\\|").trim();
+	const headerLine = `| ${header.map(escapeCell).join(" | ")}${" |".repeat(cols - header.length)} |`;
+	const lines = [headerLine, `|${" --- |".repeat(cols)}`];
+	for (let i = explicitHeader ? 0 : 1; i < rows.length; i += 1) {
+		// Markdown tables can omit trailing cells. Do not expand ragged rows.
+		lines.push(`| ${rows[i]!.map(escapeCell).join(" | ")} |`);
+	}
+	return lines.join("\n");
 }
 
 function readXmlTagText(xml: string, localName: string): string | undefined {
@@ -327,6 +324,7 @@ function spreadsheetBytesToMarkdown(
 
 	const sections: string[] = [];
 	for (const name of workbook.SheetNames) {
+		if (!Object.hasOwn(workbook.Sheets, name)) continue;
 		const ws = workbook.Sheets[name];
 		if (!ws) continue;
 		const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
@@ -529,7 +527,7 @@ export function readOfficeDocument(
 	} else if (ext === "csv" || ext === "tsv") {
 		const text = new TextDecoder("utf-8").decode(bytes);
 		const grid = parseCsvGrid(text, path);
-		fullMarkdown = grid.headers.length > 0 ? renderMarkdownTable([grid.headers, ...grid.rows]) : "";
+		fullMarkdown = grid.headers.length > 0 ? renderMarkdownTable(grid.rows, grid.headers) : "";
 	}
 
 	const maxChars = options?.maxChars ?? OFFICE_DEFAULT_MAX_CHARS;
