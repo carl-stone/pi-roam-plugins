@@ -20,12 +20,14 @@ Pi Roam's built-in Docs lists the topic with `pi__docs__tools__list({ prefix: "r
    - Follow Pi Roam's **sentence case** rule (`docs/names.md`) for non-proper-noun `title` and `messages.ts` labels (`"Sample counter"`, `"Session settings"`, while keeping proper nouns like `"Proxmox"` or `"Telegram"` capitalized).
 5. **Manifest & Pure-CommonMark README parity:**
    - `plugin.json` `version` **must equal** `package.json` `version`.
+   - Include `pi-roam-plugin` in each plugin’s `package.json` `keywords` for npm discovery. Catalogue search uses `roam.tags` for tag matching.
    - `README.md` must begin with `# <title>` matching `plugin.json`'s exact `title` (verified by `pi-roam plugin check`).
    - **Never put raw HTML (`<picture>`, `<img>`, `<p>`, `<details>`) or relative image links inside `plugins/<slug>/README.md`, `CHANGELOG.md`, or `docs/*.md`:** Pi Roam's **Settings → Plugins** page renders plugin Markdown with raw HTML disabled (raw tags display verbatim as text) and already renders the header icon/title above `README.md`. (`sync-catalog.ts` enforces pure CommonMark; `<picture>` blocks belong only in the repository root `README.md` for GitHub.com.)
    - `CHANGELOG.md` must add a `## [<version>]` section for each release (Pi Roam renders newer entries under *What's new* on the Plugins page).
 6. **Host packages ban (`HOST_PACKAGES`):**
    - Never list `@earendil-works/pi-roam`, `react`, `react-dom`, `@base-ui/react`, `@earendil-works/elanor-*`, `@earendil-works/chord`, `@earendil-works/pi-durable`, or `@earendil-works/pi-ai` in `dependencies` or `optionalDependencies`.
    - Declare `"peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" }` in each plugin's `package.json`.
+   - Use the SDK in the root `devDependencies` (`^1.12.0`, resolved by `bun.lock`) for catalogue checks and tests. Keep plugin development ranges compatible with that resolution and preserve the runtime peer floor when updating the SDK.
    - Never include `.npmrc` files or symlinks inside `plugins/<slug>` (Pi Roam's staging walker hard-refuses both).
    - `package.json` `exports` may expose only `./contract` (and `./contract.server`, `./contract.worker`, `./contract.web` when needed), never internal `own*.ts` modules.
 7. **Visual Identity & Dual-Scheme Icons (`DESIGN.md` — *Pi Mosaic & Wire*):**
