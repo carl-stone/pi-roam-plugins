@@ -19,12 +19,14 @@ import facet, { resolveOwnerAccounts, resolveSessionAccounts } from "../server.t
 
 const direct = "direct" as ProviderId;
 const codex = "codex" as ProviderId;
+const mistral = "mistral" as ProviderId;
 const work = "work" as SessionId;
 const home = "home" as SessionId;
 const types = new Map([
 	[direct, "openai"],
 	[codex, "openai-codex"],
 	["key", "openrouter"],
+	[mistral, "mistral"],
 	["radius", "radius"],
 ]);
 const rows = [...types].map(([thing, type]) => ({
@@ -221,6 +223,27 @@ it("retains key-based adapters and resolves the singleton Radius account only wi
 		calls.filter((c) => c.startsWith("vault")),
 		["vault:radius-account"],
 	);
+});
+
+it("only gets a Mistral inference API key for a session granted Use", async () => {
+	const { calls, server, grants, state } = providers();
+	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), []);
+	assert.ok(!calls.includes(`metadata:${mistral}`));
+	grants.set(work, [mistral]);
+	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), [], "never uses an OAuth token");
+	assert.ok(!calls.some((entry) => entry.startsWith("authorize:") || entry.startsWith("vault:")));
+	state.method = "api_key";
+	const [account] = await resolveSessionAccounts(server, work, mistral);
+	assert.ok(account && account.provider === "mistral");
+	assert.equal(account.token, "configured-key");
+	assert.ok(!calls.some((entry) => entry.startsWith("vault:")));
+	state.refresh = () => {
+		throw new Error("This key requires a model binding");
+	};
+	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), []);
+	assert.ok(!calls.some((entry) => entry.startsWith("vault:")));
+	state.refresh = () => grants.set(work, []);
+	assert.deepEqual(await resolveSessionAccounts(server, work, mistral), []);
 });
 
 function workerReader(server: Ctx<PiRoamPrincipal>) {
