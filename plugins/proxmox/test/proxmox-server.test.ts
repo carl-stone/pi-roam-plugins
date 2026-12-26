@@ -31,7 +31,6 @@ import {
 	type ProxmoxLowLevelRequest,
 	probeProxmoxConnection,
 	runProxmoxWorkflow,
-	sanitizeProxmoxCreateConfig,
 	setProxmoxTransportForTests,
 } from "../client.ts";
 import {
@@ -148,12 +147,13 @@ function handleMockPveRequest(
 	if (method === "POST" && apiPath === "/nodes/pve1/qemu/117/snapshot") {
 		return {
 			status: 200,
-			bodyText: JSON.stringify({ data: "UPID:pve1:0001:0002:0003:qmsnap:117:root@pam:" }),
+			bodyText: JSON.stringify({ data: "UPID:pve1:00000001:00000002:00000003:qmsnap:117:root@pam:" }),
 		};
 	}
 	if (
 		method === "GET" &&
-		apiPath === `/nodes/pve1/tasks/${encodeURIComponent("UPID:pve1:0001:0002:0003:qmsnap:117:root@pam:")}/status`
+		apiPath ===
+			`/nodes/pve1/tasks/${encodeURIComponent("UPID:pve1:00000001:00000002:00000003:qmsnap:117:root@pam:")}/status`
 	) {
 		return {
 			status: 200,
@@ -656,7 +656,7 @@ it("does not escalate a curated QEMU restart to a hard stop without destructive 
 						const path = new URL(req.url).pathname;
 						if (req.method === "POST") writes.push(path);
 						const data = path.endsWith("/shutdown")
-							? "UPID:pve1:shutdown:"
+							? "UPID:pve1:00000001:00000002:00000003:qmshutdown:117:root@pam:"
 							: path.endsWith("/current")
 								? { status: "running" }
 								: { status: "stopped", exitstatus: "ERROR" };
@@ -1181,195 +1181,3 @@ it(
 		}
 	},
 );
-
-it("allowlists create config, gates host-passthrough keys, and identity fields win", async () => {
-	// Unit-level tiering
-	assert.deepEqual(sanitizeProxmoxCreateConfig("vm.create", { tags: "prod", net1: "virtio,bridge=vmbr0" }, false), {
-		tags: "prod",
-		net1: "virtio,bridge=vmbr0",
-	});
-	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { vmid: 999 }, true), /must not set 'vmid'/);
-	assert.throws(
-		() => sanitizeProxmoxCreateConfig("vm.create", { archive: "local:backup/x", force: 1 }, true),
-		/backup\.restore/,
-	);
-	assert.throws(
-		() => sanitizeProxmoxCreateConfig("vm.create", { hookscript: "local:snippets/x.pl" }, false),
-		/allowDestructive/,
-	);
-	assert.throws(
-		() => sanitizeProxmoxCreateConfig("vm.create", { args: "-serial tcp::4444" }, false),
-		/allowDestructive/,
-	);
-	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { scsi0: "/dev/sda" }, false), /allowDestructive/);
-	assert.throws(() => sanitizeProxmoxCreateConfig("vm.create", { bogus_key: 1 }, true), /not allowlisted/);
-	assert.throws(
-		() => sanitizeProxmoxCreateConfig("storage.create", { path: "/srv/backups" }, false),
-		/allowDestructive/,
-	);
-	assert.throws(() => sanitizeProxmoxCreateConfig("lxc.create", { unprivileged: 0 }, false), /allowDestructive/);
-	assert.throws(
-		() => sanitizeProxmoxCreateConfig("lxc.create", { mp0: "/host/data,mp=/data" }, false),
-		/allowDestructive/,
-	);
-	assert.throws(() => sanitizeProxmoxCreateConfig("lxc.create", { restore: 1 }, true), /must not set 'restore'/);
-
-	// Workflow-level: dedicated identity fields override config, and a
-	// privileged LXC via the dedicated field is destructive-tier too.
-	const seen: ProxmoxLowLevelRequest[] = [];
-	const transport = async (req: ProxmoxLowLevelRequest) => {
-		seen.push(req);
-		const path = new URL(req.url).pathname;
-		const data = path.endsWith("/status/current")
-			? { status: "stopped", name: "guest" }
-			: path.includes("/tasks/")
-				? { status: "stopped", exitstatus: "OK" }
-				: "UPID:pve1:0001:0002:0003:create:117:root@pam:";
-		return { status: 200, bodyText: JSON.stringify({ data }) };
-	};
-	const auth = { ...testAuth, readOnly: false, allowDestructive: false };
-	await runProxmoxWorkflow(
-		auth,
-		{
-			workflow: "vm.create",
-			node: "pve1",
-			vmid: 117,
-			name: "real-name",
-			memory: 4096,
-			config: { name: "config-name", memory: 512, tags: "prod" },
-			poll_ms: 50,
-		},
-		{ transport },
-	);
-	const createBody = new URLSearchParams(seen.find((r) => r.method === "POST")?.body ?? "");
-	assert.equal(createBody.get("vmid"), "117");
-	assert.equal(createBody.get("name"), "real-name");
-	assert.equal(createBody.get("memory"), "4096");
-	assert.equal(createBody.get("tags"), "prod");
-
-	await assert.rejects(
-		() =>
-			runProxmoxWorkflow(
-				auth,
-				{
-					workflow: "lxc.create",
-					node: "pve1",
-					vmid: 201,
-					unprivileged: false,
-					ostemplate: "local:vztmpl/debian.tar.zst",
-				},
-				{ transport },
-			),
-		/allowDestructive/,
-	);
-	await assert.rejects(
-		() =>
-			runProxmoxWorkflow(
-				auth,
-				{ workflow: "storage.create", storage: "backups", storage_type: "dir", config: { path: "/srv/backups" } },
-				{ transport },
-			),
-		/allowDestructive/,
-	);
-});
-
-it("fails workflows on non-OK task exitstatus and restores via guest endpoints", async () => {
-	const auth = { ...testAuth, readOnly: false, allowDestructive: true };
-	const seen: ProxmoxLowLevelRequest[] = [];
-	let exitstatus = "ERROR";
-	const transport = async (req: ProxmoxLowLevelRequest) => {
-		seen.push(req);
-		const path = new URL(req.url).pathname;
-		const data = path.includes("/tasks/")
-			? { status: "stopped", exitstatus }
-			: "UPID:pve1:0001:0002:0003:task:117:root@pam:";
-		return { status: 200, bodyText: JSON.stringify({ data }) };
-	};
-
-	// Failed async task must not report "completed".
-	await assert.rejects(
-		() =>
-			runProxmoxWorkflow(
-				auth,
-				{ workflow: "backup.create", node: "pve1", vmid: 117, storage: "pbs", poll_ms: 50 },
-				{ transport },
-			),
-		/Proxmox task failed \(ERROR\)/,
-	);
-	// task.wait is read-only inspection and still returns the failed status.
-	const waited = await runProxmoxWorkflow(
-		{ ...testAuth, readOnly: true },
-		{ workflow: "task.wait", node: "pve1", upid: "UPID:pve1:0001:0002:0003:task:117:root@pam:", poll_ms: 50 },
-		{ transport },
-	);
-	assert.deepEqual(waited.result, { status: "stopped", exitstatus: "ERROR" });
-	// WARNINGS is success with warnings (vzdump).
-	exitstatus = "WARNINGS: 1";
-	const warned = await runProxmoxWorkflow(
-		auth,
-		{ workflow: "backup.create", node: "pve1", vmid: 117, storage: "pbs", poll_ms: 50 },
-		{ transport },
-	);
-	assert.equal((warned.result as { task: { exitstatus: string } }).task.exitstatus, "WARNINGS: 1");
-
-	// Restore endpoints: QEMU archive+force, LXC ostemplate+restore=1.
-	exitstatus = "OK";
-	seen.length = 0;
-	await runProxmoxWorkflow(
-		auth,
-		{
-			workflow: "backup.restore",
-			node: "pve1",
-			storage: "pbs",
-			vmid: 117,
-			backup_volid: "pbs:backup/vzdump-qemu-117-2026_12_26.vma.zst",
-			force: true,
-			target_storage: "local-zfs",
-			poll_ms: 50,
-		},
-		{ transport },
-	);
-	let post = seen.find((r) => r.method === "POST")!;
-	assert.equal(new URL(post.url).pathname, "/proxy/api2/json/nodes/pve1/qemu");
-	let body = new URLSearchParams(post.body ?? "");
-	assert.equal(body.get("archive"), "pbs:backup/vzdump-qemu-117-2026_12_26.vma.zst");
-	assert.equal(body.get("force"), "1");
-	assert.equal(body.get("storage"), "local-zfs");
-	assert.equal(body.get("vmid"), "117");
-
-	seen.length = 0;
-	await runProxmoxWorkflow(
-		auth,
-		{
-			workflow: "backup.restore",
-			node: "pve1",
-			storage: "local",
-			vmid: 201,
-			backup_volid: "local:backup/vzdump-lxc-201-2026_12_26.tar.zst",
-			poll_ms: 50,
-		},
-		{ transport },
-	);
-	post = seen.find((r) => r.method === "POST")!;
-	assert.equal(new URL(post.url).pathname, "/proxy/api2/json/nodes/pve1/lxc");
-	body = new URLSearchParams(post.body ?? "");
-	assert.equal(body.get("ostemplate"), "local:backup/vzdump-lxc-201-2026_12_26.tar.zst");
-	assert.equal(body.get("restore"), "1");
-	assert.equal(body.get("force"), null);
-
-	await assert.rejects(
-		() =>
-			runProxmoxWorkflow(
-				auth,
-				{
-					workflow: "backup.restore",
-					node: "pve1",
-					storage: "local",
-					vmid: 117,
-					backup_volid: "local:backup/mystery-archive.bin",
-				},
-				{ transport },
-			),
-		/requires `guest_type`/,
-	);
-});

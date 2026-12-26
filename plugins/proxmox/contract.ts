@@ -268,7 +268,12 @@ export const ProxmoxWorkflowFieldsSchema = {
 	node: opt(described(str({ min: 1, max: 255 }), "Proxmox cluster node name (auto-resolved when omitted on guests).")),
 	storage: opt(described(str({ min: 1, max: 255 }), "Proxmox storage pool identifier.")),
 	upid: opt(described(str({ min: 1, max: 512 }), "Proxmox task UPID identifier.")),
-	backup_volid: opt(described(str({ min: 1, max: 1024 }), "Backup archive volume ID for `backup.restore`.")),
+	backup_volid: opt(
+		described(
+			str({ min: 1, max: 1024 }),
+			"Backup archive volume ID from the selected source storage for `backup.restore`.",
+		),
+	),
 	storage_type: opt(
 		described(str({ min: 1, max: 128 }), "Storage plugin type for `storage.create` (dir, nfs, zfspool)."),
 	),
@@ -281,7 +286,10 @@ export const ProxmoxWorkflowFieldsSchema = {
 		),
 	),
 	guest_type: opt(
-		described(oneOf("qemu", "lxc"), "Guest type for `backup.restore` (inferred from the archive name when omitted)."),
+		described(
+			oneOf("qemu", "lxc"),
+			"Guest type for `backup.restore`. Required if the backup volume ID does not identify QEMU or LXC.",
+		),
 	),
 	target: opt(ProxmoxWorkflowTargetSchema),
 	timeframe: opt(
@@ -299,11 +307,21 @@ export const ProxmoxWorkflowFieldsSchema = {
 	sockets: opt(described(int({ min: 1, max: 64 }), "CPU socket count for `vm.create`.")),
 	ostype: opt(described(str({ min: 1, max: 64 }), "Guest OS type for `vm.create` (for example `l26`).")),
 	net0: opt(described(str({ min: 1, max: 1024 }), "Primary NIC spec for create workflows.")),
-	ostemplate: opt(described(str({ min: 1, max: 1024 }), "Container template volume ID for `lxc.create`.")),
+	ostemplate: opt(
+		described(
+			str({ min: 1, max: 1024 }),
+			"Managed `vztmpl` volume ID for `lxc.create`. Use `backup.restore` for backups.",
+		),
+	),
 	rootfs: opt(described(str({ min: 1, max: 1024 }), "Root filesystem spec for `lxc.create` (such as `local-lvm:8`).")),
 	password: opt(described(str({ min: 1, max: 512 }), "Optional initial root password for `lxc.create`.")),
 	ssh_public_keys: opt(described(str({ min: 1, max: 16_384 }), "Authorized SSH public keys for `lxc.create`.")),
-	unprivileged: opt(described(bool(), "Create an unprivileged LXC container (`lxc.create`).")),
+	unprivileged: opt(
+		described(
+			bool(),
+			"Create an unprivileged LXC container (`lxc.create`, default true). Explicit false requires Allow destructive workflows.",
+		),
+	),
 	config: opt(
 		described(
 			map(JsonAnySchema),
@@ -323,7 +341,12 @@ export const ProxmoxWorkflowFieldsSchema = {
 	compress: opt(
 		described(str({ min: 1, max: 64 }), "Backup compression for `backup.create` (`zstd`, `lzo`, `gzip`)."),
 	),
-	slot: opt(described(str({ min: 1, max: 32 }), "VM CD-ROM bus slot for ISO attach/detach (default `ide2`).")),
+	slot: opt(
+		described(
+			str({ min: 1, max: 32 }),
+			"QEMU IDE, SATA or SCSI CD-ROM slot for ISO operations and VM creation (default `ide2`).",
+		),
+	),
 	iso_volume: opt(described(str({ min: 1, max: 1024 }), "ISO volume ID for `vm.iso.attach` or `vm.create`.")),
 	disk: opt(described(str({ min: 1, max: 64 }), "Disk slot identifier (`scsi0`, `virtio0`, `sata0`, `ide0`).")),
 	size: opt(described(str({ min: 1, max: 64 }), "Target size or delta for `vm.disk.resize` (such as `+10G`).")),
