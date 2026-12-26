@@ -69,6 +69,7 @@ elif op == 'groupadd':
     d['accounts'][name] = {'gid': 6100 + len(d['accounts'])}
     save('groupadd ' + name)
 elif op == 'useradd':
+    assert not any(arg.startswith("CREATE_MAIL_SPOOL=") for arg in sys.argv), "Debian 13 rejects this login.defs key"
     name = args[-1]
     if d.get('fail_useradd') == name:
         del d['fail_useradd']

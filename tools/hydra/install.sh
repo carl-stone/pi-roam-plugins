@@ -438,7 +438,7 @@ same_bundle() {
 create_account() {
     if [ "$3" = - ]; then groupadd --system "$1"; fi
     if [ "$4" = - ]; then
-        useradd --system --no-create-home --no-user-group --no-log-init --key CREATE_MAIL_SPOOL=no \
+        useradd --system --no-create-home --no-user-group --no-log-init \
             --gid "$1" --home-dir "$2" --shell "$nologin" --comment "$account_comment" "$1"
     fi
 }

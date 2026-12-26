@@ -7,7 +7,6 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
 	BACKGROUND_CONTEXT as ctx,
 	type PiRoamPrincipal,
@@ -24,6 +23,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { piEnvDaemons } from "@earendil-works/pi-roam/v1/worker";
 import { MachineEnvs } from "@earendil-works/pi-roam/v1/worker/environments";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { Hydra, type HydraId } from "../contract.ts";
 import { slotOf } from "../invite.ts";
 import { Targets } from "../own.ts";
@@ -76,10 +76,11 @@ it("the real MachineEnvs entry checks the worker's live scope and uses pi-env fo
 		await once(http, "listening");
 		const address = http.address();
 		assert.ok(address && typeof address !== "string");
-		const root = fileURLToPath(new URL("../", import.meta.url));
+		const root = join(dir, "source");
+		const plugin = await stagePlugin(root, "hydra");
 		const server = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
 		try {
-			const h = await testHarness(server, { plugins: [root, builtInPlugin("environments")] }, ctx);
+			const h = await testHarness(server, { plugins: [plugin, builtInPlugin("environments")] }, ctx);
 			try {
 				const by = await owner(server, ctx);
 				const things = await thingsStore(server.host, ctx);

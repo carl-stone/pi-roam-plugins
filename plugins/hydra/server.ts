@@ -156,7 +156,7 @@ export default defineFacet((host, self) => {
 			admit: ({ machine, workspace }, principal, self) => {
 				const caller = callerOfPrincipal(principal);
 				if (caller.kind !== "person") return constant(denied);
-				const gives = self.get(Gives, { workspace, callerKey: callerKey(caller) });
+				const gives = self.get(Gives, { workspace, callerKey: callerKey(principal) });
 				return self.derive([gives.state, gives.answers], ([state, now]) => {
 					if (state.kind !== "live") return denied;
 					const answer = Object.hasOwn(now, machine) ? now[machine] : undefined;
