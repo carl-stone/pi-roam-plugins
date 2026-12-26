@@ -56,7 +56,7 @@ Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure
 
 ## Revoke or replace a machine
 
-A Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the host, invalidates the pairing and clears its history. The machine and its workspace permissions remain. To reconnect the same host, issue a fresh command for the same parent, route and machine. Check permissions again before pairing a replacement host.
+A Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the host, invalidates the pairing and clears its history. The machine and its workspace permissions remain. To reconnect the same host, issue a fresh command for the same parent and machine. You can choose a different route in the fresh command; the installer keeps the remote identity and restores the former route if local activation fails. Check permissions again before pairing a replacement host.
 
 Deleting the machine in Pi also revokes access. Neither operation uninstalls services or erases remote files. To stop retries on a retired host, run `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. See [upgrade, rollback and removal](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md) for managed installations. The installer will not take over accounts from an unmanaged preview.
 

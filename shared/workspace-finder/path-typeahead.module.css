@@ -15,10 +15,11 @@
 }
 
 .pathInput,
-.openButton {
-	font: var(--semantic-typography-ui-secondary);
+.option {
+	font: var(--semantic-typography-code-secondary);
 }
 .openButton {
+	font: var(--semantic-typography-ui-secondary);
 	min-block-size: var(--semantic-dimension-size-small);
 }
 
@@ -42,7 +43,6 @@
 	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
 	border-radius: var(--semantic-dimension-radius-small);
 	color: var(--semantic-color-text-primary);
-	font: var(--semantic-typography-ui-secondary);
 	cursor: pointer;
 	user-select: none;
 }

@@ -1,6 +1,6 @@
 # Install and maintain a Hydra machine
 
-Run the pairing command from Pi Roam as root on the remote Linux host. It checks the archive against the hash in the command, extracts it into a temporary directory, and passes the invitation to `install.sh` on stdin. Treat the command as a secret. Keep it out of shell history, shell traces and support logs.
+Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. Run the pairing command from Pi Roam as root on the remote Linux host. It checks the archive against the hash in the command, extracts it into a temporary directory, and passes the invitation to `install.sh` on stdin. Treat the command as a secret. Keep it out of shell history, shell traces and support logs.
 
 ## Host requirements
 
@@ -15,7 +15,13 @@ The installer creates two locked local system accounts. `pi-hydra-link` holds th
 
 ## Retry enrolment
 
-If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Run a fresh command from Pi Roam for the same parent, route and slot if the invitation has expired or been replaced. Reusing an acknowledged command does not test the current link. After an owner revokes the pairing, use a fresh command for the same machine, route and parent. A new invitation restarts the link and requires a new acknowledgement. Both cases preserve the identity and binaries. The installer refuses a different parent, route or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
+If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Run a fresh command from Pi Roam for the same parent and slot if the invitation has expired or been replaced, or after the owner revokes the pairing. A new invitation restarts the link and requires a new acknowledgement. Rerunning an acknowledged command does not test the current link. The installer refuses a different parent or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
+
+## Change the route
+
+Choose the new route when generating a fresh invitation for the same parent and machine. To change the route of a paired host, first revoke its pairing in Pi. If the command uses a new release, upgrade from the verified bundle before running the command. The installer keeps the remote identity and work. Pi's pin and the parent's acknowledgement decide whether pairing succeeds; the local receipt only recognises a command used before.
+
+If local service activation fails, the installer tries to restore the previous route, receipt and any pending invitation. After an interruption, the next invocation with a verified installer tries the same recovery before proceeding. A restored invitation can have expired or been replaced at the parent. If the units start but the new link cannot reach the parent, the installer leaves the new route installed and the link retries. Check **Link status**. To return to the former route after activation, use another fresh invitation. The binary `rollback` command does not change the route.
 
 ## Upgrade, roll back or uninstall
 
@@ -29,10 +35,10 @@ sh install.sh uninstall
 
 - `upgrade` replaces the selected release and retains the former release. A separate pairing command never replaces an installed release. `rollback` swaps the current and previous releases. Both preserve the boot enablement and running state of the link and socket. The link reconnects, and in-flight channels may fail. Neither command stops accepted pi-env service instances.
 - If activation fails, the installer tries to restore the previous release and unit state. If interrupted, the next invocation with a verified installer tries to restore that state before continuing. Activation checks local systemd state; a running service does not establish that the parent is reachable. Check the machine in Pi Roam after maintenance.
-- `uninstall` removes the managed units and binaries. Close active pi-env sessions and kept terminals first. It retains both accounts, both homes, and the ownership and enrolment records under `/usr/local/lib/pi-hydra`. A later install for the same parent, route and slot uses the retained key. To revoke access, remove the machine pairing at the parent as a separate step.
+- `uninstall` removes the managed units and binaries. Close active pi-env sessions and kept terminals first. It retains both accounts, both homes, and the ownership and enrolment records under `/usr/local/lib/pi-hydra`. A later install for the same parent and slot uses the retained key. To revoke access, remove the machine pairing at the parent as a separate step.
 
 The installer refuses pre-existing Hydra services or accounts it cannot identify as managed, including installs from the earlier preview. It does not adopt them. Back up `/var/lib/pi-hydra-link` and `/var/lib/pi-hydra` with their owners and modes, then arrange a manual migration or enrol a clean host. Do not remove the accounts or homes in response to a conflict message. Restrict access to backups of the link home: it contains the private machine key and may contain a current invitation.
 
 ## Validate installer changes
 
-Run `python3 tools/hydra/test-install.py` from an unprivileged checkout. Its fixtures replace account and systemd commands, cover x86-64 and ARM64 preflight and exercise activation failure, interrupted upgrade, rollback and uninstall. They do not start a system manager, contact a parent or test terminal survival on a real host.
+Run `python3 tools/hydra/test-install.py` from an unprivileged checkout. Its fixtures replace account and systemd commands, cover x86-64 and ARM64 preflight and exercise activation failure, interrupted upgrade, route recovery, rollback and uninstall. They do not start a system manager, contact a parent or test terminal survival on a real host.

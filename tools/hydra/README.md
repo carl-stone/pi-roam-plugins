@@ -10,7 +10,7 @@ The parent accepts outbound Iroh connections from machines. Run one parent besid
 
 ## Choose how the machine finds the parent
 
-The first field of `distribution` selects the route. Hydra copies it into the one-use command. Restart the parent after changing it. The installer stores the route with the pinned parent key, so do not change it for existing machines without arranging their migration.
+The first field of `distribution` selects the route. Hydra copies it into the one-use command. Restart the parent after changing it. The installer stores the route with the pinned parent key. Plan for existing hosts before changing the parent route. Revoke and issue a new invitation per host to switch routes without changing its identity. See [change the route](installation.md#change-the-route).
 
 - `public`: use n0’s built-in Iroh relay map without publishing or looking up rendezvous records. This is the setup example’s default. The agent tries the parent’s pinned identity through the built-in relays.
 - `https://relay.example.org`: replace this with the HTTPS origin of a compatible Iroh relay both sides can reach. An optional port is fine. Use a valid TLS certificate. A reverse proxy must support the Iroh relay protocol and long-lived WebSocket connections. There is no public discovery or second relay if this one fails.
@@ -24,7 +24,7 @@ With any relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct pa
 
 ## Set up the parent once
 
-For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.2.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
+For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. The corresponding tag for plugin 0.2.0 is `pi-roam-hydra-v0.2.0`. If the release is unavailable, wait for it or use a verified build and distribution mirror you operate. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
 Do not overwrite a running installation. First [verify the release and its provenance](release.md#verify-before-installing-or-mirroring). Run the following in the verified download directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the directory if Pi runs in a container. Give Pi and the parent the same local directory inode, owned by the unprivileged Pi account, mode 0700, with Linux file locking. Do not mount it into remote machines.
 
@@ -67,14 +67,14 @@ Leave `supervise.sha256` absent. Run this command as the Pi service user with a 
 
 ### Check and maintain the installation
 
-Check for the private `connect` socket and `public` file. [Pair a machine](../../plugins/hydra/README.md) and check **Link status**. For remote prerequisites, retries, updates and removal, see [remote installation and maintenance](installation.md).
+Check for the private `connect` socket (mode 0700) and `public` file. [Pair a machine](../../plugins/hydra/README.md) and check **Link status**. For remote prerequisites, retries, updates and removal, see [remote installation and maintenance](installation.md).
 
 Before upgrading, drain active sessions and stop the supervisor. Back up the private directory with permissions intact. Replace the executable and release URL and checksums together. For managed supervision, refresh `supervise.sha256` from the verified replacement before enabling the plugin. To roll back, restore the previous executable and distribution settings together, not a stale set of pairings. Never run two copies with the same parent identity. If the parent key is compromised, stop it, retire the identity and re-enrol hosts against a new trusted parent. Do not restore revoked grants or old invitations from a backup.
 
 ## Access and failure behaviour
 
 - The command includes a parent public key, a slot derived from the Pi machine ID, and a ten-minute invitation. Do not log it or save it in shell history. Only the archive name goes to the download server. The remote generates its own key and pins the parent. The first valid claim pins the machine key. A restart uses that key, never a new invitation.
-- Treat the state directory and the local Pi service account as trusted. The Unix socket is not a security boundary between programs running as this account. Keep agents that are not trusted on separate hosts. The plugin checks Work for each worker connection and closes its channels when it loses access.
+- Treat the state directory and the local Pi service account as trusted. The Unix socket is not a security boundary between programs running as this account. Keep agents that are not trusted on separate hosts. The plugin checks Work for each worker connection and closes its channels on loss of Work or owner revocation.
 - Each stream starts a separate `pi-env serve` via a private systemd socket. A lost stream fails outstanding work. Reconnecting does not repeat it. Check `journalctl -u pi-hydra` for connection problems. A different parent or slot requires an intentional reinstall, not a second pairing command.
 
 ## Check the selected path

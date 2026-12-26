@@ -10,6 +10,8 @@ In **Files**, open a source file, shell script, SQL query or Markdown document. 
 
 For files without an extension, such as `Makefile` and `Dockerfile`, choose **+ → Editor** or run **Open editor pane**. Type part of a name, use the arrow keys to select a match and press `Enter`. You can also type a path and choose **Open**. Use `Tab` to complete a path such as `/dir/prefix`.
 
+To browse a folder, type its path and choose **Open**. The picker adds a trailing slash and lists matches in that folder. You can browse without leaving your current file, even with unsaved edits.
+
 Choosing a file replaces the current Editor tab. If the file is already open, Editor switches to that tab. Apply or cancel any open property edit, then **Save** or **Revert** your changes before switching files.
 
 **Read** access to the machine lets you view permitted files with line numbers and search with **Find** (`Mod+F`). `Mod` means `Cmd` on macOS and `Ctrl` elsewhere. Editing requires **Use** access and a UTF-8 file no larger than 2 MiB.
@@ -68,7 +70,7 @@ In **Your preferences → Editor**, turn off **Open Markdown in Live preview** t
 
 `rcarmo__editor__open({ path: "src/app.ts", line: 42 })` opens the file at line 42 in the session’s **Editor** pane. The `path` can be absolute or relative to the conversation’s working folder. The optional `line` starts at 1.
 
-`rcarmo__editor__close` requests closing Editor tabs in the session. Pass `path` to target tabs for that exact file. Tabs with unsaved edits or a save in progress stay open. Switching tabs keeps the draft, and opening another file in the Editor pane uses a separate tab.
+`rcarmo__editor__close` requests closing Editor tabs in the session. Pass `path` to target tabs for that exact file. Tabs with unsaved edits or a save in progress stay open. An agent can open a separate file tab. A folder address fills the picker instead of opening a text buffer.
 
 ## How the editor handles files
 

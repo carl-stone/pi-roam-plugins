@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+- Add an agent guide for `rcarmo.drawio:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.11] - 2026-12-26
 
 - Create missing folders when writing a diagram from Code Mode. Refuse target symlinks and directory links that redirect a path outside the working folder.

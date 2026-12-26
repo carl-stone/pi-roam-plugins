@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Add an agent guide for `rcarmo.goals:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.2.7] - 2026-12-26
 
 - Agent tools can tighten budgets but cannot clear them, reset usage, or reactivate terminal goals. Editing a goal in the pane preserves limits omitted from the request; an explicit blank can clear a limit.

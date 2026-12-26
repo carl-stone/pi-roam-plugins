@@ -5,11 +5,12 @@
 import { Button, Chip, EmptyState, IconButton, SegmentedControl, Stack } from "@earendil-works/elanor-react";
 import {
 	BACKGROUND_CONTEXT,
-	isFullPath,
+	type Context,
 	lastName,
 	PI_WORKSPACE,
 	type SessionId,
 	type WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/preferences";
@@ -902,16 +903,14 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 	const sessionMachine = convLoc.kind === "ready" ? (convLoc.chosen?.machine ?? undefined) : undefined;
 	const sessionFolder = convLoc.kind === "ready" ? (convLoc.chosen?.folder ?? undefined) : undefined;
 
-	const [pathInput, setPathInput] = useState(route.value?.path ?? "");
-	const [localSpot, setLocalSpot] = useState<{
-		path: string;
-		machine?: MachineId | undefined;
-		line?: number | undefined;
-	}>();
+	const routePath = route.value?.path;
+	const routeMachine = route.value?.machine;
+	const [pathInput, setPathInput] = useState(routePath ?? "");
+	const [localSpot, setLocalSpot] = useState<EditorSpot>();
+	const [checkedFile, setCheckedFile] = useState<EditorSpot>();
 	const [loadErr, setLoadErr] = useState<string>();
 	const [loadingFile, setLoadingFile] = useState(false);
 	const guard = useRef<(() => boolean) | undefined>(undefined);
-	const opening = useRef(0);
 	const replacing = useRef<{ from: PaneId; to: EditorSpot } | null>(null);
 	const onGuardChange = useCallback((next: (() => boolean) | undefined) => {
 		guard.current = next;
@@ -929,18 +928,63 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 		setLoadErr(status.kind === "failed" ? status.text : undefined);
 	}, []);
 	const active = localSpot ?? route.value;
-	const activePath = active?.path;
 	const effectiveMachine = active?.machine ?? sessionMachine;
 	const effectiveFolder = effectiveMachine === sessionMachine ? sessionFolder : undefined;
 
 	useEffect(() => {
-		setPathInput(route.value?.path ?? "");
+		setPathInput(routePath ?? "");
 		setLocalSpot(undefined);
-		return () => {
-			opening.current++;
-		};
-	}, [route.value]);
+		setLoadErr(undefined);
+	}, [routePath]);
 
+	const resolvePath = useCallback(
+		async (path: string, context: Context) => {
+			if (!client) return;
+			setLoadErr(undefined);
+			try {
+				const target = await client.resolveMarkdownTarget(
+					{
+						workspace: session,
+						...(effectiveMachine !== undefined ? { machine: effectiveMachine } : {}),
+						...(effectiveFolder !== undefined ? { folder: effectiveFolder } : {}),
+						path,
+					},
+					context,
+				);
+				if (context.abortSignal?.aborted) return;
+				if (target.kind === "missing") {
+					setLoadErr(t("missingFile"));
+					return;
+				}
+				return { kind: target.kind, machine: target.machine, path: target.resolvedPath };
+			} catch (err) {
+				if (!context.abortSignal?.aborted) setLoadErr(err instanceof Error ? err.message : String(err));
+			}
+		},
+		[client, effectiveMachine, effectiveFolder, session, t],
+	);
+
+	// Restored and agent-opened tabs bypass the picker. Check the target before
+	// mounting the reader, without moving focus or listing a folder in the background.
+	useEffect(() => {
+		if (!client || !routePath || !routeMachine || localSpot) return;
+		const controller = new AbortController();
+		setLoadingFile(true);
+		void resolvePath(routePath, withAbortSignal(controller.signal, BACKGROUND_CONTEXT)).then((target) => {
+			if (controller.signal.aborted) return;
+			setLoadingFile(false);
+			if (target?.kind === "file") setCheckedFile({ machine: routeMachine, path: routePath });
+			if (target?.kind === "directory") {
+				const directory = target.path.endsWith("/") ? target.path : `${target.path}/`;
+				setPathInput((current) => (current === routePath ? directory : current));
+			}
+		});
+		return () => controller.abort();
+	}, [routePath, routeMachine, localSpot, client, resolvePath]);
+
+	const activePath =
+		localSpot?.path ??
+		(checkedFile?.machine === routeMachine && checkedFile?.path === routePath ? routePath : undefined);
 	const syntheticFile = useMemo(() => {
 		if (activePath === undefined || !client) return undefined;
 		return {
@@ -964,54 +1008,27 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 		};
 	}, [activePath, client, effectiveFolder, effectiveMachine, session]);
 
-	function openFile(path: string, machine = effectiveMachine, line?: number) {
-		const request = ++opening.current;
-		if (guard.current?.()) return;
-		if (!side || !tabs) {
-			setLoadErr(undefined);
-			setPathInput(path);
-			setLocalSpot({ path, machine, line });
-			return;
-		}
-		const spotLine = line === undefined ? {} : { line };
+	function replaceFile(path: string, machine = effectiveMachine, line?: number) {
+		if (!machine || guard.current?.()) return;
+		const spot = { machine, path, line };
 		setLoadErr(undefined);
-		const replace = (spot: EditorSpot) => {
-			if (request !== opening.current || guard.current?.()) return;
-			const sources = editorTabs(tabs, route.value);
-			// Never guess which tab to retire if an address has two different encodings.
-			const from = sources.length === 1 ? sources[0] : undefined;
-			if (!from) return;
-			setPathInput(spot.path);
-			if (editorPaneKey(route.value) === editorPaneKey(spot)) return;
-			replacing.current = { from, to: spot };
-			const existing = editorTabs(tabs, spot)[0];
-			if (existing) tabs.show(existing);
-			else route.replace(spot);
-		};
-		if (machine && isFullPath(path)) {
-			replace({ machine, path, ...spotLine });
+		setPathInput(path);
+		if (!side || !tabs) {
+			setLocalSpot(spot);
 			return;
 		}
-		void client
-			?.resolveMarkdownTarget(
-				{
-					workspace: session,
-					...(machine !== undefined ? { machine } : {}),
-					...(effectiveFolder !== undefined && machine === effectiveMachine ? { folder: effectiveFolder } : {}),
-					path,
-				},
-				BACKGROUND_CONTEXT,
-			)
-			.then(
-				(resolved) => {
-					if (request !== opening.current) return;
-					if (resolved.kind !== "file") setLoadErr(t("missingFile"));
-					else replace({ machine: resolved.machine, path: resolved.resolvedPath, ...spotLine });
-				},
-				(err) => {
-					if (request === opening.current) setLoadErr(err instanceof Error ? err.message : String(err));
-				},
-			);
+		const sources = editorTabs(tabs, route.value);
+		// Never guess which tab to retire if an address has two different encodings.
+		const from = sources.length === 1 ? sources[0] : undefined;
+		if (!from) return;
+		if (editorPaneKey(route.value) === editorPaneKey(spot)) {
+			setCheckedFile(spot);
+			return;
+		}
+		replacing.current = { from, to: spot };
+		const existing = editorTabs(tabs, spot)[0];
+		if (existing) tabs.show(existing);
+		else route.replace(spot);
 	}
 
 	if (hold.kind === "loading") {
@@ -1045,6 +1062,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 			data-editor-pane="ready"
 		>
 			<WorkspacePathFinder
+				resolvePath={resolvePath}
 				findFiles={hold.held.plain.findFiles}
 				folder={effectiveFolder}
 				machine={effectiveMachine}
@@ -1053,13 +1071,13 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 				openLabel={t("openFileButton")}
 				placeholder={t("pathPlaceholder")}
 				onChange={setPathInput}
-				onOpenFile={openFile}
+				onOpenFile={replaceFile}
 				value={pathInput}
 				workspace={session}
 			/>
 
 			<ErrorLine text={loadErr} />
-			<LoadingStatus label={syntheticFile && loadingFile ? t("loading") : undefined} />
+			<LoadingStatus label={loadingFile ? t("loading") : undefined} />
 
 			{syntheticFile ? (
 				<EditorFileViewer
@@ -1070,7 +1088,7 @@ export function EditorSidePane({ session, conversation, route }: SidePartProps<E
 					line={active?.line}
 					closeKey={editorPaneKey(route.value)}
 					onGuardChange={onGuardChange}
-					onNavigateWorkspaceFile={openFile}
+					onNavigateWorkspaceFile={replaceFile}
 					onStatus={onStatus}
 					sendTarget={{ session, conversation }}
 				/>

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+- Add an agent guide for `rcarmo.viewer:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.1.11] - 2026-12-26
+
+- Paths and suggestions in the workspace picker use a monospace font again.
+
 ## [0.1.10] - 2026-12-26
 
 - The workspace file picker uses the same compact search field and **Open** button as Editor. Keyboard navigation keeps the selected match in view.

@@ -35,12 +35,19 @@ import { EditorService, EditorFontSizePreference, EditorVimPreference, EditorLin
 export default defineFacet((host, self) => {
 	self.contribute(Preferences, [EditorFontSizePreference, EditorVimPreference, EditorLineWrapPreference]);
 	const machine = ${JSON.stringify(machine)};
+	const note = { path: "/workspace/notes/draft.md", displayPath: "/workspace/notes/draft.md", kind: "file" };
 	const next = { path: "/workspace/next.ts", displayPath: "next.ts", kind: "file", marks: [0, 1, 2, 3] };
 	const content = ${JSON.stringify(content)};
 	host.serve(EditorService, () => ({
-		findFiles: async ({ query }) => ({ machine, rootFolder: "/workspace", items: query === "next" ? [next] : [], truncated: false }),
-		readFile: async ({ path }) => ({ machine, path, content, size: content.length, mtimeMs: 1000, sha256: "editor_browser_fixture_1000", writable: true }),
-		resolveMarkdownTarget: async ({ path }) => ({ machine, resolvedPath: path.startsWith("/") ? path : "/workspace/" + path, kind: "file" }),
+		findFiles: async ({ query }) => ({ machine, rootFolder: "/workspace", items: query === "next" ? [next] : query === "/workspace/notes/" ? [note] : [], truncated: false }),
+		readFile: async ({ path }) => {
+			if (path === "/workspace/notes") throw new Error("Attempted to read a directory");
+			return { machine, path, content, size: content.length, mtimeMs: 1000, sha256: "editor_browser_fixture_1000", writable: true };
+		},
+		resolveMarkdownTarget: async ({ path }) => {
+			const resolvedPath = path.startsWith("/") ? path : "/workspace/" + path;
+			return { machine, resolvedPath, kind: resolvedPath === "/workspace/notes" ? "directory" : "file" };
+		},
 		readMarkdownAsset: async () => { throw new Error("Unused in this fixture"); },
 		saveFile: async () => { throw new Error("Save must refuse pending input"); },
 	}), { admit: admitOwner });
@@ -262,9 +269,6 @@ it(
 								return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
 							});
 							const bar = document.querySelector('[data-editor-bar]');
-							const finder = document.querySelector('[data-workspace-finder-input]').form;
-							const open = finder.querySelector('button');
-							const save = bar.querySelector('[data-editor-save] button');
 							return fits && bar.scrollWidth <= bar.clientWidth && row.scrollWidth <= row.clientWidth &&
 								document.activeElement === input && input.value === 'Unapplied note' && input.selectionStart === 2 && input.selectionEnd === 5;
 						})()`),
@@ -331,6 +335,23 @@ it(
 					await browser.wait(
 						`!${shadow}.querySelector('[data-table-editor]') && ${shadow}.querySelector('.cm-content').textContent.includes('Jess\\\\|Lee')`,
 					);
+					// Browsing a folder does not replace a dirty document or change its address.
+					for (const folder of ["/workspace/notes", "notes"]) {
+						await typePath(folder);
+						if (folder.startsWith("/")) await browser.click("[data-workspace-finder-open] button");
+						else await browser.enter();
+						const field = select("[data-workspace-finder-input]");
+						await browser.wait(
+							`${field}.value === '/workspace/notes/' && !!${select('[data-workspace-finder-option="/workspace/notes/draft.md"]')}`,
+						);
+						assert.equal(
+							await browser.evaluate(
+								`document.activeElement === ${field} && location.pathname.endsWith('/example.md') && !!${select('[data-editor-status="dirty"]')} && ${shadow}.querySelector('.cm-content').textContent.includes('Jess')`,
+							),
+							true,
+						);
+						await browser.escape();
+					}
 					await pickFile();
 					await browser.wait(`document.body.textContent.includes('Save or revert your changes')`);
 					assert.equal(await browser.evaluate(`document.querySelectorAll('[data-editor-pane]').length`), 1);
@@ -348,6 +369,25 @@ it(
 					assert.equal(await browser.evaluate(`document.querySelectorAll('[data-editor-pane]').length`), 1);
 					await checkMetrics();
 				}
+				// A direct address can name a directory too. It must not mount a text buffer.
+				await page.open(
+					targetPath(
+						[pi, harness.workspace],
+						{ kind: "workspace", workspace: harness.workspace },
+						{ kind: "app", app: "pi.coding.app" as ViewId },
+						["~side", "rcarmo.editor.pane", ...editorPaneRoute.format({ machine, path: "/workspace/notes" })],
+					),
+				);
+				const folderPane = "[data-editor-pane]:has([data-editor-empty])";
+				await browser.wait(
+					`${select(`${folderPane} [data-workspace-finder-input]`)}?.value === '/workspace/notes/'`,
+				);
+				assert.equal(
+					await browser.evaluate(
+						`!!${select(folderPane)} && !document.body.textContent.includes('Attempted to read a directory')`,
+					),
+					true,
+				);
 				assert.deepEqual(browser.errors, []);
 			} finally {
 				await harness.close(ctx);
