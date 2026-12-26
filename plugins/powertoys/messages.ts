@@ -52,6 +52,9 @@ export const messages = powertoysPlugin.messages({
 		paneControlsLabel: "Show quick pane zoom and split controls",
 		paneControlsDescription:
 			"Add 1-click Zoom/Restore (Shift+Mod+Enter), Split right/down, and directional Move buttons to desktop pane tab bars.",
+		horizontalTerminalTabsLabel: "Use horizontal terminal tabs",
+		horizontalTerminalTabsDescription:
+			"Show terminal windows above the output in Terminals and Ghostty. The phone switcher stays available in Terminals.",
 		terminalDropPasteLabel: "Enable file drop and clipboard image paste in terminals",
 		terminalDropPasteDescription:
 			"Drop files or paste clipboard images onto a terminal to save them into the session uploads folder and insert their shell-quoted paths without pressing Enter.",

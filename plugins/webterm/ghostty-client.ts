@@ -42,7 +42,6 @@ export interface MountedWebtermHandle {
 	pasteText(text: string): void;
 	sendRaw(text: string): void;
 	setFontSize(size: WebtermFontSize): void;
-	syncTheme(): void;
 	focus(): void;
 	dispose(): void;
 }
@@ -135,47 +134,84 @@ async function getSharedGhosttyInstance(doc: Document): Promise<{
 	return { runtime, ghostty: await sharedGhosttyPromise };
 }
 
-function resolveCssColor(host: HTMLElement, expr: string, fallback: string): string {
+// Keep CSS token resolution in the browser so OKLCH, color-mix(), and custom tints
+// reach both Ghostty renderers as the same sRGB hex values.
+function themeColors(host: HTMLElement, isDark: boolean) {
+	const fallback = {
+		background: isDark ? "#16181f" : "#f7f7f5",
+		foreground: isDark ? "#e6edf3" : "#1d2330",
+		cursor: isDark ? "#4d9abf" : "#3683aa",
+		selectionBackground: isDark ? "#2d4f6c" : "#cfe3f2",
+		selectionForeground: isDark ? "#e6edf3" : "#1d2330",
+	};
 	const doc = host.ownerDocument;
-	if (!doc?.body || typeof getComputedStyle !== "function") return fallback;
+	const win = doc.defaultView;
+	const canvas = doc.createElement("canvas");
+	canvas.width = canvas.height = 1;
+	const ctx = canvas.getContext("2d", { willReadFrequently: true });
+	if (!win || !ctx) return fallback;
 	const probe = doc.createElement("span");
-	probe.style.position = "absolute";
-	probe.style.visibility = "hidden";
-	probe.style.pointerEvents = "none";
-	probe.style.color = expr;
-	host.appendChild(probe);
-	const computed = getComputedStyle(probe).color.trim();
-	probe.remove();
-	if (!computed || computed === expr) return fallback;
-	const m = computed.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
-	if (m) {
-		const hex = (n: string) => Number(n).toString(16).padStart(2, "0");
-		return `#${hex(m[1]!)}${hex(m[2]!)}${hex(m[3]!)}`;
+	probe.style.display = "none";
+	host.append(probe);
+	const read = (expression: string, fallback: string, over?: string) => {
+		probe.style.backgroundColor = expression;
+		const color = win.getComputedStyle(probe).backgroundColor;
+		ctx.clearRect(0, 0, 1, 1);
+		ctx.fillStyle = color;
+		ctx.fillRect(0, 0, 1, 1);
+		const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+		if (!a) return fallback;
+		if (a < 255 && over) {
+			ctx.globalCompositeOperation = "destination-over";
+			ctx.fillStyle = over;
+			ctx.fillRect(0, 0, 1, 1);
+			ctx.globalCompositeOperation = "source-over";
+			return hexPixel(ctx.getImageData(0, 0, 1, 1).data);
+		}
+		return hexPixel([r!, g!, b!]);
+	};
+	try {
+		const background = read(
+			"var(--semantic-color-background-surface, var(--semantic-color-background-canvas))",
+			fallback.background,
+		);
+		const foreground = read("var(--semantic-color-text-primary)", fallback.foreground, background);
+		const cursor = read(
+			"var(--semantic-color-accent-primary, var(--semantic-color-text-link))",
+			fallback.cursor,
+			background,
+		);
+		const selectionBackground = read(
+			"var(--semantic-color-background-fill-selected)",
+			fallback.selectionBackground,
+			background,
+		);
+		const selectionForeground = read(
+			"var(--semantic-color-icon-on-selected-fill, var(--semantic-color-text-on-primary-fill))",
+			fallback.selectionForeground,
+			selectionBackground,
+		);
+		return { background, foreground, cursor, selectionBackground, selectionForeground };
+	} finally {
+		probe.remove();
 	}
-	return computed.startsWith("#") ? computed : fallback;
+}
+
+function hexPixel(rgb: ArrayLike<number>): string {
+	return `#${[rgb[0]!, rgb[1]!, rgb[2]!].map((component) => component.toString(16).padStart(2, "0")).join("")}`;
 }
 
 export function buildThemeFromHost(host: HTMLElement): ITheme {
+	const win = host.ownerDocument.defaultView;
+	const override = host.ownerDocument.documentElement.dataset.colorScheme;
+	const scheme = win?.getComputedStyle(host).colorScheme;
 	const isDark =
-		typeof window !== "undefined" &&
-		typeof window.matchMedia === "function" &&
-		window.matchMedia("(prefers-color-scheme: dark)").matches;
-	const bg = resolveCssColor(
-		host,
-		"var(--semantic-color-background-primary, var(--semantic-color-background-surface))",
-		isDark ? "#16181f" : "#f7f7f5",
-	);
-	const fg = resolveCssColor(host, "var(--semantic-color-text-primary)", isDark ? "#e6edf3" : "#1d2330");
-	const accent = resolveCssColor(
-		host,
-		"var(--semantic-color-accent-primary, var(--semantic-color-text-link))",
-		isDark ? "#4d9abf" : "#3683aa",
-	);
+		scheme === "dark" ||
+		(scheme !== "light" &&
+			(override === "dark" ||
+				(override !== "light" && !!win?.matchMedia?.("(prefers-color-scheme: dark)").matches)));
 	return {
-		background: bg,
-		foreground: fg,
-		cursor: accent,
-		selectionBackground: isDark ? "#2d4f6c" : "#cfe3f2",
+		...themeColors(host, isDark),
 		black: isDark ? "#1d2330" : "#24292f",
 		red: isDark ? "#f08f88" : "#cf222e",
 		green: isDark ? "#6ab98e" : "#1a7f37",
@@ -252,7 +288,6 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 				if (access === "use") fallbackInput.value += text;
 			},
 			setFontSize() {},
-			syncTheme() {},
 			focus() {
 				if (access === "use") fallbackInput.focus();
 			},
@@ -399,6 +434,20 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			: undefined;
 	resizeObserver?.observe(container);
 
+	const win = doc.defaultView;
+	const media = win?.matchMedia("(prefers-color-scheme: dark)");
+	let themeFrame: number | null = null;
+	const queueTheme = () => {
+		if (!win || themeFrame !== null) return;
+		themeFrame = win.requestAnimationFrame(() => {
+			themeFrame = null;
+			if (!disposed) terminal.options.theme = buildThemeFromHost(container);
+		});
+	};
+	const themeObserver = new MutationObserver(queueTheme);
+	themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-color-scheme", "style"] });
+	media?.addEventListener("change", queueTheme);
+
 	return {
 		search: createScrollbackSearch(searchAddon),
 		visibleSelection: () => (disposed || !mountPoint.isConnected ? null : visibleGhosttySelection(terminal)),
@@ -423,10 +472,6 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 				fitAddon.fit();
 			} catch {}
 		},
-		syncTheme() {
-			terminal.options.theme = buildThemeFromHost(container);
-			terminal.refresh();
-		},
 		focus() {
 			if (access === "use") terminal.focus();
 		},
@@ -434,6 +479,9 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			disposed = true;
 			clearTimeout(connectTimeout);
 			resizeObserver?.disconnect();
+			themeObserver.disconnect();
+			media?.removeEventListener("change", queueTheme);
+			if (themeFrame !== null) win?.cancelAnimationFrame(themeFrame);
 			try {
 				ws.close();
 			} catch {}

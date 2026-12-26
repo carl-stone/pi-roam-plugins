@@ -36,7 +36,6 @@ export const messages = webtermPlugin.messages({
 		terminalWindows: "Terminal windows",
 		loadingTerminals: "Loading terminals…",
 		unavailableTerminals: "Terminals are not available in this session.",
-		runningTerminal: "Running",
 		connectingTerminal: "Connecting to terminal…",
 		connectionFailed: "Could not connect to the terminal.",
 		retryConnection: "Retry connection",
