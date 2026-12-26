@@ -1,7 +1,7 @@
 // Pure session Plan Markdown parser, 3-state checklist normaliser, atomic edit/patch/update engine,
 // and prompt helpers for `rcarmo.plan`.
 
-import { GFM, parser } from "@lezer/markdown";
+import { parser, Table } from "@lezer/markdown";
 import { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS } from "../../shared/plan-contract.ts";
 export { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS };
 
@@ -79,7 +79,8 @@ export const DEFAULT_PLAN = [
 
 const CHECKLIST_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX-])\](?!\(|\[)(\s*)(.*)$/;
 const ENCODER = new TextEncoder();
-const PLAN_MARKDOWN = parser.configure(GFM);
+// Keep GFM table boundaries; Plan interprets all three task markers itself.
+const PLAN_MARKDOWN = parser.configure(Table);
 
 export function utf8ByteLength(value: string): number {
 	return ENCODER.encode(value).byteLength;
@@ -170,12 +171,31 @@ function lineEnd(markdown: string, from: number): number {
 	return newline === -1 ? markdown.length : newline;
 }
 
-/** Use the editor's Markdown parser for block ownership, then recognise Plan's three task markers. */
-function scanPlan(markdown: string): { items: ChecklistItemRef[]; explanation: string | null } {
+type MarkdownBlockRef = {
+	readonly kind: string;
+	readonly from: number;
+	readonly to: number | null;
+	readonly owner: number | null;
+};
+
+/** Recognise Plan's markers only in the first paragraph of an actual Markdown list item. */
+function scanPlan(markdown: string, trackBlocks = false) {
 	const items: ChecklistItemRef[] = [];
 	const notes: string[] = [];
+	const blocks: MarkdownBlockRef[] = [];
 	PLAN_MARKDOWN.parse(markdown).iterate({
 		enter(node) {
+			if (trackBlocks && (node.type.is("LeafBlock") || node.name === "ListItem" || node.name === "Blockquote")) {
+				let parent = node.node.parent;
+				while (parent && parent.name !== "ListItem" && parent.name !== "Blockquote") parent = parent.parent;
+				blocks.push({
+					kind: node.name,
+					from: node.from,
+					// An ancestor item legitimately grows when adding a sibling to its children.
+					to: node.name === "ListItem" ? null : node.to,
+					owner: parent?.from ?? null,
+				});
+			}
 			if (node.name === "Blockquote") {
 				if (items.length === 0 && node.node.parent?.name === "Document") {
 					for (const line of markdown.slice(node.from, node.to).split("\n")) {
@@ -191,8 +211,15 @@ function scanPlan(markdown: string): { items: ChecklistItemRef[]; explanation: s
 			if (!match) return;
 			const [, prefix, marker, spacing, text] = match;
 			const step = normalizePlanStep(text);
-			if (!step || from + prefix!.search(/\S/) !== node.node.getChild("ListMark")?.from) return;
+			const listMarker = node.node.getChild("ListMark");
 			const markerAt = from + prefix!.length + 1;
+			if (
+				!step ||
+				from + prefix!.search(/\S/) !== listMarker?.from ||
+				listMarker?.nextSibling?.name !== "Paragraph" ||
+				listMarker.nextSibling.from !== markerAt - 1
+			)
+				return;
 			items.push({
 				from,
 				lineEnd: end,
@@ -206,7 +233,7 @@ function scanPlan(markdown: string): { items: ChecklistItemRef[]; explanation: s
 			});
 		},
 	});
-	return { items, explanation: notes.join("\n").trim() || null };
+	return { items, blocks, explanation: notes.join("\n").trim() || null };
 }
 
 export function parsePlanMarkdown(markdownInput: unknown): {
@@ -489,6 +516,32 @@ function planPatchInsertion(items: readonly ChecklistItemRef[], patch: Partial<P
 	return { item: items.at(-1), before: false };
 }
 
+/** Line edits can make Markdown reinterpret adjacent blocks. Compare untouched source ranges and their owners. */
+function retainsMarkdownBlocks(
+	before: readonly MarkdownBlockRef[],
+	after: readonly MarkdownBlockRef[],
+	from: number,
+	to: number,
+	length: number,
+): boolean {
+	const delta = length - (to - from);
+	const shift = (at: number, start: boolean) => (at > to || (at === to && (start || to > from)) ? at + delta : at);
+	const expected = before.filter((block) => block.from < from || block.from >= to);
+	const actual = after.filter((block) => block.from < from || block.from >= from + length);
+	return (
+		expected.length === actual.length &&
+		expected.every((block, index) => {
+			const next = actual[index]!;
+			return (
+				next.kind === block.kind &&
+				next.from === shift(block.from, true) &&
+				next.to === (block.to === null ? null : shift(block.to, false)) &&
+				next.owner === (block.owner === null ? null : shift(block.owner, true))
+			);
+		})
+	);
+}
+
 /** Edits task markers and labels in place; notes, code and nested checklist structure stay attached. */
 export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown): string {
 	const patches = Array.isArray(patchesInput) ? patchesInput : [];
@@ -498,11 +551,15 @@ export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown):
 	}
 	let markdown = normalizeLineEndings(markdownInput);
 	assertPlanByteLimit(markdown);
-	let { items } = scanPlan(markdown);
+	let { items, blocks } = scanPlan(markdown, true);
 
 	patches.forEach((raw, order) => {
 		const patch = raw && typeof raw === "object" ? (raw as Partial<PlanPatchBlock>) : {};
 		const operation = normalizePatchOperation(patch.operation);
+		let from: number;
+		let to: number;
+		let text: string;
+		let addedAt: number | undefined;
 		if (operation === "add") {
 			const step = normalizePlanStep(patch.step);
 			if (!step) throw new Error(`Plan patch ${order + 1} add requires step.`);
@@ -510,55 +567,64 @@ export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown):
 			const status = patch.status === undefined ? "pending" : normalizePlanStatus(patch.status);
 			const { item, before } = planPatchInsertion(items, patch);
 			const line = `${item?.prefix ?? "- "}[${markerForStatus(status)}] ${step}`;
-			let addedAt: number;
 			if (item && before) {
-				addedAt = item.from;
-				markdown = replaceRange(markdown, addedAt, addedAt, `${line}\n`);
+				from = to = addedAt = item.from;
+				text = `${line}\n`;
 			} else if (markdown === "") {
-				addedAt = 0;
-				markdown = line;
+				from = to = addedAt = 0;
+				text = line;
 			} else {
-				const end = item?.itemEnd ?? (markdown.endsWith("\n") ? markdown.length - 1 : markdown.length);
-				markdown = replaceRange(markdown, end, end, `\n${line}`);
-				addedAt = end + 1;
+				from = to = item?.itemEnd ?? (markdown.endsWith("\n") ? markdown.length - 1 : markdown.length);
+				text = `\n${line}`;
+				addedAt = from + 1;
 			}
-			assertPlanByteLimit(markdown);
-			items = scanPlan(markdown).items;
-			if (!items.some(({ from }) => from === addedAt)) {
-				throw new Error(
-					`Plan patch ${order + 1} could not insert a task outside the surrounding Markdown. Use plan edit to choose its location.`,
-				);
-			}
-			return;
-		}
-		const index = planPatchTargetIndex(items, patch, `patch ${order + 1}`);
-		const item = items[index]!;
-		if (operation === "remove") {
-			if (item.itemEnd !== item.lineEnd) {
-				throw new Error(
-					`Plan patch ${order + 1} cannot remove a task with notes or nested content. Use plan edit to preserve or move that content.`,
-				);
-			}
-			const from = item.lineEnd === markdown.length && item.from > 0 ? item.from - 1 : item.from;
-			markdown = replaceRange(markdown, from, Math.min(item.lineEnd + 1, markdown.length), "");
 		} else {
-			if (patch.step !== undefined) {
-				const step = normalizePlanStep(patch.step);
-				if (!step) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
-				assertPlanStepLength(step, `Plan patch ${order + 1} update step`);
-				markdown = replaceRange(markdown, item.textAt, item.lineEnd, (item.spacing ? "" : " ") + step);
+			const index = planPatchTargetIndex(items, patch, `patch ${order + 1}`);
+			const item = items[index]!;
+			if (operation === "remove") {
+				if (item.itemEnd !== item.lineEnd) {
+					throw new Error(
+						`Plan patch ${order + 1} cannot remove a task with notes or nested content. Use plan edit to preserve or move that content.`,
+					);
+				}
+				from = item.lineEnd === markdown.length && item.from > 0 ? item.from - 1 : item.from;
+				to = Math.min(item.lineEnd + 1, markdown.length);
+				text = "";
+			} else {
+				const mark =
+					patch.status === undefined
+						? markdown[item.markerAt]!
+						: markerForStatus(normalizePlanStatus(patch.status));
+				from = item.markerAt;
+				to = from + 1;
+				text = mark;
+				if (patch.step !== undefined) {
+					const step = normalizePlanStep(patch.step);
+					if (!step) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
+					assertPlanStepLength(step, `Plan patch ${order + 1} update step`);
+					to = item.lineEnd;
+					text = `${mark}]${item.spacing || " "}${step}`;
+				}
 			}
-			if (patch.status !== undefined) {
-				markdown = replaceRange(
-					markdown,
-					item.markerAt,
-					item.markerAt + 1,
-					markerForStatus(normalizePlanStatus(patch.status)),
+		}
+		const next = replaceRange(markdown, from, to, text);
+		assertPlanByteLimit(next);
+		const parsed = scanPlan(next, true);
+		if (addedAt !== undefined) {
+			const added = parsed.items.find((item) => item.from === addedAt);
+			if (!added || added.itemEnd !== added.lineEnd) {
+				throw new Error(
+					`Plan patch ${order + 1} could not insert a task without changing the surrounding Markdown. Use plan edit to choose its location.`,
 				);
 			}
 		}
-		assertPlanByteLimit(markdown);
-		items = scanPlan(markdown).items;
+		if (!retainsMarkdownBlocks(blocks, parsed.blocks, from, to, text.length)) {
+			throw new Error(
+				`Plan patch ${order + 1} would change the structure of surrounding Markdown. Use plan edit to make that change explicitly.`,
+			);
+		}
+		markdown = next;
+		({ items, blocks } = parsed);
 	});
 
 	validatePlanItems(items);

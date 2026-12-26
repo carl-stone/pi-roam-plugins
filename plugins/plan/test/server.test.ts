@@ -40,6 +40,7 @@ import {
 	PlanContextEntry,
 	PlanPaneClose,
 	PlanPanePreference,
+	type PlanPatchBlock,
 	parsePlanMarkdown,
 	preparePlanArguments,
 	SessionPlan,
@@ -231,6 +232,9 @@ it("reads, toggles, and patches only real tasks, preserving code and quoted exam
 		"",
 		"    - [-] Indented code",
 		"",
+		"-     [X] Code in a list item",
+		"- [x]: https://example.com",
+		"",
 		"- [ ] Real task",
 		"  ~~~md",
 		"  - [-] Fenced sample in a task",
@@ -280,6 +284,25 @@ it("adds siblings after the full task block and refuses a removal that would orp
 			]),
 		/cannot remove a task with notes or nested content/,
 	);
+});
+
+it("refuses patches that reinterpret surviving tasks or reparent other Markdown", () => {
+	const unsafe: [string, PlanPatchBlock][] = [
+		["- [x] Done\n1. [ ] First\n2. [ ] Second", { operation: "remove", match: "First" }],
+		[
+			"- [x] Done\n  # Child heading\n2. [ ] Next",
+			{ operation: "add", after: "Done", step: "Item", status: "completed" },
+		],
+		["- [x] Done\n-   [ ] First\n  - [ ] Child", { operation: "remove", match: "First" }],
+		["- [x] Done\n-   [ ] First\n  # Outside", { operation: "remove", match: "First" }],
+		["- [x] Done\n-   [ ] First\n\n  Outside", { operation: "remove", match: "First" }],
+	];
+	for (const [markdown, patch] of unsafe) {
+		assert.throws(
+			() => applyPlanPatches(markdown, [patch]),
+			/structure of surrounding Markdown|could not insert a task/,
+		);
+	}
 });
 
 it("rejects over-long steps at write and truncates only the legacy structured view", () => {
