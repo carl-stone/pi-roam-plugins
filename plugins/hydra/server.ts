@@ -124,7 +124,7 @@ export default defineFacet((host, self) => {
 							path.set(pin ? "loading" : "unpaired");
 						}
 						const [next, nextMode] = await Promise.all([
-							pin ? readPath(dir, machine, life.signal) : "unpaired",
+							pin ? readPath(dir, machine, life.signal) : ("unpaired" as const),
 							setupMode(dir).catch(() => "unavailable"),
 						]);
 						if (life.signal.aborted) return;
