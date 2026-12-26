@@ -11,6 +11,7 @@ import {
 	type Static,
 	sessionOf,
 	str,
+	uuidv7,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -48,44 +49,150 @@ export const Feeds = systemmapPlugin.document("chart-feeds", {
 });
 type Context = Ctx<PiRoamPrincipal>;
 
-/** A run refused only because other scripts are executing: not a failure. */
-export class ContendedError extends Error {}
+const MAX_CONCURRENT_RUNS = 4;
+const MAX_TICK_JOBS = 16;
 
-/**
- * Runs due jobs with bounded concurrency in the order given (oldest first).
- * A job whose run is contended — manual tests filling every execution slot —
- * is skipped without committing, so it stays due for the next tick and never
- * counts toward auto-disable. Any other run error commits as a failure with
- * an undefined result.
- */
-export async function runTickJobs<R>(
+export type FeedRun = {
+	controller: AbortController;
+	credential?: string;
+	retireCredential?: boolean;
+};
+
+/** A lease covers the snapshot, evaluation and outcome, for tests as well as scheduled runs. */
+export class FeedRuns {
+	#active = new Map<Job["map"], { version: string; run: FeedRun }>();
+	#released = Promise.withResolvers<void>();
+
+	canStart(job: Job) {
+		return this.#active.size < MAX_CONCURRENT_RUNS && !this.#active.has(job.map);
+	}
+
+	get released() {
+		return this.#released.promise;
+	}
+
+	start<R>(job: Job, task: (run: FeedRun) => Promise<R>, retire: (token: string) => Promise<void>) {
+		if (!this.canStart(job)) return undefined;
+		const run: FeedRun = { controller: new AbortController() };
+		this.#active.set(job.map, { version: job.config.version, run });
+		return (async () => {
+			try {
+				return await task(run);
+			} finally {
+				this.#active.delete(job.map);
+				this.#released.resolve();
+				this.#released = Promise.withResolvers<void>();
+				if (run.retireCredential && run.credential) await retire(run.credential);
+			}
+		})();
+	}
+
+	abort(map: Job["map"], version: string) {
+		const active = this.#active.get(map);
+		if (active?.version === version) active.run.controller.abort();
+	}
+
+	/** Keep a replaced token until the run using it has finished. */
+	deferRetirement(map: Job["map"], credential: string) {
+		const run = this.#active.get(map)?.run;
+		if (!run || run.credential !== credential) return false;
+		run.retireCredential = true;
+		return true;
+	}
+}
+
+/** Start the oldest eligible work, with busy maps left pending and no budget charge until admission. */
+export async function runTickJobs(
 	jobs: readonly Job[],
+	runs: FeedRuns,
 	options: {
-		readonly concurrency: number;
 		readonly aborted: () => boolean;
 		readonly current: (job: Job) => boolean;
-		readonly run: (job: Job) => Promise<R>;
-		readonly commit: (job: Job, result: R | undefined) => Promise<void>;
+		readonly execute: (job: Job, run: FeedRun) => Promise<void>;
+		readonly retire: (job: Job, token: string) => Promise<void>;
 	},
 ): Promise<void> {
-	let index = 0;
-	const worker = async () => {
-		while (index < jobs.length && !options.aborted()) {
-			const job = jobs[index++]!;
-			if (!options.current(job)) continue;
-			let result: R | undefined;
-			try {
-				result = await options.run(job);
-			} catch (error) {
-				if (error instanceof ContendedError) continue;
-				result = undefined;
-			}
-			if (options.aborted()) break;
-			await options.commit(job, result);
+	const pending = [...jobs].sort((a, b) => a.due - b.due);
+	const running = new Set<Promise<void>>();
+	let starts = 0;
+	let failed = false;
+	while (!options.aborted() && starts < MAX_TICK_JOBS) {
+		const index = pending.findIndex((job) => runs.canStart(job) && options.current(job));
+		if (index < 0) {
+			// Don't make a tick with no scheduled work wait for a manual test.
+			if (!running.size) break;
+			await Promise.race([runs.released, ...running]);
+			continue;
 		}
-	};
-	await Promise.all(Array.from({ length: Math.min(options.concurrency, jobs.length) }, () => worker()));
+		const job = pending[index]!;
+		pending.splice(index, 1);
+		const task = runs.start(
+			job,
+			(run) => options.execute(job, run),
+			(token) => options.retire(job, token),
+		);
+		if (!task) continue;
+		starts++;
+		const settled = task
+			.catch(() => {
+				failed = true;
+			})
+			.finally(() => running.delete(settled));
+		running.add(settled);
+	}
+	await Promise.all(running);
+	// No endpoint, script, credential, or raw exception belongs in the clock log.
+	if (failed) throw new Error("A chart script attempt could not be recorded; it remains due if still enabled.");
 }
+
+export function sameFeedVersion(candidate: Job, job: Job) {
+	return (
+		candidate.map === job.map &&
+		candidate.workspace === job.workspace &&
+		candidate.config.version === job.config.version
+	);
+}
+
+export function dueJob(items: readonly Job[], job: Job) {
+	return items.find((j) => sameFeedVersion(j, job) && j.config.enabled && j.due === job.due);
+}
+
+export type FeedAttempt = {
+	revision: number;
+	// The job version pins the map, workspace and endpoint. Null means the pinned donor is absent or invalid.
+	credential: string | null;
+	result: Awaited<ReturnType<typeof evaluate>> | undefined;
+};
+
+export function applyFeedAttempt(
+	items: readonly Job[],
+	job: Job,
+	snapshot: Snapshot,
+	attempt: FeedAttempt,
+	now: number,
+) {
+	const current = dueJob(items, job);
+	if (!current || snapshot.revision !== attempt.revision || boundCredential(items, current) !== attempt.credential)
+		return;
+	const config = current.config;
+	if (attempt.result) {
+		snapshot.spec = attempt.result.spec;
+		snapshot.revision++;
+		current.failures = 0;
+		config.status = "ok";
+	} else {
+		current.failures++;
+		config.status = "failed";
+		if (current.failures >= 3) {
+			config.enabled = false;
+			config.status = "paused";
+			config.version = uuidv7();
+		}
+	}
+	current.due = now + config.seconds * 1000;
+	config.last = now;
+}
+
 export async function localMap({ map, workspace, by }: Pick<Job, "map" | "workspace" | "by">, ctx: Context) {
 	const callerKey = callerKeyOf(by);
 	const kind = (await ctx.get(WorkspaceKindOf, { workspace })).kind.value;
@@ -106,19 +213,54 @@ async function folderOf(job: Pick<Job, "by" | "workspace">, ctx: Context) {
 	return folder;
 }
 
+type TokenUser = Pick<Job, "map" | "workspace" | "config">;
+
+function namesDonor(job: TokenUser, donor: TokenUser) {
+	return (
+		job.map === donor.map &&
+		job.workspace === donor.workspace &&
+		job.config.name !== donor.config.name &&
+		job.config.tokenFrom === donor.config.name
+	);
+}
+
+function suppliesToken(donor: Job, job: TokenUser, inherit = false) {
+	return (
+		namesDonor(job, donor) &&
+		!!donor.credential &&
+		!donor.config.tokenFrom &&
+		!!donor.config.url &&
+		((inherit && !job.config.url) || donor.config.url === job.config.url)
+	);
+}
+
 /** Resolve only a direct vault binding, never another reference. A changed or removed endpoint fails closed. */
-export function tokenSource(jobs: readonly Job[], job: Pick<Job, "map" | "workspace" | "config">, inherit = false) {
-	const { tokenFrom, url, name } = job.config;
-	if (!tokenFrom) return undefined;
-	const source = jobs.find((j) => j.map === job.map && j.workspace === job.workspace && j.config.name === tokenFrom);
-	if (
-		name === tokenFrom ||
-		!source?.credential ||
-		!source.config.url ||
-		(!(inherit && !url) && source.config.url !== url)
-	)
-		throw invalid("args", "Use a script with its own token on this map and the identical HTTPS URL.");
-	return source;
+export function tokenSource(jobs: readonly Job[], job: TokenUser, inherit = false) {
+	if (!job.config.tokenFrom) return undefined;
+	const donor = jobs.find((source) => suppliesToken(source, job, inherit));
+	if (!donor) throw invalid("args", "Use a script with its own token on this map and the identical HTTPS URL.");
+	return donor;
+}
+
+export function boundCredential(jobs: readonly Job[], job: Job) {
+	if (!job.config.tokenFrom) return job.credential;
+	return jobs.find((source) => suppliesToken(source, job))?.credential ?? null;
+}
+
+/** Protect existing bindings and allow the exact pinned endpoint to repair an orphaned reference. */
+export function checkDonorChange(items: readonly Job[], previous: Job | undefined, next: Job | undefined) {
+	const donor = previous ?? next;
+	if (!donor) return;
+	const broken = items.filter(
+		(job) =>
+			(previous ? suppliesToken(previous, job) : namesDonor(job, donor) && job.config.url) &&
+			!(next && suppliesToken(next, job)),
+	);
+	if (broken.length)
+		throw invalid(
+			"args",
+			`Scripts ${broken.map((job) => job.config.name).join(", ")} use this script's token. Remove or repoint them first.`,
+		);
 }
 
 /** Pin a reference by URL now, then compare it again on every run. Only the owner sees the resolved URL. */
