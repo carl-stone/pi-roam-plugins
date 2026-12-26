@@ -194,14 +194,15 @@ function handleMockPveRequest(
 					{
 						time: 1_700_000_000,
 						cpu: 0.18,
-						memused: 3,
-						memtotal: 4,
-						rootused: 1,
-						roottotal: 2,
+						memused: 3_900_000_000,
+						memtotal: 4_294_967_296,
+						memavailable: 394_967_296,
+						rootused: 12 * 1024 ** 3,
+						roottotal: 32 * 1024 ** 3,
 						iowait: 0.02,
 						netin: 100,
 					},
-					{ time: 1_700_000_060, cpu: 0 },
+					{ time: 1_700_000_060, cpu: 0, memused: 312_000_000, memtotal: 4_294_967_296 },
 					{ time: 1_700_000_180, cpu: 0.42 },
 				],
 			}),
@@ -1047,6 +1048,8 @@ it(
 			);
 			const slider = '[data-proxmox-node="pve1"] [data-proxmox-series="cpu"] input[type="range"]';
 			const svg = '[data-proxmox-node="pve1"] [data-proxmox-series="cpu"] svg path';
+			const ramSlider = '[data-proxmox-node="pve1"] [data-proxmox-series="ram"] input[type="range"]';
+			const rootSlider = '[data-proxmox-node="pve1"] [data-proxmox-series="rootDisk"] input[type="range"]';
 			const guide = '[data-proxmox-node="pve1"] [data-proxmox-series="cpu"] [data-sparkline-crosshair]';
 			const tip = '[role="tooltip"]:not([data-ending-style])';
 			const query = (sel: string) => `document.querySelector(${JSON.stringify(sel)})`;
@@ -1092,8 +1095,18 @@ it(
 		})()`;
 			const light = await browser.evaluate<{ stroke: string; contrast: number }>(colour);
 			assert.ok(light.contrast >= 3, `light chart contrast: ${light.contrast}`);
+			assert.equal(await browser.evaluate(`${query(ramSlider)}.getAttribute('aria-label')`), "Inspect RAM history");
+			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /312 MB$/);
+			assert.match(await browser.evaluate<string>(`${query(rootSlider)}.getAttribute('aria-valuetext')`), /12 GiB$/);
+			await browser.evaluate(`${query(ramSlider)}.focus()`);
+			await key("ArrowLeft", 37);
+			await show("RAM · 3.9 GB");
 			await browser.colorScheme("dark");
 			await browser.wait(`(${colour}).stroke !== ${JSON.stringify(light.stroke)}`);
+			assert.ok(await browser.evaluate(`document.activeElement === ${query(ramSlider)}`));
+			await show("RAM · 3.9 GB");
+			await browser.escape();
+			await browser.wait(`!${query(tip)}`);
 			const dark = await browser.evaluate<typeof light>(colour);
 			assert.ok(dark.contrast >= 3, `dark chart contrast: ${dark.contrast}`);
 			const box = await browser.box(slider);
@@ -1116,6 +1129,12 @@ it(
 			await browser.escape();
 			await browser.wait(`!${query(tip)}`);
 			await browser.size({ width: 390, height: 850, phone: true });
+			await browser.evaluate(`${query(ramSlider)}.scrollIntoView({block:'center'})`);
+			const narrowRam = await browser.box(ramSlider);
+			assert.ok(narrowRam.width > 0 && narrowRam.x >= 0 && narrowRam.x + narrowRam.width <= 390);
+			assert.match(await browser.evaluate<string>(`${query(ramSlider)}.getAttribute('aria-valuetext')`), /3\.9 GB$/);
+			const narrowRoot = await browser.box(rootSlider);
+			assert.ok(narrowRoot.width > 0 && narrowRoot.x >= 0 && narrowRoot.x + narrowRoot.width <= 390);
 			await browser.evaluate(`${query(slider)}.scrollIntoView({block:'center'})`);
 			const mobile = await browser.box(slider);
 			await browser.call("Input.dispatchTouchEvent", {

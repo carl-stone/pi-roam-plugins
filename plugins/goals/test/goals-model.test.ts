@@ -217,15 +217,22 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 						/not offered/,
 					);
 					assert.deepEqual((await goal.readGoal({}, call)).modelOverride, override);
-					assert.deepEqual(
-						(await goal.setGoal({ objective: "Keep the override", activate: false }, call)).modelOverride,
-						override,
+					const beforeEdit = await goal.readGoal({}, call);
+					const edited = await goal.setGoal({ objective: "Keep the override", activate: false }, call);
+					assert.deepEqual(edited.modelOverride, override);
+					assert.deepEqual(edited.budgets, beforeEdit.budgets);
+					assert.equal(edited.turnsUsed, 0);
+					const cleared = await goal.setGoal(
+						{
+							objective: "Clear the override and turn limit",
+							modelOverride: null,
+							maxTurns: null,
+							activate: false,
+						},
+						call,
 					);
-					assert.equal(
-						(await goal.setGoal({ objective: "Clear the override", modelOverride: null, activate: false }, call))
-							.modelOverride,
-						null,
-					);
+					assert.equal(cleared.modelOverride, null);
+					assert.deepEqual(cleared.budgets, { ...beforeEdit.budgets, maxTurns: null });
 					const shownToFirstEditor = await goal.readGoal({}, call);
 					const secondEdit = await goal.setGoal(
 						{ objective: "Second edit", expectedRevision: shownToFirstEditor.revision, activate: false },
@@ -391,7 +398,7 @@ it("admits on idle activate/resume and continues after a length ending", async (
 					stalled = await readGoal(harness);
 				}
 				assert.equal(stalled.status, "blocked");
-				assert.equal(stalled.turnsUsed, 4);
+				assert.equal(stalled.turnsUsed, 3);
 				assert.equal(stalled.linkedPlan, null);
 			} finally {
 				await harness.close(context);

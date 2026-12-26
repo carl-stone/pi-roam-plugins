@@ -1,0 +1,123 @@
+// Run on a native Linux runner. Substitute a private Unix listener for systemd
+// socket activation; both Iroh endpoints and the bundled pi-env are real.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { invite, slotOf } from "../../plugins/hydra/invite.ts";
+
+const dir = await mkdtemp(join(tmpdir(), "hydra-"));
+const socket = join(dir, "env");
+const bundle = resolve(process.argv[2]);
+const binary = join(dir, "pi-roam-hydra");
+const children = new Set();
+function start(...args) {
+	const p = spawn(binary, args, { stdio: "ignore" });
+	children.add(p);
+	p.on("exit", () => children.delete(p));
+	return p;
+}
+async function stop(p) {
+	if (p.exitCode !== null || p.signalCode) return;
+	const done = once(p, "exit");
+	p.kill();
+	await done;
+}
+async function exists(path) {
+	return stat(path).then(
+		() => true,
+		(e) => {
+			if (e.code === "ENOENT") return false;
+			throw e;
+		},
+	);
+}
+async function wait(check) {
+	for (let i = 0; i < 100; i++) {
+		if (await check()) return;
+		await delay(50);
+	}
+	throw new Error("Hydra fixture timed out");
+}
+const server = createServer((s) => {
+	s.on("error", () => s.destroy());
+	function hello() {
+		const buf = s.read(33);
+		if (!buf) return;
+		const line = buf.toString();
+		s.off("readable", hello);
+		assert.match(line, /^[a-f0-9]{32}\n$/);
+		const child = spawn(join(dir, "pi-env"), ["serve", "--token", line.trim()], {
+			cwd: dir,
+			env: { PATH: process.env.PATH, HOME: dir },
+			stdio: ["pipe", "pipe", "inherit"],
+		});
+		s.pipe(child.stdin);
+		child.stdout.pipe(s);
+		s.on("close", () => child.stdin.end());
+	}
+	s.on("readable", hello);
+});
+try {
+	execFileSync("tar", ["xzf", bundle, "-C", dir]);
+	const addr = "127.0.0.1:49197";
+	const parent = join(dir, "p");
+	await mkdir(parent, { mode: 0o700 });
+	const link = join(dir, "a");
+	await mkdir(link, { mode: 0o700 });
+	server.listen(socket);
+	await once(server, "listening");
+	start("parent", parent, addr);
+	await wait(() => exists(join(parent, "public")));
+	await writeFile(join(parent, "distribution"), `${addr} https://example.invalid ${"a".repeat(64)} ${"b".repeat(64)}`);
+	const slot = slotOf("fixture");
+	const ticket = join(parent, slot, "invite");
+	const pin = join(parent, slot, "peer");
+	await invite(parent, "fixture");
+	const conf = `${await readFile(join(parent, "public"), "utf8")} ${addr} ${slot}`;
+	const grant = await readFile(ticket);
+	async function agent(name, secret) {
+		const path = join(dir, name);
+		await mkdir(path, { mode: 0o700, recursive: true });
+		await writeFile(join(path, "parent"), conf);
+		if (secret) await writeFile(join(path, "invite"), secret);
+		return start("agent", path, "127.0.0.1:0", socket);
+	}
+	await utimes(ticket, 0, 0);
+	const expired = await agent("expired", grant);
+	await delay(500);
+	await stop(expired);
+	assert.ok(!(await exists(pin)));
+	await utimes(ticket, new Date(), new Date());
+	const wrong = await agent("wrong", "a".repeat(64));
+	await delay(500);
+	await stop(wrong);
+	assert.ok(!(await exists(pin)));
+	const first = await agent("a", grant);
+	await wait(async () => !(await exists(join(link, "invite"))));
+	const peer = await readFile(pin, "utf8");
+	assert.ok(!(await exists(ticket)));
+	await stop(first);
+	const replay = await agent("replay", grant);
+	await delay(500);
+	assert.ok(await exists(join(dir, "replay", "invite")));
+	await stop(replay);
+	assert.equal(await readFile(pin, "utf8"), peer);
+	await agent("a");
+	await delay(500);
+	const tests = spawn(process.execPath, ["--test", "tools/hydra/contract.ts"], {
+		env: { ...process.env, PI_HYDRA_DIR: parent },
+		stdio: "inherit",
+		timeout: 30000,
+	});
+	assert.equal((await once(tests, "exit"))[0], 0);
+} finally {
+	for (const p of children) await stop(p);
+	server.close();
+	await rm(dir, { recursive: true, force: true });
+}

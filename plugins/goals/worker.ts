@@ -45,11 +45,14 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SessionPlan } from "../../shared/plan-contract.ts";
 import {
+	accountGoalTurn,
+	applyAgentResumeMutation,
+	applyAgentSetGoalMutation,
 	applyCheckpointMutation,
+	applyPaneSetGoalMutation,
 	budgetLimitReason,
 	buildGoalContinuationPrompt,
 	CheckpointGoalInputSchema,
-	DEFAULT_MAX_NO_PROGRESS_STRIKES,
 	deriveLinkedPlanProgress,
 	emptyStoredGoalState,
 	evaluateTurnBoundary,
@@ -409,7 +412,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const setTool = defineTool({
 			name: "rcarmo__goals__goal__set",
 			description:
-				"Configure and optionally activate a bounded autonomous Goal for this session with optional acceptance rubric, modelOverride, and token/turn/duration budgets.",
+				"Configure a Goal or activate an idle or paused one. Agent tools can only tighten budgets. Omitted and null values keep their bounds. Counters and start time stay unchanged; use the Goals pane to raise or remove a limit, reset counters, or reactivate a terminal goal.",
 			parameters: SetGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (input, api, context) => {
@@ -418,42 +421,20 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					await validateGoalModel(runtime.value.host, session, input.modelOverride, context);
 				}
 				const nowMs = Date.now();
+				let activated = false;
 				const snap = await mutateAndNotify(
 					open,
 					runtime.value.host,
 					session,
 					(doc, plan) => {
-						doc.objective = input.objective.trim();
-						doc.rubric = input.rubric?.trim() || null;
-						if (input.modelOverride !== undefined) {
-							doc.modelOverride = input.modelOverride;
-						}
-						doc.budgets = {
-							maxTokens: input.maxTokens !== undefined ? input.maxTokens : doc.budgets.maxTokens,
-							maxTurns: input.maxTurns !== undefined ? input.maxTurns : (doc.budgets.maxTurns ?? 12),
-							maxDurationMinutes:
-								input.maxDurationMinutes !== undefined
-									? input.maxDurationMinutes
-									: doc.budgets.maxDurationMinutes,
-						};
-						const activate = input.activate !== false;
-						doc.status = activate ? "active" : "paused";
-						doc.stopReason = null;
-						doc.tokensUsed = 0;
-						doc.turnsUsed = 0;
-						doc.consecutiveNoProgress = 0;
-						doc.maxNoProgressStrikes = DEFAULT_MAX_NO_PROGRESS_STRIKES;
-						doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
-						doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
-						doc.turnCheckpointProgress = true;
-						doc.startedAtMs = Math.max(nowMs, (doc.startedAtMs ?? 0) + 1);
-						doc.updatedAtMs = nowMs;
-						doc.revision += 1;
+						const before = doc.status;
+						applyAgentSetGoalMutation(doc, input, plan, nowMs);
+						activated = before !== "active" && doc.status === "active";
 					},
 					context,
 					api.conversationId,
 				);
-				adoptRunGoal(api.conversationId, snap);
+				if (activated) adoptRunGoal(api.conversationId, snap);
 				return answered(snap);
 			},
 		});
@@ -461,7 +442,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const checkpointTool = defineTool({
 			name: "rcarmo__goals__goal__checkpoint",
 			description:
-				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), counting progress once the run answers.",
+				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), Progress is recorded for display. Only new completed Plan steps clear strikes, and a checkpoint cannot reactivate a terminal goal.",
 			parameters: CheckpointGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (input, api, context) => {
@@ -472,8 +453,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					runtime.value.host,
 					session,
 					(doc, plan) => {
-						activated = doc.status !== "active" && input.status === "active";
+						const before = doc.status;
 						applyCheckpointMutation(doc, input, plan, Date.now());
+						activated = before !== "active" && doc.status === "active";
 					},
 					context,
 					api.conversationId,
@@ -510,7 +492,8 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const resumeTool = defineTool({
 			name: "rcarmo__goals__goal__resume",
-			description: "Resume a paused, blocked, or budget-limited Goal and reset consecutive no-progress strikes.",
+			description:
+				"Resume a paused Goal without clearing strikes or resetting counters. Terminal goals require the Goals pane.",
 			parameters: obj({}),
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (_args, api, context) => {
@@ -520,15 +503,10 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					open,
 					runtime.value.host,
 					session,
-					(doc) => {
-						if (doc.objective.trim()) {
-							activated = doc.status !== "active";
-							doc.status = "active";
-							doc.stopReason = null;
-							doc.consecutiveNoProgress = 0;
-							doc.updatedAtMs = Date.now();
-							doc.revision += 1;
-						}
+					(doc, plan) => {
+						const before = doc.status;
+						applyAgentResumeMutation(doc, plan, Date.now());
+						activated = before !== "active" && doc.status === "active";
 					},
 					context,
 					api.conversationId,
@@ -709,7 +687,12 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 			const result = await open.durable.commit(async (tx) => {
 				const doc = await tx.doc(SessionGoalDoc);
-				if (doc.status !== "active") return null;
+				const tracked = ending !== "fresh" && sameGoalIdentity(identity, doc);
+				if (doc.status !== "active") {
+					if (!tracked) return null;
+					accountGoalTurn(doc, Date.now());
+					return { snap: toSnapshot(session, doc, linkedPlan), shouldContinue: false };
+				}
 				let shouldContinue = false;
 				if (untrackedFailure) {
 					if (doc.revision !== observed?.revision || !isIdle(await tx.doc(LiveDoc, convId))) return null;
@@ -717,7 +700,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 					doc.stopReason = "Run failed before the first model request; check the session model and resume.";
 					doc.revision += 1;
 					doc.updatedAtMs = Date.now();
-				} else if (ending !== "fresh" && sameGoalIdentity(identity, doc)) {
+				} else if (tracked) {
 					shouldContinue = evaluateTurnBoundary(doc, 0, linkedPlanOf(linkedPlan), Date.now(), {
 						ending,
 						planUnknown: linkedPlan === "unknown",
@@ -812,7 +795,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						await open.durable
 							.commit(async (tx) => {
 								const doc = await tx.doc(SessionGoalDoc);
-								if (doc.status === "active" && sameGoalIdentity(identity, doc)) {
+								if (sameGoalIdentity(identity, doc)) {
 									doc.tokensUsed += Math.round(turnTokens);
 								}
 							}, BACKGROUND_CONTEXT)
@@ -914,28 +897,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 									"The goal changed while you were editing. Copy your draft and reopen the editor to review the current goal.",
 								);
 							}
-							doc.objective = input.objective.trim();
-							doc.rubric = input.rubric?.trim() || null;
-							if (input.modelOverride !== undefined) {
-								doc.modelOverride = input.modelOverride;
-							}
-							doc.budgets = {
-								maxTokens: input.maxTokens !== undefined ? input.maxTokens : null,
-								maxTurns: input.maxTurns !== undefined ? input.maxTurns : 12,
-								maxDurationMinutes: input.maxDurationMinutes !== undefined ? input.maxDurationMinutes : null,
-							};
-							doc.status = input.activate !== false ? "active" : "paused";
-							doc.stopReason = null;
-							doc.tokensUsed = 0;
-							doc.turnsUsed = 0;
-							doc.consecutiveNoProgress = 0;
-							doc.maxNoProgressStrikes = DEFAULT_MAX_NO_PROGRESS_STRIKES;
-							doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
-							doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
-							doc.turnCheckpointProgress = true;
-							doc.startedAtMs = Math.max(nowMs, (doc.startedAtMs ?? 0) + 1);
-							doc.updatedAtMs = nowMs;
-							doc.revision += 1;
+							applyPaneSetGoalMutation(doc, input, plan, nowMs);
 						},
 						ctx,
 					);
@@ -946,7 +908,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						open,
 						runtime.value.host,
 						session,
-						(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now()),
+						(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now(), "operator"),
 						ctx,
 					);
 				},

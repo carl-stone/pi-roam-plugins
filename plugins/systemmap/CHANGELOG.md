@@ -1,9 +1,13 @@
 # Changelog
 
-## [0.1.7] - 2026-12-26
+## [0.1.8] - 2026-12-26
 
 - Chart scripts on one map run in order so each sees the latest saved state. Across maps, the oldest eligible runs start first, with up to four runs at once including manual tests. Busy or stale runs stay due without counting toward the three failures that pause a script.
 - A script whose token other scripts reference cannot be removed or moved to another endpoint until those dependents are removed or repointed; the error names them. Rotation on the same endpoint still works, and an in-flight result using the old token does not count as a failure.
+
+## [0.1.7] - 2026-12-26
+
+- Add an agent guide for `rcarmo.systemmap:agent-guide` in Pi Roam’s built-in Docs.
 
 ## [0.1.6] - 2026-12-26
 

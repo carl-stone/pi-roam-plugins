@@ -189,7 +189,7 @@ it("patches block list items by position through comments, null bullets and dupl
 	assert.equal(edited(one, { type: "remove", key: "items" }), "---\n  # keep\n---\n");
 });
 
-it("validates typed edits, preserves quoted dates and full timestamp suffixes, and distinguishes explicit clearing", () => {
+it("validates typed edits, preserves quoted dates and full timestamp suffixes, and removes whole fields", () => {
 	assert.equal(frontmatterDateInputValue("2026-07-07"), "2026-07-07");
 	assert.equal(frontmatterDateInputValue("2026-02-30"), "");
 	assert.equal(frontmatterDatetimeInputValue("2026-07-07  21:48:00.001200000+0230"), "2026-07-07T21:48");
@@ -201,8 +201,8 @@ it("validates typed edits, preserves quoted dates and full timestamp suffixes, a
 		edited(DOC, { type: "set", key: "created", value: "2028-02-29" }),
 		DOC.replace('"2026-07-07"', '"2028-02-29"'),
 	);
-	assert.equal(edited(DOC, { type: "clear", key: "created" }), DOC.replace('"2026-07-07"', '""'));
-	assert.equal(edited(DOC, { type: "clear", key: "rating" }), DOC.replace("+4.50", ""));
+	assert.equal(edited(DOC, { type: "remove", key: "created" }), DOC.replace('created: "2026-07-07"\n', ""));
+	assert.equal(edited(DOC, { type: "remove", key: "rating" }), DOC.replace("rating: +4.50\n", ""));
 	for (const [key, value] of [
 		["rating", ""],
 		["rating", "1e999"],
@@ -270,4 +270,15 @@ it("shares fences, line breaks and long frontmatter with the read-only extractor
 		assert.equal(next, doc.replace(`${ending}...`, `${ending}status: new${ending}...`));
 		assert.equal(parseMarkdownFrontmatter(next)?.body, "Body without newline");
 	}
+});
+
+it("edits one list token in place without rewriting duplicates, quotes, comments or bare bullets", () => {
+	const doc = "---\r\ntags: [one, 'one', one, ] # tail\r\nitems:\n  -\n  - two # note\n---\r\nBody";
+	const edit = { type: "set-item", key: "tags", index: 1, value: "that's it" } as const;
+	assert.equal(edited(doc, edit), doc.replace("'one'", "'that''s it'"));
+	assert.equal(edited(doc, { ...edit, index: 0, value: "a,b" }), doc.replace("[one,", '["a,b",'));
+	assert.equal(edited(doc, { ...edit, key: "items", index: 0, value: "added" }), doc.replace("  -\n", "  - added\n"));
+	assert.equal(edited(doc, { ...edit, key: "items", value: "true" }), doc.replace("two", '"true"'));
+	refused(doc, { ...edit, index: 8 }, "invalid-value");
+	refused(doc, { ...edit, value: "a\nb" }, "invalid-value");
 });

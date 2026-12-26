@@ -32,6 +32,7 @@ export const messages = viewerPlugin.messages({
 		interval1s: "1s",
 		interval2s: "2s",
 		interval5s: "5s",
+		typeaheadFolder: "Folder",
 		typeaheadNoMatches: "No matching files in workspace.",
 		pathPlaceholder: "Find file in workspace or enter /path…",
 		filterPlaceholder: "Filter files…",

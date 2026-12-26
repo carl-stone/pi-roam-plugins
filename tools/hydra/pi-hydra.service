@@ -1,0 +1,13 @@
+[Unit]
+Description=Hydra link to Pi Roam
+Requires=pi-hydra-env.socket
+After=network.target pi-hydra-env.socket
+[Service]
+User=pi-hydra-link
+NoNewPrivileges=yes
+UMask=0077
+ExecStart=/usr/local/lib/pi-hydra/pi-roam-hydra agent /var/lib/pi-hydra-link 0.0.0.0:42861 /run/pi-hydra-env.sock
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+# Check a Proxmox cluster or guest
+
+When someone asks about quorum, a guest’s state or storage capacity, identify the cluster first. Check that the inventory covers the requested resource before interpreting missing data.
+
+## Read the current state
+
+Inspect `api("rcarmo__proxmox__cluster")` in Code Mode. Use `rcarmo__proxmox__cluster__discover({})` to match the cluster name and workspace. Check `may` for `use`. If several clusters match, ask which to inspect.
+
+- Pass the Thing ID to `rcarmo__proxmox__cluster__overview({ cluster })`. Match the node, guest type and numeric VMID. A successful connection can still return partial inventory.
+- Check `rcarmo__proxmox__cluster__workflow_help({ workflow: "vm.status" })` before `rcarmo__proxmox__cluster__workflow({ cluster, workflow: "vm.status", vmid })`. Use `lxc.status` for a container.
+- `rcarmo__proxmox__cluster__open_pane({})` shows the read-only dashboard. Compare timestamps: inventory and chart samples can differ. Peaks are maxima of interval averages. Gaps mean missing samples.
+
+## Check authority before changes
+
+New clusters default to read-only. People with Edit manage the token and guardrails. The token also limits access. Keep credentials private and respect refusals.
+
+Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. For an operation that returns a task ID, verify its status before reporting success or retrying.
