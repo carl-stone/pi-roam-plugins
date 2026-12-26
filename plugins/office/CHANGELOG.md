@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+- Add an agent guide for `rcarmo.office:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.10] - 2026-12-26
 
 - Cap Code Mode reads and viewer downloads at 32 MiB. Read Office packages from verified entries, with expanded limits per entry and per package.

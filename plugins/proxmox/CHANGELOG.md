@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.10] - 2026-12-26
+
+- Add an agent guide for `rcarmo.proxmox:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.2.9] - 2026-12-26
 
 - Choose units per reading: RAM below 1 GB displays in MB, and network and disk rates use the right binary unit per second.

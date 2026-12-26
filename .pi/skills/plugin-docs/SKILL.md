@@ -1,6 +1,6 @@
 ---
 name: plugin-docs
-description: Write or review Pi Roam plugin READMEs, changelogs, screenshots and horizontal Mermaid diagrams for this repository. Use when documenting a plugin or checking how its docs render in the catalog and Pi Roam.
+description: Write or review Pi Roam plugin READMEs, agent guides, changelogs, screenshots and horizontal Mermaid diagrams for this repository. Use when documenting a plugin or checking how its docs render in the catalog and Pi Roam.
 ---
 
 # Write plugin docs and diagrams
@@ -31,6 +31,10 @@ pi-roam plugin on rcarmo.example
 ````
 
 For a release, add `## [<version>] - YYYY-MM-DD` to `CHANGELOG.md` with the user-visible changes. `bun run sync:catalog` records the date for the current version. The homepage uses the latest Git committer timestamp under each `plugins/<slug>/` directory, including code, tests and documentation. Batch ties use the last edit to each manifest’s version line. Without Git, the site falls back to catalogue dates. Do not edit a README just to move its card. Keep release notes out of the README. Do not bump a plugin version just to illustrate the template.
+
+## Maintain the agent guide
+
+Every shipped plugin needs `plugins/<slug>/docs/agent-guide.md`, read on demand through native Docs as `rcarmo.<slug>:agent-guide`. Start with a `# Title` and a short listing summary. Verify tool names, inputs, permissions and side effects against the current contracts, and identify UI-only steps. Update the guide whenever any of those change.
 
 ## Draw a horizontal flow
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.4] - 2026-12-26
+
+- Add an agent guide for `rcarmo.editor:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.6.3] - 2026-12-26
 
 - Type a folder path and choose **Open** to see its contents in the picker. Browsing a folder keeps your current file and edits in place.

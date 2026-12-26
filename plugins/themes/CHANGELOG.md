@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - 2026-12-26
+
+- Add an agent guide for `rcarmo.themes:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.7] - 2026-12-25
 
 - Restore only recognised palette properties and colour or shadow values from the local cache. Ignore oversized cache entries.

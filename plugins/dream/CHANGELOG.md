@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.9] - 2026-12-26
+
+- Add an agent guide for `rcarmo.dream:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.2.8] - 2026-12-26
 
 - Show progress while loading the pane, settings or consolidation history.
