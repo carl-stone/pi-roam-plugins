@@ -26,6 +26,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
+import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
 	decodeDockerMultiplexedBytes,
 	executePortainerRequestCall,
@@ -315,15 +316,12 @@ function handleMockPortainerRequest(
 
 async function startLocalMockPortainerServer(expectedKey: string, extraHost = false) {
 	const seenUrls: string[] = [];
-	let delayEndpointsMs = 0;
-	const srv = http.createServer(async (req, res) => {
+	const heldEndpoints = heldResponseFixture();
+	const srv = http.createServer((req, res) => {
 		req.resume();
 		const reqUrl = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${reqUrl}`);
-		if (delayEndpointsMs > 0 && reqUrl === "/api/endpoints") {
-			await new Promise((resolve) => setTimeout(resolve, delayEndpointsMs));
-			if (res.destroyed) return;
-		}
+		if (reqUrl === "/api/endpoints" && heldEndpoints.hold(res)) return;
 		const keyHeader = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
 		const out = handleMockPortainerRequest(req.method ?? "GET", reqUrl, keyHeader, expectedKey);
 		res.statusCode = out.status;
@@ -355,10 +353,12 @@ async function startLocalMockPortainerServer(expectedKey: string, extraHost = fa
 	return {
 		baseUrl: `http://127.0.0.1:${port}/api`,
 		seenUrls,
-		setDelayEndpoints: (ms: number) => {
-			delayEndpointsMs = ms;
-		},
-		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+		holdNextRead: heldEndpoints.holdNext,
+		close: () =>
+			new Promise<void>((resolve) => {
+				srv.close(() => resolve());
+				srv.closeAllConnections();
+			}),
 	};
 }
 
@@ -818,7 +818,7 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				try {
 					await until(ref.config!, (c) => c.keyConfigured, within("config", ctx));
 					await assert.rejects(
-						() => ref.setConnection!({ baseUrl: "https://other-portainer.example:9443/api" }, ctx),
+						() => ref.setConnection!({ baseUrl: "https://replacement-portainer.example:9443/api" }, ctx),
 						/new destination requires API key re-entry|Changing the Portainer API URL/,
 					);
 					const updated = await ref.setSafety!({ readOnly: false }, ctx);
@@ -827,14 +827,20 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 
 					// Revoking the key aborts an in-flight overview instead of
 					// letting the snapshot credential run to completion.
-					mockPortainer.setDelayEndpoints(600);
+					const held = mockPortainer.holdNextRead();
 					const inFlight = ref.overview!({ refresh: true }, ctx);
-					const inFlightAssertion = assert.rejects(inFlight, /changed|aborted|failed/i);
-					await new Promise((resolve) => setTimeout(resolve, 100));
+					const rejected = assert.rejects(inFlight, /changed|aborted/i);
+					await Promise.race([
+						held.started(),
+						rejected.then(() => {
+							throw new Error("Revocation fixture never reached the transport");
+						}),
+					]);
 					const cleared = await ref.clearApiKey!({}, ctx);
+					await rejected;
+					assert.equal(await held.closedWithoutReply(), true);
 					assert.equal(cleared.keyConfigured, false);
-					await inFlightAssertion;
-					mockPortainer.setDelayEndpoints(0);
+					assert.equal(cleared.keyHint, null);
 				} finally {
 					ref.release();
 				}

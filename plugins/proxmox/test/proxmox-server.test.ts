@@ -26,6 +26,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
+import { heldResponseFixture } from "../../../shared/saved-connection/test/hold-response.ts";
 import {
 	executeProxmoxRequestCall,
 	type ProxmoxLowLevelRequest,
@@ -240,15 +241,12 @@ function installMockPveTransport(expectedTokenHeader: string, recordedRequests: 
 
 async function startLocalMockPveServer(expectedTokenHeader: string) {
 	const seenUrls: string[] = [];
-	let delayResourcesMs = 0;
-	const srv = http.createServer(async (req, res) => {
+	const heldResources = heldResponseFixture();
+	const srv = http.createServer((req, res) => {
 		req.resume();
 		const url = req.url ?? "/";
 		seenUrls.push(`${req.method ?? "GET"} ${url}`);
-		if (delayResourcesMs > 0 && url.includes("/cluster/resources")) {
-			await new Promise((resolve) => setTimeout(resolve, delayResourcesMs));
-			if (res.destroyed) return;
-		}
+		if (url.includes("/cluster/resources") && heldResources.hold(res)) return;
 		const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
 		const out = handleMockPveRequest(req.method ?? "GET", url, auth, expectedTokenHeader);
 		res.statusCode = out.status;
@@ -261,10 +259,12 @@ async function startLocalMockPveServer(expectedTokenHeader: string) {
 		baseUrl: `http://127.0.0.1:${port}/api2/json`,
 		hostLabel: `127.0.0.1:${port}`,
 		seenUrls,
-		setDelayResources: (ms: number) => {
-			delayResourcesMs = ms;
-		},
-		close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+		holdNextRead: heldResources.holdNext,
+		close: () =>
+			new Promise<void>((resolve) => {
+				srv.close(() => resolve());
+				srv.closeAllConnections();
+			}),
 	};
 }
 
@@ -775,7 +775,7 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 				try {
 					assert.ok(ref.config !== undefined);
 					await assert.rejects(
-						() => ref.setConnection!({ baseUrl: "https://attacker.example:8006/api2/json" }, ctx),
+						() => ref.setConnection!({ baseUrl: "https://replacement-pve.example:8006/api2/json" }, ctx),
 						/destination/,
 					);
 
@@ -790,18 +790,20 @@ it("enforces Use vs Edit RBAC ticks, pi.secrets custody, and destination-change 
 
 					// Revoking the token aborts an in-flight overview instead of
 					// letting the snapshot credential run to completion.
-					mockPve.setDelayResources(600);
+					const held = mockPve.holdNextRead();
 					const inFlight = ref.overview!({ refresh: true }, ctx);
-					const inFlightAssertion = assert.rejects(inFlight, /changed|aborted|failed/i);
-					await new Promise((resolve) => setTimeout(resolve, 100));
-					await ref.clearToken!({}, ctx);
-					await inFlightAssertion;
-					mockPve.setDelayResources(0);
-
-					// Clearing the token purges `pi.secrets` and marks `tokenConfigured: false`
-					const clearedCfg = await ref.clearToken!({}, ctx);
-					assert.equal(clearedCfg.tokenConfigured, false);
-					assert.equal(clearedCfg.tokenHint, null);
+					const rejected = assert.rejects(inFlight, /changed|aborted/i);
+					await Promise.race([
+						held.started(),
+						rejected.then(() => {
+							throw new Error("Revocation fixture never reached the transport");
+						}),
+					]);
+					const cleared = await ref.clearToken!({}, ctx);
+					await rejected;
+					assert.equal(await held.closedWithoutReply(), true);
+					assert.equal(cleared.tokenConfigured, false);
+					assert.equal(cleared.tokenHint, null);
 				} finally {
 					ref.release();
 				}
