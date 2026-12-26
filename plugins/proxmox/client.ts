@@ -2,12 +2,18 @@
 // Executes exclusively on the Pi Roam server via `node:http` / `node:https` so API tokens never enter
 // worker memory, browser bundles, transcripts, or process command-line arguments.
 
-import dns from "node:dns";
-import http from "node:http";
-import https from "node:https";
-import { isIP, type LookupFunction } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { invalid, type JsonValue } from "@earendil-works/pi-roam/v1";
+import { runOutboundBatch } from "../../shared/outbound-http/batch.server.ts";
+import {
+	assertPublicDraftHost,
+	type DraftAddressPin,
+	type DraftDnsLookup,
+	DraftProbePolicyError,
+	prepareDraftPin,
+} from "../../shared/outbound-http/draft.server.ts";
+import { outboundLifetime, untilAborted } from "../../shared/outbound-http/lifetime.server.ts";
+import { type OutboundHttpRequest, sendNodeHttp } from "../../shared/outbound-http/transport.server.ts";
 import {
 	extractProxmoxHostLabel,
 	isProxmoxWorkflowName,
@@ -16,7 +22,6 @@ import {
 	normalizeProxmoxBaseUrl,
 	PROXMOX_WORKFLOW_CAPABILITIES,
 	type ProxmoxApiMethod,
-	type ProxmoxBatchItemOutcome,
 	type ProxmoxBodyMode,
 	type ProxmoxClusterOverview,
 	type ProxmoxClusterSummary,
@@ -68,18 +73,12 @@ export interface ProxmoxAuthConfig {
 	readonly allowInsecureTls: boolean;
 	readonly readOnly?: boolean;
 	readonly allowDestructive?: boolean;
+	/** Server authority check, invoked immediately before each outbound request. */
+	readonly beforeRequest?: () => Promise<void>;
 }
 
-export interface ProxmoxLowLevelRequest {
+export interface ProxmoxLowLevelRequest extends OutboundHttpRequest {
 	readonly method: ProxmoxApiMethod;
-	readonly url: string;
-	readonly headers: Readonly<Record<string, string>>;
-	readonly body?: string;
-	readonly allowInsecureTls: boolean;
-	readonly timeoutMs: number;
-	readonly signal?: AbortSignal;
-	/** Draft-probe only: dial exclusively public addresses (checked, pinned DNS). */
-	readonly requirePublicAddress?: boolean;
 }
 
 export interface ProxmoxLowLevelResponse {
@@ -89,106 +88,27 @@ export interface ProxmoxLowLevelResponse {
 
 export type ProxmoxHttpTransport = (req: ProxmoxLowLevelRequest) => Promise<ProxmoxLowLevelResponse>;
 
-/**
- * Public-address policy for draft connection probes, restating the System Map
- * feed policy (PR #207; plugins may not import a sibling plugin's private
- * modules). Only globally routable addresses are eligible: private, loopback,
- * link-local (including cloud metadata), CGNAT, documentation, benchmarking,
- * multicast and reserved ranges are refused, as are IPv4-mapped/NAT64/6to4
- * IPv6 forms. Saved clusters are not subject to this — only `testDraft`,
- * which any signed-in person can point at an arbitrary host, is.
- */
-export function isPublicProxmoxAddress(address: string): boolean {
-	if (address.includes(":")) {
-		if (!/^[\da-f:.]+$/i.test(address)) return false;
-		let host: string;
-		try {
-			host = new URL(`https://[${address}]/`).hostname.replace(/^\[|\]$/g, "");
-		} catch {
-			return false;
-		}
-		const [first, second] = host.split(":").map((part) => Number.parseInt(part, 16));
-		return (
-			first! >= 0x2000 &&
-			first! <= 0x3fff &&
-			!(first === 0x2001 && (second! < 0x200 || second === 0xdb8 || Number.isNaN(second))) &&
-			first !== 0x2002 && // 6to4
-			first !== 0x3ffe && // retired 6bone
-			first !== 0x3fff // documentation (conservatively exclude the entire /16)
-		);
-	}
-	if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(address)) return false;
-	const parts = address.split(".").map(Number);
-	if (parts.some((part) => part > 255) || parts.join(".") !== address) return false;
-	const [a, b, c] = parts as [number, number, number, number];
-	return !(
-		a === 0 ||
-		a === 10 ||
-		a === 127 ||
-		a >= 224 ||
-		(a === 100 && b >= 64 && b < 128) ||
-		(a === 169 && b === 254) ||
-		(a === 172 && b >= 16 && b < 32) ||
-		(a === 192 && ((b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99) || b === 168)) ||
-		(a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
-		(a === 203 && b === 0 && c === 113)
-	);
-}
+export {
+	DraftProbePolicyError,
+	isPublicDraftAddress as isPublicProxmoxAddress,
+} from "../../shared/outbound-http/draft.server.ts";
 
-const PRIVATE_HOST_SUFFIXES = ["localhost", "local", "internal", "lan", "home.arpa", "ts.net", "onion"] as const;
+const DRAFT_POLICY_MESSAGE =
+	"proxmox: testDraft only probes public hosts; save the cluster first and use Test connection for private, local, or single-label hosts";
 
-/** Refuse a draft-probe target that is not a public host name or public IP literal. */
+/** Refuse a draft-probe target outside the public host policy. */
 export function assertPublicProxmoxHost(baseUrl: string): void {
-	// The URL parser canonicalizes exotic IPv4 forms (0x7f000001, 2130706433) to
-	// dotted quads, so a literal check here sees the address that would be dialed.
-	const host = new URL(normalizeProxmoxBaseUrl(baseUrl)).hostname
-		.replace(/^\[|\]$/g, "")
-		.replace(/\.$/, "")
-		.toLowerCase();
-	const literal = host.includes(":") || /^\d+(?:\.\d+){3}$/.test(host);
-	const publicHost = literal
-		? isPublicProxmoxAddress(host)
-		: host.length <= 253 &&
-			host.includes(".") &&
-			host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
-			!PRIVATE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
-	if (!publicHost) {
-		throw invalid(
-			"args",
-			"proxmox: testDraft only probes public hosts; save the cluster first and use Test connection for private, local, or single-label hosts",
-		);
-	}
+	assertPublicDraftHost(new URL(normalizeProxmoxBaseUrl(baseUrl)), DRAFT_POLICY_MESSAGE);
 }
 
-type DnsLookupAll = (
-	hostname: string,
-	options: { all: true },
-	callback: (error: NodeJS.ErrnoException | null, records: dns.LookupAddress[]) => void,
-) => void;
-
-/**
- * Checked DNS lookup handed to http(s).request for draft probes: the addresses
- * validated here are the ones the socket dials (no resolve-then-fetch
- * rebinding window), while the URL still supplies the Host header and TLS peer
- * name. Every answer must be public, so mixed public+private answers fail closed.
- */
-export function publicAddressLookup(resolve: DnsLookupAll = dns.lookup as DnsLookupAll): LookupFunction {
-	return (hostname, options, callback) => {
-		// Absolute name: system search domains must not expand it to an internal host.
-		resolve(`${hostname.replace(/\.$/, "")}.`, { all: true }, (error, records) => {
-			if (error) return callback(error, "");
-			if (
-				records.length === 0 ||
-				records.some(({ address, family }) => isIP(address) !== family || !isPublicProxmoxAddress(address))
-			) {
-				return callback(new Error("Draft probe DNS did not return exclusively public addresses."), "");
-			}
-			if (options.all) return callback(null, records);
-			const chosen = records.find(({ family }) => !options.family || family === options.family);
-			if (!chosen) return callback(new Error("Draft probe DNS did not return the required address family."), "");
-			callback(null, chosen.address, chosen.family);
-		});
-	};
+interface RequestOptions {
+	readonly signal?: AbortSignal;
+	readonly transport?: ProxmoxHttpTransport;
+	readonly requirePublicAddress?: boolean;
+	readonly draftPin?: DraftAddressPin;
+	readonly resolveDraftDns?: DraftDnsLookup;
+	readonly check?: () => void;
+	readonly onDispatch?: () => void;
 }
 
 /** Bound a caller-supplied query/body object by serialized size (and reject unserializable nesting). */
@@ -206,85 +126,13 @@ export function assertProxmoxJsonBounds(value: unknown, label: string, maxBytes:
 }
 
 async function nodeHttpTransport(req: ProxmoxLowLevelRequest): Promise<ProxmoxLowLevelResponse> {
-	req.signal?.throwIfAborted();
-	const parsed = new URL(req.url);
-	const isHttps = parsed.protocol === "https:";
-	const requestFn = isHttps ? https.request : http.request;
-
-	return new Promise<ProxmoxLowLevelResponse>((resolve, reject) => {
-		let settled = false;
-		const finishErr = (err: Error) => {
-			if (settled) return;
-			settled = true;
-			cleanup();
-			reject(err);
-		};
-		const finishOk = (res: ProxmoxLowLevelResponse) => {
-			if (settled) return;
-			settled = true;
-			cleanup();
-			resolve(res);
-		};
-
-		const clientReq = requestFn(
-			parsed,
-			{
-				method: req.method,
-				headers: {
-					...req.headers,
-					...(req.body !== undefined ? { "Content-Length": String(Buffer.byteLength(req.body, "utf8")) } : {}),
-				},
-				...(isHttps ? { rejectUnauthorized: !req.allowInsecureTls } : {}),
-				...(req.requirePublicAddress ? { agent: false, lookup: publicAddressLookup() } : {}),
-			},
-			(res) => {
-				const chunks: Buffer[] = [];
-				let total = 0;
-				res.on("data", (chunk: Buffer | string) => {
-					const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-					total += buf.byteLength;
-					if (total > MAX_PROXMOX_RESPONSE_BYTES) {
-						clientReq.destroy();
-						finishErr(
-							new ProxmoxRequestError(`Proxmox response exceeded ${MAX_PROXMOX_RESPONSE_BYTES} bytes.`, false),
-						);
-						return;
-					}
-					chunks.push(buf);
-				});
-				res.on("end", () => {
-					finishOk({
-						status: res.statusCode ?? 0,
-						bodyText: Buffer.concat(chunks).toString("utf8"),
-					});
-				});
-				res.on("error", (err) => finishErr(err));
-			},
-		);
-
-		const timer = setTimeout(() => {
-			clientReq.destroy();
-			finishErr(new ProxmoxRequestError(`Proxmox request timed out after ${req.timeoutMs}ms.`, true));
-		}, req.timeoutMs);
-		timer.unref();
-
-		const onAbort = () => {
-			clientReq.destroy();
-			finishErr(req.signal?.reason instanceof Error ? req.signal.reason : new Error("Proxmox request was aborted."));
-		};
-		req.signal?.addEventListener("abort", onAbort, { once: true });
-
-		function cleanup() {
-			clearTimeout(timer);
-			req.signal?.removeEventListener("abort", onAbort);
-		}
-
-		clientReq.on("error", (err) => finishErr(err));
-		if (req.body !== undefined) {
-			clientReq.write(req.body);
-		}
-		clientReq.end();
+	const { status, bytes } = await sendNodeHttp(req, {
+		accepts: (status) => status >= 200 && status < 300,
+		maxBytes: MAX_PROXMOX_RESPONSE_BYTES,
+		tooLarge: () => new ProxmoxRequestError(`Proxmox response exceeded ${MAX_PROXMOX_RESPONSE_BYTES} bytes.`, false),
+		timedOut: () => new ProxmoxRequestError(`Proxmox request timed out after ${req.timeoutMs}ms.`, true),
 	});
+	return { status, bodyText: bytes.toString("utf8") };
 }
 
 let customTransport: ProxmoxHttpTransport | null = null;
@@ -390,19 +238,14 @@ export interface ProxmoxApiRequestInput {
 	readonly timeoutMs?: number;
 }
 
-export async function requestProxmoxApi(
-	config: ProxmoxAuthConfig,
-	request: ProxmoxApiRequestInput,
-	options?: {
-		readonly signal?: AbortSignal;
-		readonly transport?: ProxmoxHttpTransport;
-		readonly requirePublicAddress?: boolean;
-	},
-): Promise<ProxmoxSingleResponse> {
-	options?.signal?.throwIfAborted();
+interface PreparedRequest {
+	readonly path: string;
+	readonly request: ProxmoxLowLevelRequest;
+}
+
+function prepareRequest(config: ProxmoxAuthConfig, request: ProxmoxApiRequestInput): PreparedRequest {
 	assertProxmoxJsonBounds(request.query, "query", MAX_PROXMOX_QUERY_BYTES);
 	assertProxmoxJsonBounds(request.body, "body", MAX_PROXMOX_BODY_BYTES);
-	if (options?.requirePublicAddress) assertPublicProxmoxHost(config.baseUrl);
 	if (config.readOnly !== false && request.method !== "GET") {
 		throw invalid("args", "proxmox: cluster is in read-only mode", {
 			message: messages.message("readOnlyBlocked"),
@@ -415,7 +258,11 @@ export async function requestProxmoxApi(
 	if (url.origin !== baseUrl.origin || !url.pathname.startsWith(`${baseUrl.pathname}/`)) {
 		throw invalid("args", "Proxmox API path must stay under the configured /api2/json endpoint.");
 	}
-	url.search = toSearchParams(request.query).toString();
+	const encodedQuery = toSearchParams(request.query).toString();
+	if (Buffer.byteLength(encodedQuery) > MAX_PROXMOX_QUERY_BYTES) {
+		throw invalid("args", `proxmox: encoded query exceeds ${MAX_PROXMOX_QUERY_BYTES} bytes`);
+	}
+	url.search = encodedQuery;
 	const timeoutMs = Math.min(
 		120_000,
 		Math.max(250, Math.trunc(request.timeoutMs ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS)),
@@ -437,21 +284,71 @@ export async function requestProxmoxApi(
 		}
 	}
 
-	const transport = options?.transport ?? customTransport ?? nodeHttpTransport;
-	let rawRes: ProxmoxLowLevelResponse;
-	try {
-		rawRes = await transport({
+	if (encodedBody !== undefined && Buffer.byteLength(encodedBody) > MAX_PROXMOX_BODY_BYTES) {
+		throw invalid("args", `proxmox: encoded body exceeds ${MAX_PROXMOX_BODY_BYTES} bytes`);
+	}
+	return {
+		path: path,
+		request: {
 			method: request.method,
 			url: url.href,
 			headers,
 			...(encodedBody !== undefined ? { body: encodedBody } : {}),
 			allowInsecureTls: config.allowInsecureTls,
 			timeoutMs,
-			...(options?.signal ? { signal: options.signal } : {}),
-			...(options?.requirePublicAddress ? { requirePublicAddress: true } : {}),
-		});
+		},
+	};
+}
+
+async function dispatchRequest(
+	config: ProxmoxAuthConfig,
+	prepared: PreparedRequest,
+	options?: RequestOptions,
+): Promise<ProxmoxSingleResponse> {
+	options?.check?.();
+	options?.signal?.throwIfAborted();
+	const { request } = prepared;
+	const transport = options?.transport ?? customTransport ?? nodeHttpTransport;
+	// Probes supply one pin shared by all reads. A standalone guarded call owns its own pin.
+	const scope =
+		options?.requirePublicAddress && !options.draftPin
+			? outboundLifetime(options.signal, { ms: request.timeoutMs, message: "Draft probe deadline exceeded." })
+			: undefined;
+	const signal = scope?.signal ?? options?.signal;
+	try {
+		const draftPin =
+			options?.draftPin ??
+			(scope
+				? await prepareDraftPin(new URL(request.url), DRAFT_POLICY_MESSAGE, signal, options?.resolveDraftDns)
+				: undefined);
+		scope?.check();
+		if (config.beforeRequest) await untilAborted(signal, config.beforeRequest);
+		options?.check?.();
+		scope?.check();
+		signal?.throwIfAborted();
+		options?.onDispatch?.();
+		const response = await sendPreparedRequest(config, prepared, transport, signal, draftPin);
+		scope?.check();
+		options?.check?.();
+		signal?.throwIfAborted();
+		return response;
+	} finally {
+		scope?.close();
+	}
+}
+
+async function sendPreparedRequest(
+	config: ProxmoxAuthConfig,
+	{ request, path }: PreparedRequest,
+	transport: ProxmoxHttpTransport,
+	signal: AbortSignal | undefined,
+	draftPin: DraftAddressPin | undefined,
+): Promise<ProxmoxSingleResponse> {
+	let rawRes: ProxmoxLowLevelResponse;
+	try {
+		rawRes = await untilAborted(signal, () => transport({ ...request, signal, draftPin }));
 	} catch (err) {
-		options?.signal?.throwIfAborted();
+		signal?.throwIfAborted();
 		if (err instanceof ProxmoxRequestError) throw err;
 		const code = (err as NodeJS.ErrnoException | null)?.code;
 		if (
@@ -466,6 +363,7 @@ export async function requestProxmoxApi(
 		throw new ProxmoxRequestError("Proxmox HTTP request failed before a response was received.", true);
 	}
 
+	signal?.throwIfAborted();
 	// Never forward redirects or error bodies, which may echo the request or an upstream credential.
 	if (rawRes.status < 200 || rawRes.status >= 300) {
 		throw new ProxmoxRequestError(
@@ -484,218 +382,68 @@ export async function requestProxmoxApi(
 	};
 }
 
+export async function requestProxmoxApi(
+	config: ProxmoxAuthConfig,
+	request: ProxmoxApiRequestInput,
+	options?: RequestOptions,
+): Promise<ProxmoxSingleResponse> {
+	options?.signal?.throwIfAborted();
+	return dispatchRequest(config, prepareRequest(config, request), options);
+}
+
 export async function executeProxmoxRequestCall(
 	config: ProxmoxAuthConfig,
 	call: ProxmoxRequestCall,
-	options?: {
-		readonly signal?: AbortSignal;
-		readonly transport?: ProxmoxHttpTransport;
-		readonly requirePublicAddress?: boolean;
-	},
+	options?: RequestOptions,
 ): Promise<ProxmoxRequestOutcome> {
+	options?.signal?.throwIfAborted();
 	const batchItems = call.requests ?? [];
 	if (batchItems.length > 0) {
-		// Check the whole batch before making any request, including when fail_fast is false.
-		const paths = batchItems.map((item) => {
-			assertRawRequestAllowed(config, item.method ?? "GET");
-			assertProxmoxJsonBounds(item.query, "query", MAX_PROXMOX_QUERY_BYTES);
-			assertProxmoxJsonBounds(item.body, "body", MAX_PROXMOX_BODY_BYTES);
-			return normalizeProxmoxApiPath(item.path);
-		});
+		if (batchItems.length > 50) throw invalid("args", "Proxmox batches are limited to 50 requests.");
 		const redact = makeSecretRedactor(config);
-
-		const timeoutMs = Math.min(
-			120_000,
-			Math.max(250, Math.trunc(call.timeout_ms ?? DEFAULT_PROXMOX_REQUEST_TIMEOUT_MS)),
-		);
-		const pauseMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.pause_ms ?? 0)));
-		const throttleMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.throttle_ms ?? 250)));
-		const retries = Math.max(0, Math.min(5, Math.trunc(call.retries ?? 2)));
-		const retryDelayMs = Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000)));
-		const backoffFactor = Math.min(10, Math.max(1, call.retry_backoff_factor ?? 2));
-		const failFast = call.fail_fast !== false;
-
-		// Overall deadline + aggregate retained-body cap bound the batch as a
-		// whole, not just per item: 50 x 16 MiB responses or exponential retry
-		// waits must not accumulate without limit.
-		const deadlineAt = Date.now() + MAX_PROXMOX_BATCH_DEADLINE_MS;
-		const controller = new AbortController();
-		const onParentAbort = () => controller.abort(options?.signal?.reason);
-		if (options?.signal?.aborted) onParentAbort();
-		else options?.signal?.addEventListener("abort", onParentAbort, { once: true });
-		const deadlineTimer = setTimeout(
-			() => controller.abort(new Error("Proxmox batch deadline exceeded.")),
-			MAX_PROXMOX_BATCH_DEADLINE_MS,
-		);
-		deadlineTimer.unref();
-		const batchOptions = { ...options, signal: controller.signal };
-		const remainingMs = () => deadlineAt - Date.now();
-
-		const results: ProxmoxBatchItemOutcome[] = [];
-		let stoppedEarly = false;
-		let aggregateBytes = 0;
-		let lastAttemptAt = 0;
-
-		try {
-			for (let i = 0; i < batchItems.length && !stoppedEarly; i++) {
-				options?.signal?.throwIfAborted();
-				if (remainingMs() <= 0) {
-					stoppedEarly = true;
-					break;
-				}
-				const item = batchItems[i]!;
-				const method: ProxmoxApiMethod = item.method ?? "GET";
-				const label = item.label?.trim() ? redact(item.label.trim()) : null;
-
-				if (i > 0 && pauseMs > 0) {
-					try {
-						await delay(Math.min(pauseMs, remainingMs()), undefined, { signal: controller.signal });
-					} catch {
-						options?.signal?.throwIfAborted();
-						stoppedEarly = true;
-						break;
-					}
-				}
-
-				let attempt = 0;
-				while (true) {
-					if (remainingMs() <= 0) {
-						stoppedEarly = true;
-						break;
-					}
-					if (throttleMs > 0 && lastAttemptAt > 0) {
-						const elapsed = Date.now() - lastAttemptAt;
-						if (elapsed < throttleMs) {
-							try {
-								await delay(Math.min(throttleMs - elapsed, remainingMs()), undefined, {
-									signal: controller.signal,
-								});
-							} catch {
-								options?.signal?.throwIfAborted();
-								stoppedEarly = true;
-								break;
-							}
-						}
-					}
-					const startedAt = Date.now();
-					lastAttemptAt = startedAt;
-					try {
-						const response = await requestProxmoxApi(
-							config,
-							{
-								method,
-								path: item.path,
-								query: item.query,
-								body: item.body,
-								bodyMode: item.body_mode,
-								timeoutMs: Math.min(timeoutMs, Math.max(1, remainingMs())),
-							},
-							batchOptions,
-						);
-						const responseBytes = Buffer.byteLength(JSON.stringify(response.body ?? null), "utf8");
-						if (aggregateBytes + responseBytes > MAX_PROXMOX_BATCH_AGGREGATE_BYTES) {
-							results.push({
-								index: i,
-								label,
-								ok: false,
-								method,
-								path: response.path,
-								attemptCount: attempt + 1,
-								durationMs: Math.max(0, Date.now() - startedAt),
-								error: {
-									message: `Proxmox batch aggregate response cap (${MAX_PROXMOX_BATCH_AGGREGATE_BYTES} bytes) exceeded; response discarded.`,
-									retriable: false,
-								},
-							});
-							stoppedEarly = true;
-							break;
-						}
-						aggregateBytes += responseBytes;
-						results.push({
-							index: i,
-							label,
-							ok: true,
-							method,
-							path: response.path,
-							attemptCount: attempt + 1,
-							durationMs: Math.max(0, Date.now() - startedAt),
-							response,
-						});
-						break;
-					} catch (err) {
-						options?.signal?.throwIfAborted();
-						const info = err instanceof ProxmoxRequestError ? err : undefined;
-						const deadlineHit = remainingMs() <= 0 || controller.signal.aborted;
-						const retriable = !deadlineHit && method === "GET" && info?.retriable === true;
-						if (retriable && attempt < retries) {
-							const waitMs = Math.min(
-								MAX_PROXMOX_RETRY_WAIT_MS,
-								Math.trunc(retryDelayMs * backoffFactor ** attempt),
-							);
-							if (waitMs < remainingMs()) {
-								if (waitMs > 0) {
-									try {
-										await delay(waitMs, undefined, { signal: controller.signal });
-									} catch {
-										options?.signal?.throwIfAborted();
-										stoppedEarly = true;
-										break;
-									}
-								}
-								attempt += 1;
-								continue;
-							}
-						}
-						results.push({
-							index: i,
-							label,
-							ok: false,
-							method,
-							path: redact(paths[i]!),
-							attemptCount: attempt + 1,
-							durationMs: Math.max(0, Date.now() - startedAt),
-							error: {
-								message: deadlineHit
-									? "Proxmox batch overall deadline exceeded."
-									: (info?.message ?? "Proxmox API request failed."),
-								...(!deadlineHit && info?.status !== undefined && info.status > 0
-									? { status: info.status }
-									: {}),
-								retriable,
-							},
-						});
-						if (failFast || deadlineHit) stoppedEarly = true;
-						break;
-					}
-				}
-			}
-		} finally {
-			clearTimeout(deadlineTimer);
-			options?.signal?.removeEventListener("abort", onParentAbort);
-		}
-
-		const successCount = results.filter((r) => r.ok).length;
-		const failureCount = results.length - successCount;
-		return {
-			mode: "batch",
-			ok: failureCount === 0 && !stoppedEarly,
-			requestCount: batchItems.length,
-			attemptedCount: results.length,
-			skippedCount: Math.max(0, batchItems.length - results.length),
-			successCount,
-			failureCount,
-			stoppedEarly,
-			results,
-		};
+		// Prepare and check the whole batch before the first dispatch, regardless of fail_fast.
+		const items = batchItems.map((item) => {
+			const method = item.method ?? "GET";
+			assertRawRequestAllowed(config, method);
+			const prepared = prepareRequest(config, {
+				method,
+				path: item.path,
+				query: item.query,
+				body: item.body,
+				bodyMode: item.body_mode,
+				timeoutMs: call.timeout_ms,
+			});
+			return {
+				prepared,
+				method,
+				path: redact(prepared.path),
+				label: item.label?.trim() ? redact(item.label.trim()) : null,
+			};
+		});
+		return runOutboundBatch(items, {
+			service: "Proxmox",
+			signal: options?.signal,
+			limits: {
+				deadlineMs: MAX_PROXMOX_BATCH_DEADLINE_MS,
+				aggregateBytes: MAX_PROXMOX_BATCH_AGGREGATE_BYTES,
+				maxWaitMs: MAX_PROXMOX_RETRY_WAIT_MS,
+			},
+			pauseMs: Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.pause_ms ?? 0))),
+			throttleMs: Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.throttle_ms ?? 250))),
+			retries: Math.max(0, Math.min(5, Math.trunc(call.retries ?? 2))),
+			retryDelayMs: Math.min(MAX_PROXMOX_RETRY_WAIT_MS, Math.max(0, Math.trunc(call.retry_delay_ms ?? 1_000))),
+			backoffFactor: Math.min(10, Math.max(1, call.retry_backoff_factor ?? 2)),
+			failFast: call.fail_fast !== false,
+			dispatch: (item, attempt) => dispatchRequest(config, item.prepared, { ...options, ...attempt }),
+			describeError: (error) => (error instanceof ProxmoxRequestError ? error : undefined),
+		});
 	}
 
 	if (!call.path?.trim()) {
 		throw invalid("args", "Provide `path` for a single Proxmox API request or `requests` for a batch.");
 	}
-	const method: ProxmoxApiMethod = call.method ?? "GET";
+	const method = call.method ?? "GET";
 	assertRawRequestAllowed(config, method);
-	assertProxmoxJsonBounds(call.query, "query", MAX_PROXMOX_QUERY_BYTES);
-	assertProxmoxJsonBounds(call.body, "body", MAX_PROXMOX_BODY_BYTES);
 	const response = await requestProxmoxApi(
 		config,
 		{
@@ -708,11 +456,7 @@ export async function executeProxmoxRequestCall(
 		},
 		options,
 	);
-	return {
-		mode: "single",
-		ok: true,
-		response,
-	};
+	return { mode: "single", ok: true, response };
 }
 
 // ── Payload helpers ──────────────────────────────────────────────────────────
@@ -917,23 +661,37 @@ function summarizeClusterPayload(args: {
 
 export async function probeProxmoxConnection(
 	config: ProxmoxAuthConfig,
-	options?: {
-		readonly signal?: AbortSignal;
-		readonly transport?: ProxmoxHttpTransport;
-		readonly requirePublicAddress?: boolean;
-	},
+	options?: RequestOptions,
 ): Promise<{ readonly result: ProxmoxConnectionTestResult; readonly health: ProxmoxHealthStatus }> {
 	const startedAt = Date.now();
+	const scope = outboundLifetime(
+		options?.signal,
+		options?.requirePublicAddress ? { ms: 30_000, message: "Draft probe deadline exceeded." } : undefined,
+	);
 	try {
+		const draftPin = options?.requirePublicAddress
+			? await prepareDraftPin(
+					new URL(normalizeProxmoxBaseUrl(config.baseUrl)),
+					DRAFT_POLICY_MESSAGE,
+					scope.signal,
+					options.resolveDraftDns,
+				)
+			: undefined;
+		const requestOptions = { ...options, signal: scope.signal, draftPin, check: scope.check };
+		const optionalRead = () => {
+			scope.check();
+			return null;
+		};
 		const readAuth: ProxmoxAuthConfig = { ...config, readOnly: true };
-		const versionRes = await requestProxmoxApi(readAuth, { method: "GET", path: "/version" }, options);
+		const versionRes = await requestProxmoxApi(readAuth, { method: "GET", path: "/version" }, requestOptions);
 		const versionData = asObjectRecord(unwrapProxmoxData(versionRes.body, "/version") ?? {}, "/version");
 
 		const [statusRes, resourcesRes] = await Promise.all([
-			requestProxmoxApi(readAuth, { method: "GET", path: "/cluster/status" }, options).catch(() => null),
-			requestProxmoxApi(readAuth, { method: "GET", path: "/cluster/resources" }, options).catch(() => null),
+			requestProxmoxApi(readAuth, { method: "GET", path: "/cluster/status" }, requestOptions).catch(optionalRead),
+			requestProxmoxApi(readAuth, { method: "GET", path: "/cluster/resources" }, requestOptions).catch(optionalRead),
 		]);
 
+		scope.check();
 		const statusData = statusRes ? unwrapProxmoxData(statusRes.body, "/cluster/status") : [];
 		const resourcesData = resourcesRes ? unwrapProxmoxData(resourcesRes.body, "/cluster/resources") : [];
 
@@ -945,6 +703,7 @@ export async function probeProxmoxConnection(
 			resourceRows: Array.isArray(resourcesData) ? (resourcesData as Record<string, unknown>[]) : [],
 		});
 
+		scope.check();
 		return {
 			health,
 			result: {
@@ -961,6 +720,8 @@ export async function probeProxmoxConnection(
 			},
 		};
 	} catch (err) {
+		options?.signal?.throwIfAborted();
+		if (err instanceof DraftProbePolicyError) throw err;
 		const checkedAt = Date.now();
 		const errorText = makeSecretRedactor(config)(err instanceof Error ? err.message : String(err));
 		return {
@@ -993,6 +754,8 @@ export async function probeProxmoxConnection(
 				error: errorText,
 			},
 		};
+	} finally {
+		scope.close();
 	}
 }
 
