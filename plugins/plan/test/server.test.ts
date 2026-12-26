@@ -149,7 +149,7 @@ it("persists session plan across turns, guards revision conflicts, and deduplica
 		await tested.close(context);
 	}
 
-	const server = await testServer({ plugins: [pluginDir, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
 	try {
 		const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
 		try {

@@ -67,3 +67,7 @@ Use the linked plugin code as a reference, not as a shared import.
 - **Pane-close requests.** [Editor](../plugins/editor/pane-close.worker.ts), [Viewer](../plugins/viewer/pane-close.worker.ts), and [Plan](../plugins/plan/pane-close.worker.ts) use the same event-and-admission pattern. A helper could handle request sequencing and session admission while each plugin defines which tabs it can close.
 
 When you extract a component, document which permissions and actions the consumer must supply. Cover the shared behaviour in each consumer’s tests.
+
+## Shared wire contracts
+
+- [`plan-contract.ts`](plan-contract.ts) defines `SessionPlan` for the [Plan](../plugins/plan/) worker and [Goals](../plugins/goals/) reader. Goals uses the same wire contract without loading Plan as a runtime dependency. Plan owns access checks.

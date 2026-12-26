@@ -10,7 +10,7 @@ You need session `send` access to change a goal. With `read` access you can foll
 
 1. Choose **Set goal** and enter an **Objective**. Use **Acceptance rubric** to specify how the agent should check its work.
 2. Set **Max turns** (12 by default), **Max tokens** and **Max minutes**. A blank field leaves that limit unset.
-3. Choose **Activate goal**. If the conversation is idle, send a message to start the first turn.
+3. Choose **Activate goal**. If the conversation is idle, the first turn starts immediately; if a turn is already running, Goals takes over when it ends.
 
 The session saves one goal and up to 30 checkpoints. **Edit** followed by **Activate goal** resets the counters and start time. If the goal changes while your form is open, the worker refuses the stale edit and keeps your draft visible. An agent’s close request also leaves the editor open.
 
@@ -18,7 +18,9 @@ Use **Send to Agent** to review and send the saved objective, status and turn co
 
 ## Check why work stopped
 
-After a turn finishes normally, Goals checks the active goal before sending a follow-up to the same conversation. The message includes the objective, any acceptance criteria and the next step from the session’s Plan, if available.
+When a run ends, Goals checks the active goal and starts another turn only if the conversation is idle. If another turn has already started, Goals waits for that turn’s end instead of queuing a duplicate. Output limits and errors after a model request count as turns. A failure before the first model request blocks an active goal in the main conversation without attributing the turn to it. An operator abort stops automatic continuation, including an abort after the answer while the harness is still closing the run.
+
+Each continuation includes the objective, acceptance criteria and the next step from the session’s Plan, if available.
 
 ```mermaid
 ---
@@ -39,9 +41,9 @@ sender kind=plugin`"]
 
 - `complete`: The agent marks the goal complete in a checkpoint, or all steps in the adopted Plan are complete. When Plan (`rcarmo.plan`) is available, Goals reads its `SessionPlan` checklist directly.
 - `budget_limited`: The agent has reached a limit. Goals counts input, output and cache writes. It checks limits between turns, so a turn can exceed a token or time limit.
-- `blocked`: The agent marks a checkpoint as blocked, no model is available, or three consecutive turns show no progress. The first turn after activation counts as progress. Revising the Plan, completing more steps or recording progress in a checkpoint clears the strikes.
+- `blocked`: The agent marks a checkpoint as blocked, no model is available, or three consecutive turns show no progress. For a turn that answers, a Plan revision or progress checkpoint can clear the strikes. A failed turn needs a newly completed Plan step. If a linked Plan read fails, it leaves the strike count unchanged.
 
-**Pause** and **Stop** prevent further follow-ups. Neither cancels work already queued or running. **Resume** clears the strikes but keeps the counters and original start time, including time spent paused. If you reached a limit, edit the goal before continuing.
+**Pause** and **Stop** prevent further follow-ups. Neither cancels work already queued or running, and a queued follow-up can still run once after you pause. **Resume** clears the strikes but keeps the counters and original start time, including time spent paused, and starts immediately if the conversation is idle. Budgets are rechecked before each follow-up is queued, so resuming a goal that already reached a limit returns it to `budget_limited`; edit the goal before continuing.
 
 ## Choose a model for follow-ups
 
