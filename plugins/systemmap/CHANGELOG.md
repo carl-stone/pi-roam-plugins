@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.7] - 2026-12-26
+
+- HTTPS chart-script endpoints must now be public hosts. Private, loopback, link-local (including cloud metadata), single-label and local-network names are refused, and every DNS answer is checked for a public address before connecting, with the checked address pinned for the connection.
+
 ## [0.1.6] - 2026-12-26
 
 - **Send to Agent** checks the session’s Send permission and previews a fixed selection and revision. Reopen the preview after a revision change.

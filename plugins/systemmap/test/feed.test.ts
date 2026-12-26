@@ -22,7 +22,14 @@ import { cards } from "../../../shared/system-map/interaction.ts";
 import { MapKind } from "../contract.ts";
 import { compute } from "../feed.worker.ts";
 import { applyFeedUpdates } from "../sample.ts";
-import { endpoint, pinFolder, readEndpoint, readWorkspaceFile } from "../sources.server.ts";
+import {
+	endpoint,
+	isPublicFeedAddress,
+	pinFolder,
+	publicFeedLookup,
+	readEndpoint,
+	readWorkspaceFile,
+} from "../sources.server.ts";
 
 it("bounds worker execution and accepts only card and chart updates", async () => {
 	const input = JSON.stringify({ now: 4, file: "3", api: { quantity: 2 }, charts: { jobs: { level: 1 } } });
@@ -86,19 +93,70 @@ it("only requests an approved HTTPS URL with bounded JSON and never follows a re
 		"https://user:pass@example.test",
 		"file:///tmp/file",
 		"https://example.test/#secret",
+		// Private, loopback, link-local/metadata, mapped and exotic literal forms.
+		"https://169.254.169.254/latest/meta-data/",
+		"https://10.0.0.1/",
+		"https://192.168.1.1/",
+		"https://127.0.0.1/",
+		"https://2130706433/",
+		"https://[::1]/",
+		"https://[::ffff:127.0.0.1]/",
+		"https://[fd00::1]/",
+		// Single-label and private-suffix names.
+		"https://nas/",
+		"https://localhost/",
+		"https://nas.local/",
+		"https://host.internal/",
+		"https://host.home.arpa/",
+		"https://host.ts.net/",
 	])
-		assert.throws(() => endpoint(url));
+		assert.throws(() => endpoint(url), Error, url);
+	assert.equal(endpoint("https://metrics.example.test/depth"), "https://metrics.example.test/depth");
+	assert.equal(isPublicFeedAddress("93.184.216.34"), true);
+	assert.equal(isPublicFeedAddress("100.64.0.1"), false);
+	assert.equal(isPublicFeedAddress("2606:4700:4700::1111"), true);
+	assert.equal(isPublicFeedAddress("fe80::1"), false);
+
+	// DNS answers are validated as a set: one private record poisons the name, and the
+	// checked lookup is what https.request dials, so there is no rebinding window.
+	const lookupWith = (records: { address: string; family: number }[]) =>
+		new Promise((resolve) =>
+			publicFeedLookup((_host, _options, callback) => callback(null, records))(
+				"metrics.example.test",
+				{},
+				(error, address) => resolve(error ? "refused" : address),
+			),
+		);
+	assert.equal(await lookupWith([{ address: "93.184.216.34", family: 4 }]), "93.184.216.34");
+	assert.equal(
+		await lookupWith([
+			{ address: "93.184.216.34", family: 4 },
+			{ address: "169.254.169.254", family: 4 },
+		]),
+		"refused",
+	);
+	assert.equal(await lookupWith([]), "refused");
+
 	const signal = AbortSignal.timeout(2000);
 	const url = "https://metrics.example.test/depth";
-	const result = await readEndpoint(url, "example", signal, async (input, init) => {
-		assert.equal(input, url);
-		assert.equal(init?.redirect, "error");
-		assert.equal(new Headers(init?.headers).get("authorization"), "Bearer example");
-		return Response.json({ depth: 42 });
+	const respond = (status: number, body: string) => ({
+		status,
+		contentLength: Buffer.byteLength(body),
+		chunks: (async function* () {
+			yield Buffer.from(body);
+		})(),
+		cancel() {},
+	});
+	const result = await readEndpoint(url, "example", signal, async (input, headers) => {
+		assert.equal(input.href, url);
+		assert.equal(headers.Authorization, "Bearer example");
+		return respond(200, JSON.stringify({ depth: 42 }));
 	});
 	assert.deepEqual(result, { depth: 42 });
 	for (const body of ['{"token":"example"}', JSON.stringify("x".repeat(65536)), "plain"])
-		await assert.rejects(readEndpoint(url, "example", signal, async () => new Response(body)));
+		await assert.rejects(readEndpoint(url, "example", signal, async () => respond(200, body)));
+	// Redirects are refused, not followed to a second (unchecked) destination.
+	await assert.rejects(readEndpoint(url, "example", signal, async () => respond(302, "{}")));
 });
 it(
 	"reads only regular workspace files without following links or changed roots",
