@@ -796,8 +796,20 @@ function taskNode(upid: string): string | undefined {
 	)?.[1];
 }
 
+interface ProxmoxTaskStatus {
+	readonly status: "stopped";
+	readonly exitstatus: string | null;
+}
+
+type ProxmoxCompletedTask = ProxmoxTaskStatus & { readonly upid: string };
+
+function isTaskWarning(exitstatus: string | null): boolean {
+	return /^WARNINGS: [1-9]\d*$/.test(exitstatus ?? "");
+}
+
 export class ProxmoxClient {
 	readonly #config: ProxmoxAuthConfig;
+	readonly #completedTasks: ProxmoxCompletedTask[] = [];
 	readonly #options?: {
 		readonly signal?: AbortSignal;
 		readonly transport?: ProxmoxHttpTransport;
@@ -814,6 +826,10 @@ export class ProxmoxClient {
 	) {
 		this.#config = config;
 		this.#options = options;
+	}
+
+	get completedTasks(): readonly ProxmoxCompletedTask[] {
+		return this.#completedTasks;
 	}
 
 	async request(input: ProxmoxApiRequestInput, signal = this.#options?.signal): Promise<ProxmoxSingleResponse> {
@@ -836,22 +852,6 @@ export class ProxmoxClient {
 		const res = await this.request({ method: "GET", path, ...(query ? { query } : {}) }, signal);
 		const data = unwrapProxmoxData(res.body, res.path);
 		return data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
-	}
-
-	async submitTask(
-		method: ProxmoxApiMethod,
-		path: string,
-		options?: { query?: Record<string, unknown>; body?: Record<string, unknown>; bodyMode?: ProxmoxBodyMode },
-	): Promise<string | null> {
-		const res = await this.request({
-			method,
-			path,
-			...(options?.query ? { query: options.query } : {}),
-			...(options?.body ? { body: options.body } : {}),
-			...(options?.bodyMode ? { bodyMode: options.bodyMode } : {}),
-		});
-		const data = unwrapProxmoxData(res.body, res.path);
-		return typeof data === "string" && data.trim() ? data.trim() : null;
 	}
 
 	async submitMutation(
@@ -922,10 +922,11 @@ export class ProxmoxClient {
 		timeoutMs: number,
 		pollMs: number,
 		options?: { readonly expectSuccess?: boolean },
-	): Promise<{ status: "stopped"; exitstatus: string | null }> {
+	): Promise<ProxmoxTaskStatus> {
 		// For an inspection, use the requested node just like task.status and task.log.
-		const taskHost = options?.expectSuccess === false ? node : (taskNode(upid) ?? node);
-		return this.#poll(
+		const inspect = options?.expectSuccess === false;
+		const taskHost = inspect ? node : (taskNode(upid) ?? node);
+		const task = await this.#poll<ProxmoxTaskStatus>(
 			timeoutMs,
 			pollMs,
 			`Timed out waiting for the Proxmox task after ${timeoutMs}ms.`,
@@ -939,16 +940,14 @@ export class ProxmoxClient {
 				if (data.status !== "stopped") throw new Error("Proxmox did not return a recognized task status.");
 				const exitstatus = typeof data.exitstatus === "string" ? data.exitstatus : null;
 				// Only task.wait (an inspection) accepts a failed or missing exit status.
-				if (
-					options?.expectSuccess !== false &&
-					exitstatus !== "OK" &&
-					!/^WARNINGS: [1-9]\d*$/.test(exitstatus ?? "")
-				) {
+				if (!inspect && exitstatus !== "OK" && !isTaskWarning(exitstatus)) {
 					throw new Error(`Proxmox task failed (${exitstatus ?? "no exit status reported"}).`);
 				}
 				return { status: "stopped", exitstatus };
 			},
 		);
+		if (!inspect) this.#completedTasks.push({ upid, ...task });
+		return task;
 	}
 
 	async resolveGuestNode(kind: "qemu" | "lxc", vmid: number, explicitNode?: string): Promise<string> {
@@ -1278,7 +1277,6 @@ const CONFIG_FORBIDDEN: Readonly<Record<string, ReadonlySet<string>>> = {
 		"restore",
 		"skiplock",
 		"ssh-public-keys",
-		"storage",
 		"unique",
 		"vmid",
 	]),
@@ -1345,6 +1343,12 @@ function createReferenceTier(workflow: "vm.create" | "lxc.create", key: string, 
 	return "allowed";
 }
 
+function isCreateVolumeKey(workflow: ProxmoxCreateWorkflow, key: string): boolean {
+	return workflow === "vm.create"
+		? QEMU_DRIVE_SLOT.test(key) || key === "efidisk0" || key === "tpmstate0"
+		: workflow === "lxc.create" && (key === "rootfs" || /^mp\d+$/.test(key));
+}
+
 function configKeyTier(
 	workflow: ProxmoxCreateWorkflow,
 	key: string,
@@ -1355,11 +1359,9 @@ function configKeyTier(
 		if (STORAGE_CONFIG_DESTRUCTIVE.has(key)) return "destructive";
 		return "unknown";
 	}
+	if (isCreateVolumeKey(workflow, key)) return createReferenceTier(workflow, key, value);
 	if (workflow === "vm.create") {
 		if (/^(?:hostpci|usb|serial|parallel)\d+$/.test(key)) return "destructive";
-		if (QEMU_DRIVE_SLOT.test(key) || key === "efidisk0" || key === "tpmstate0") {
-			return createReferenceTier(workflow, key, value);
-		}
 		if (/^(?:net|ipconfig|numa)\d+$/.test(key)) return "allowed";
 		if (key === "cpu") {
 			const cpu = parseReferenceProperties(value, "cputype");
@@ -1386,7 +1388,12 @@ function configKeyTier(
 		if (VM_CONFIG_DESTRUCTIVE.has(key)) return "destructive";
 		return "unknown";
 	}
-	if (key === "rootfs" || /^mp\d+$/.test(key)) return createReferenceTier(workflow, key, value);
+	if (key === "storage") {
+		if (typeof value !== "string" || !STORAGE_ID.test(value)) {
+			throw invalid("args", "Workflow lxc.create config 'storage' requires a managed storage ID.");
+		}
+		return "allowed";
+	}
 	if (/^dev\d+$/.test(key) || key.startsWith("lxc.")) return "destructive";
 	if (/^net\d+$/.test(key)) return "allowed";
 	if (key === "unprivileged" && value === 0) return "destructive";
@@ -1419,7 +1426,7 @@ export function sanitizeProxmoxCreateConfig(
 		let value: string | number;
 		if (typeof rawValue === "boolean") value = rawValue ? 1 : 0;
 		else if (typeof rawValue === "number" && Number.isFinite(rawValue)) value = rawValue;
-		else if (typeof rawValue === "string" && rawValue.length <= 8192) value = rawValue.trim();
+		else if (typeof rawValue === "string" && rawValue.length <= 8192) value = rawValue;
 		else {
 			throw invalid(
 				"args",
@@ -1427,6 +1434,13 @@ export function sanitizeProxmoxCreateConfig(
 			);
 		}
 		if (workflow === "lxc.create" && key === "unprivileged") value = readCreateBoolean(workflow, key, value);
+		if (
+			typeof value === "string" &&
+			(isCreateVolumeKey(workflow, key) ||
+				(workflow === "vm.create" && (key === "cpu" || key === "cicustom" || key === "rng0")) ||
+				(workflow === "lxc.create" && key === "storage"))
+		)
+			value = value.trim();
 		const tier = configKeyTier(workflow, key, value);
 		if (tier === "unknown") throw invalid("args", `Workflow ${workflow} config key '${key}' is not allowlisted.`);
 		if (tier === "destructive") assertDestructiveTier(workflow, `config key '${key}'`, allowDestructive);
@@ -1523,9 +1537,9 @@ function formatWorkflowSummary(
 	workflow: ProxmoxWorkflowName,
 	vmid?: number,
 	node?: string,
-	submitted?: boolean,
+	outcome: "submitted" | "completed" | "completed with warnings" = "completed",
 ): string {
-	return `Proxmox workflow ${workflow}${vmid ? ` (guest ${vmid})` : ""}${node ? ` on ${node}` : ""} ${submitted ? "submitted" : "completed"}.`;
+	return `Proxmox workflow ${workflow}${vmid ? ` (guest ${vmid})` : ""}${node ? ` on ${node}` : ""} ${outcome}.`;
 }
 
 export async function runProxmoxWorkflow(
@@ -1564,15 +1578,22 @@ export async function runProxmoxWorkflow(
 		meta?: { vmid?: number; node?: string; submitted?: boolean },
 	): ProxmoxWorkflowResult => {
 		const node = meta?.node ? redact(meta.node) : undefined;
+		const outcome = meta?.submitted
+			? "submitted"
+			: client.completedTasks.some((task) => isTaskWarning(task.exitstatus))
+				? "completed with warnings"
+				: "completed";
 		return {
 			workflow,
 			...(meta?.vmid !== undefined ? { vmid: meta.vmid } : {}),
 			...(node ? { node } : {}),
-			summary: formatWorkflowSummary(workflow, meta?.vmid, node, meta?.submitted),
+			summary: formatWorkflowSummary(workflow, meta?.vmid, node, outcome),
 			// Some workflows decode response data (such as guest-agent base64 output).
 			result: redactJson((result ?? null) as JsonValue, redact),
 		};
 	};
+	const finishGuest = (status: Awaited<ReturnType<ProxmoxClient["getGuestStatus"]>>, vmid: number, node: string) =>
+		finish(client.completedTasks.length ? { ...status, tasks: client.completedTasks } : status, { vmid, node });
 
 	switch (workflow) {
 		case "cluster.status":
@@ -1657,9 +1678,10 @@ export async function runProxmoxWorkflow(
 			const filename = requireField(call.filename, "filename", workflow);
 			const contentType =
 				call.content?.trim() === "vztmpl" || call.content?.trim() === "import" ? call.content.trim() : "iso";
-			const upid = await client.submitTask(
+			const upid = await client.submitMutation(
 				"POST",
 				`/nodes/${encodeURIComponent(node)}/storage/${encodeURIComponent(storage)}/download-url`,
+				"task",
 				{
 					body: cleanFormRecord({
 						url: downloadUrl,
@@ -1675,7 +1697,7 @@ export async function runProxmoxWorkflow(
 					bodyMode: "form",
 				},
 			);
-			const task = upid ? await client.waitForTask(node, upid, timeoutMs, pollMs) : null;
+			const task = await client.waitForTask(node, upid, timeoutMs, pollMs);
 			return finish({ upid, task, storage, content_type: contentType, filename }, { node });
 		}
 
@@ -1803,16 +1825,17 @@ export async function runProxmoxWorkflow(
 		case "vm.start": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("qemu", vmid, call.node);
-			return finish(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), { vmid, node });
+			return finishGuest(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), vmid, node);
 		}
 
 		case "vm.stop": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("qemu", vmid, call.node);
-			return finish(await client.stopGuest("qemu", node, vmid, { force: call.force, timeoutMs, pollMs }), {
+			return finishGuest(
+				await client.stopGuest("qemu", node, vmid, { force: call.force, timeoutMs, pollMs }),
 				vmid,
 				node,
-			});
+			);
 		}
 
 		case "vm.resume": {
@@ -1820,10 +1843,10 @@ export async function runProxmoxWorkflow(
 			const node = await client.resolveGuestNode("qemu", vmid, call.node);
 			const current = await client.getGuestStatus("qemu", node, vmid);
 			if (current.status !== "running") {
-				return finish(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), { vmid, node });
+				return finishGuest(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), vmid, node);
 			}
 			if (current.qmpstatus === "running") {
-				return finish(current, { vmid, node });
+				return finishGuest(current, vmid, node);
 			}
 			const upid = await client.submitMutation(
 				"POST",
@@ -1831,7 +1854,7 @@ export async function runProxmoxWorkflow(
 				"task",
 			);
 			await client.waitForTask(node, upid, timeoutMs, pollMs);
-			return finish(
+			return finishGuest(
 				await client.waitForGuestState(
 					"qemu",
 					node,
@@ -1840,7 +1863,8 @@ export async function runProxmoxWorkflow(
 					timeoutMs,
 					pollMs,
 				),
-				{ vmid, node },
+				vmid,
+				node,
 			);
 		}
 
@@ -1848,7 +1872,7 @@ export async function runProxmoxWorkflow(
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("qemu", vmid, call.node);
 			await client.stopGuest("qemu", node, vmid, { force: false, timeoutMs, pollMs });
-			return finish(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), { vmid, node });
+			return finishGuest(await client.startGuest("qemu", node, vmid, timeoutMs, pollMs), vmid, node);
 		}
 
 		case "vm.ip": {
@@ -1911,19 +1935,27 @@ export async function runProxmoxWorkflow(
 					: null;
 			const node = await client.resolveGuestNode("qemu", vmid, call.node);
 			const path = `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/config`;
-			const current = await client.getObject(path);
-			const drive = current[slot];
-			if (
-				drive !== undefined &&
-				(typeof drive !== "string" || parseReferenceProperties(drive, "file")?.get("media") !== "cdrom")
-			) {
-				throw invalid("args", `Workflow ${workflow} refuses to modify ${slot} because it is not a CD-ROM slot.`);
+			// The default view includes pending changes; current=1 shows active values.
+			const [active, pending] = await Promise.all([client.getObject(path, { current: 1 }), client.getObject(path)]);
+			const digest = active.digest;
+			if (typeof digest !== "string" || !digest.trim() || pending.digest !== digest) {
+				throw new Error(
+					`Workflow ${workflow} requires the same VM configuration digest in the active and pending views.`,
+				);
 			}
-			const digest = current.digest;
-			if (typeof digest !== "string" || !digest.trim()) {
-				throw new Error(`Workflow ${workflow} requires a current VM configuration digest.`);
+			for (const drive of [active[slot], pending[slot]]) {
+				if (
+					drive !== undefined &&
+					(typeof drive !== "string" || parseReferenceProperties(drive, "file")?.get("media") !== "cdrom")
+				) {
+					throw invalid(
+						"args",
+						`Workflow ${workflow} refuses to modify ${slot} because it is not a CD-ROM slot in both configuration views.`,
+					);
+				}
 			}
-			if (!iso && drive === undefined) return finish({ upid: null, task: null, config: current }, { vmid, node });
+			if (!iso && pending[slot] === undefined)
+				return finish({ upid: null, task: null, config: pending }, { vmid, node });
 			const upid = await client.submitMutation("PUT", path, "task-or-null", {
 				body: { ...(iso ? { [slot]: iso } : { delete: slot }), digest },
 				bodyMode: "form",
@@ -2193,8 +2225,8 @@ export async function runProxmoxWorkflow(
 					...(typeof call.unprivileged === "boolean" ? { unprivileged: call.unprivileged } : {}),
 				}),
 				ostemplate,
-				...(call.password?.trim() ? { password: call.password.trim() } : {}),
-				...(call.ssh_public_keys?.trim() ? { "ssh-public-keys": call.ssh_public_keys.trim() } : {}),
+				...(call.password !== undefined ? { password: call.password } : {}),
+				...(call.ssh_public_keys !== undefined ? { "ssh-public-keys": call.ssh_public_keys } : {}),
 				vmid,
 			};
 			const upid = await client.submitMutation("POST", `/nodes/${encodeURIComponent(node)}/lxc`, "task", {
@@ -2212,23 +2244,24 @@ export async function runProxmoxWorkflow(
 		case "lxc.start": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("lxc", vmid, call.node);
-			return finish(await client.startGuest("lxc", node, vmid, timeoutMs, pollMs), { vmid, node });
+			return finishGuest(await client.startGuest("lxc", node, vmid, timeoutMs, pollMs), vmid, node);
 		}
 
 		case "lxc.stop": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("lxc", vmid, call.node);
-			return finish(await client.stopGuest("lxc", node, vmid, { force: call.force, timeoutMs, pollMs }), {
+			return finishGuest(
+				await client.stopGuest("lxc", node, vmid, { force: call.force, timeoutMs, pollMs }),
 				vmid,
 				node,
-			});
+			);
 		}
 
 		case "lxc.restart": {
 			const vmid = requireVmid(call.vmid, workflow);
 			const node = await client.resolveGuestNode("lxc", vmid, call.node);
 			await client.stopGuest("lxc", node, vmid, { force: false, timeoutMs, pollMs });
-			return finish(await client.startGuest("lxc", node, vmid, timeoutMs, pollMs), { vmid, node });
+			return finishGuest(await client.startGuest("lxc", node, vmid, timeoutMs, pollMs), vmid, node);
 		}
 
 		case "lxc.ip": {

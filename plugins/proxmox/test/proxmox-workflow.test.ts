@@ -56,6 +56,8 @@ it("creates a VM with a managed installer ISO, disk allocation and cloud-init", 
 				ide2: "none,media=cdrom",
 				ide3: "local-lvm:cloudinit",
 				ciuser: "debian",
+				cipassword: " fixture password ",
+				description: "  Notes for the fixture VM\n",
 				cicustom: "user=local:snippets/cloud-init.yaml",
 			},
 		},
@@ -69,6 +71,8 @@ it("creates a VM with a managed installer ISO, disk allocation and cloud-init", 
 		ide2: "local:iso/debian.iso,media=cdrom",
 		ide3: "local-lvm:cloudinit",
 		ciuser: "debian",
+		cipassword: " fixture password ",
+		description: "  Notes for the fixture VM\n",
 		cicustom: "user=local:snippets/cloud-init.yaml",
 		vmid: "101",
 	});
@@ -100,6 +104,37 @@ it("creates an unprivileged container with managed storage and validates the eff
 	assert.throws(() => sanitizeProxmoxCreateConfig("lxc.create", { unprivileged: "unknown" }, true), /boolean/);
 	await runProxmoxWorkflow(auth, { ...call, config: { unprivileged: 0 }, unprivileged: true }, { transport });
 	assert.equal(requests[3]?.form.get("unprivileged"), "1");
+});
+
+it("accepts managed default LXC storage and preserves the initial password", async () => {
+	const { transport, requests } = successfulGuestTask();
+	await runProxmoxWorkflow(
+		auth,
+		{
+			workflow: "lxc.create",
+			node: "pve-a",
+			vmid: 101,
+			ostemplate: template,
+			config: { storage: " local-lvm " },
+			password: " fixture password ",
+		},
+		{ transport },
+	);
+	assert.deepEqual(Object.fromEntries(requests[0]!.form), {
+		ostemplate: template,
+		vmid: "101",
+		unprivileged: "1",
+		storage: "local-lvm",
+		password: " fixture password ",
+	});
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("lxc.create", { storage: "not a storage ID" }, true),
+		/managed storage ID/,
+	);
+	assert.throws(
+		() => sanitizeProxmoxCreateConfig("lxc.create", { storage: "local-lvm", restore: true }, true),
+		/must not set 'restore'/,
+	);
 });
 
 it("keeps storage definition controls and LXC backup restore separate", async () => {
@@ -148,30 +183,59 @@ it("restores typed backup volumes through the matching guest endpoint and keeps 
 	);
 });
 
-it("keeps ISO changes on CD-ROM slots and conditions the update on the inspected digest", async () => {
+it("keeps ISO changes on CD-ROM slots and conditions the update on the shared digest", async () => {
 	const call = { workflow: "vm.iso.attach", node: "pve-a", vmid: 101, iso_volume: "local:iso/debian.iso" } as const;
-	const { transport, requests } = fixture(({ method }) =>
-		method === "PUT" ? null : { digest: "fixture-digest", ide2: "none,media=cdrom" },
-	);
+	const views: (string | null)[] = [];
+	const { transport, requests } = fixture(({ method, url }) => {
+		if (method === "PUT") return null;
+		views.push(new URL(url).searchParams.get("current"));
+		return { digest: "fixture-digest", ide2: "none,media=cdrom" };
+	});
 	await runProxmoxWorkflow(auth, call, { transport });
+	assert.deepEqual(views, ["1", null, null]);
 	assert.deepEqual(
 		requests.map(({ method }) => method),
-		["GET", "PUT", "GET"],
+		["GET", "GET", "PUT", "GET"],
 	);
-	assert.deepEqual(Object.fromEntries(requests[1]!.form), {
+	assert.deepEqual(Object.fromEntries(requests[2]!.form), {
 		ide2: "local:iso/debian.iso,media=cdrom",
 		digest: "fixture-digest",
 	});
-	const occupied = fixture(() => ({ digest: "fixture-digest", sata0: "local-lvm:vm-101-disk-0,media=disk" }));
-	await assert.rejects(runProxmoxWorkflow(auth, { ...call, slot: "sata0" }, occupied), /not a CD-ROM slot/);
-	assert.deepEqual(
-		occupied.requests.map(({ method }) => method),
-		["GET"],
-	);
 	await assert.rejects(
 		runProxmoxWorkflow(auth, { ...call, slot: "virtio0" }, { transport: noRequest() }),
 		/QEMU slot/,
 	);
+});
+
+it("declines ISO updates if either configuration view holds a disk or their digests disagree", async () => {
+	const disk = "local-lvm:vm-101-disk-0,media=disk";
+	const cdrom = "local:iso/debian.iso,media=cdrom";
+	const cases = [
+		{ active: { sata0: disk }, pending: { sata0: cdrom }, expected: /not a CD-ROM slot/ },
+		{ active: { sata0: cdrom }, pending: { sata0: disk }, expected: /not a CD-ROM slot/ },
+		{ active: { sata0: disk }, pending: {}, expected: /not a CD-ROM slot/ },
+		{ active: { sata0: cdrom }, pending: { sata0: cdrom, digest: "new-digest" }, expected: /same.*digest/ },
+	];
+	for (const { active, pending, expected } of cases) {
+		for (const workflow of ["vm.iso.attach", "vm.iso.detach"] as const) {
+			const { transport, requests } = fixture(({ url }) => ({
+				digest: "fixture-digest",
+				...(new URL(url).searchParams.get("current") === "1" ? active : pending),
+			}));
+			await assert.rejects(
+				runProxmoxWorkflow(
+					auth,
+					{ workflow, node: "pve-a", vmid: 101, slot: "sata0", iso_volume: "local:iso/debian.iso" },
+					{ transport },
+				),
+				expected,
+			);
+			assert.deepEqual(
+				requests.map(({ method }) => method),
+				["GET", "GET"],
+			);
+		}
+	}
 });
 
 it("requires a real task handle and checks stopped state and exit status", async () => {
@@ -200,6 +264,7 @@ it("requires a real task handle and checks stopped state and exit status", async
 		fixture(({ method }) => (method === "POST" ? UPID : warned)),
 	);
 	assert.deepEqual(result.result, { vmid: 101, storage: "archive", upid: UPID, task: warned });
+	assert.match(result.summary, /completed with warnings/);
 	await assert.rejects(
 		runProxmoxWorkflow(
 			auth,
@@ -208,6 +273,40 @@ it("requires a real task handle and checks stopped state and exit status", async
 		),
 		/no exit status/,
 	);
+});
+
+it("requires a successful storage download task without changing the existing admission tier", async () => {
+	const call = {
+		workflow: "storage.download_url",
+		node: "pve-a",
+		storage: "local",
+		download_url: "https://downloads.example.invalid/fixture.iso",
+		filename: "fixture.iso",
+	} as const;
+	const noTask = fixture(() => null);
+	await assert.rejects(runProxmoxWorkflow(auth, call, noTask), /did not return a task UPID/);
+	assert.deepEqual(
+		noTask.requests.map(({ method }) => method),
+		["POST"],
+	);
+	const failed = fixture(({ method }) => (method === "POST" ? UPID : { status: "stopped", exitstatus: "ERROR" }));
+	await assert.rejects(runProxmoxWorkflow(auth, call, failed), /Proxmox task failed/);
+	const warned = { status: "stopped", exitstatus: "WARNINGS: 1" };
+	const success = fixture(({ method }) => (method === "POST" ? UPID : warned));
+	const result = await runProxmoxWorkflow(auth, call, success);
+	assert.deepEqual(result.result, {
+		upid: UPID,
+		task: warned,
+		storage: "local",
+		content_type: "iso",
+		filename: "fixture.iso",
+	});
+	assert.match(result.summary, /completed with warnings/);
+	assert.deepEqual(
+		success.requests.map(({ path }) => path),
+		["/nodes/pve-a/storage/local/download-url", `/nodes/pve-a/tasks/${encodeURIComponent(UPID)}/status`],
+	);
+	await assert.rejects(runProxmoxWorkflow({ ...auth, readOnly: true }, call, { transport: noRequest() }), /read-only/);
 });
 
 it("waits for a returned resize task before reading the updated config", async () => {
@@ -230,21 +329,57 @@ it("waits for a returned resize task before reading the updated config", async (
 	);
 });
 
-it("restarts only after confirming graceful shutdown and stopped guest state", async () => {
+it("restarts after confirming graceful shutdown and reports both task results", async () => {
 	let running = true;
+	const shutdownId = UPID.replace(":fixture:", ":qmshutdown:");
+	const startId = UPID.replace(":fixture:", ":qmstart:");
+	const shutdownTask = { upid: shutdownId, status: "stopped", exitstatus: "WARNINGS: 1" };
+	const startTask = { upid: startId, status: "stopped", exitstatus: "WARNINGS: 2" };
 	const { transport, requests } = fixture(({ method }, path) => {
 		if (method === "POST") {
 			running = path.endsWith("/start");
-			return UPID;
+			return running ? startId : shutdownId;
 		}
-		if (path.includes("/tasks/")) return ok;
+		if (path.includes("/tasks/")) return running ? startTask : shutdownTask;
 		return running ? { status: "running", qmpstatus: "running" } : { status: "stopped" };
 	});
-	await runProxmoxWorkflow(auth, { workflow: "vm.restart", node: "pve-a", vmid: 101 }, { transport });
+	const result = await runProxmoxWorkflow(auth, { workflow: "vm.restart", node: "pve-a", vmid: 101 }, { transport });
 	assert.deepEqual(
 		requests.map(({ path }) => path.split("/").at(-1)),
 		["current", "shutdown", "status", "current", "current", "start", "status", "current"],
 	);
+	assert.match(result.summary, /completed with warnings/);
+	assert.partialDeepStrictEqual(result.result, {
+		status: "running",
+		qmpstatus: "running",
+		tasks: [shutdownTask, startTask],
+	});
+});
+
+it("preserves final guest state and any accepted task warning on start, stop and resume", async () => {
+	for (const workflow of ["vm.start", "vm.stop", "vm.resume", "lxc.start", "lxc.stop"] as const) {
+		const warned = { status: "stopped", exitstatus: "WARNINGS: 1" };
+		const stopping = workflow.endsWith(".stop");
+		const statusAfter = stopping ? "stopped" : "running";
+		let taskSubmitted = false;
+		const { transport } = fixture(({ method }, path) => {
+			if (method === "POST") {
+				taskSubmitted = true;
+				return UPID;
+			}
+			if (path.includes("/tasks/")) return warned;
+			if (taskSubmitted) return { status: statusAfter, qmpstatus: statusAfter };
+			if (workflow === "vm.resume") return { status: "running", qmpstatus: "paused" };
+			return { status: stopping ? "running" : "stopped" };
+		});
+		const result = await runProxmoxWorkflow(
+			{ ...auth, allowDestructive: stopping },
+			{ workflow, node: "pve-a", vmid: 101 },
+			{ transport },
+		);
+		assert.match(result.summary, /completed with warnings/);
+		assert.partialDeepStrictEqual(result.result, { status: statusAfter, tasks: [{ upid: UPID, ...warned }] });
+	}
 });
 
 it("never escalates an inconclusive or cancelled graceful shutdown, even with destructive operations enabled", async () => {

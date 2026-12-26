@@ -475,7 +475,7 @@ export const PROXMOX_WORKFLOW_CAPABILITIES: Readonly<Record<ProxmoxWorkflowName,
 		mutating: true,
 		guidance: [
 			"Containers are unprivileged by default. Allow destructive workflows is required for privileged containers, host bind mounts, device passthrough, features, hookscripts, or raw lxc.* keys.",
-			"Use managed volumes or allocations for rootfs and managed mountpoints. Use backup.restore for backups.",
+			"Use managed volumes or allocations for rootfs and managed mountpoints. Set config.storage to a managed storage ID for default placement. Use backup.restore for backups.",
 		],
 	},
 	"lxc.start": {
