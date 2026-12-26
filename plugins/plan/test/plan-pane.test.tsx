@@ -333,12 +333,13 @@ it("highlights all three checklist markers as editable syntax and updates them o
 	assertSourceStyle(view, "[x]", "color", "var(--semantic-color-text-positive)");
 	const from = source.indexOf("[-]") + 1;
 	view.dispatch({ changes: { from, to: from + 1, insert: "X" }, selection: { anchor: from + 1 } });
-	assertSourceStyle(view, "[X]", "color", "var(--semantic-color-text-positive)");
+	await waitFor(() => assertSourceStyle(view, "[X]", "color", "var(--semantic-color-text-positive)"));
 	assert.equal(view.state.selection.main.head, from + 1);
 	assert.ok(shadow.activeElement === content);
 	fireEvent.keyDown(content, { key: "z", ctrlKey: true, composed: true });
 	assert.equal(view.state.doc.toString(), source);
-	assertSourceStyle(view, "[-]", "color", "var(--semantic-color-text-warning)");
+	// CodeMirror can finish an incremental parse on its next view update.
+	await waitFor(() => assertSourceStyle(view, "[-]", "color", "var(--semantic-color-text-warning)"));
 
 	const mixed = [
 		"1. [X] Ordered",
@@ -352,9 +353,11 @@ it("highlights all three checklist markers as editable syntax and updates them o
 		"```",
 	].join("\n");
 	view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: mixed } });
-	assertSourceStyle(view, "step", "font-weight", "700");
-	assertSourceStyle(view, "https://example.test/", "color", "var(--semantic-color-text-link)");
-	assertSourceStyle(view, "[-]", "color", "var(--semantic-color-text-code-string)");
+	await waitFor(() => {
+		assertSourceStyle(view, "step", "font-weight", "700");
+		assertSourceStyle(view, "https://example.test/", "color", "var(--semantic-color-text-link)");
+		assertSourceStyle(view, "[-]", "color", "var(--semantic-color-text-code-string)");
+	});
 	const tasks: string[] = [];
 	syntaxTree(view.state).iterate({
 		enter(node) {

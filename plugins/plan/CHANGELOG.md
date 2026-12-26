@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.15] - 2026-12-26
+
+- Patch tasks in place without rewriting fenced examples, headings or surrounding prose. Add sibling tasks outside the anchor’s notes and children. If removing a task would orphan that content, use an exact Markdown edit.
+- Limit new plans to 512 tasks and task labels to 4,000 characters, and cap edit and patch batches at 256 operations. Older plans still show all task statuses and can be shortened without resetting them.
+- Stop retrying a checklist context update after eight competing commits.
+
 ## [0.1.14] - 2026-12-26
 
 - Add an agent guide for `rcarmo.plan:agent-guide` in Pi Roam’s built-in Docs.

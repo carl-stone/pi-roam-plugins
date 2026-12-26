@@ -1,8 +1,14 @@
 // Pure session Plan Markdown parser, 3-state checklist normaliser, atomic edit/patch/update engine,
 // and prompt helpers for `rcarmo.plan`.
 
-import { MAX_PLAN_BYTES } from "../../shared/plan-contract.ts";
-export { MAX_PLAN_BYTES };
+import { parser, Table } from "@lezer/markdown";
+import { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS } from "../../shared/plan-contract.ts";
+export { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS };
+
+// Limits for new writes. Older saved plans still expose every status to readers.
+export const MAX_PLAN_ITEMS = 512;
+export const MAX_PLAN_EDITS = 256;
+export const MAX_PLAN_PATCHES = 256;
 
 export type PlanItemStatus = "pending" | "in_progress" | "completed";
 
@@ -71,8 +77,10 @@ export const DEFAULT_PLAN = [
 	"- [ ] Report progress and next step",
 ].join("\n");
 
-const CHECKLIST_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX-])\](\s*)(.*)$/;
+const CHECKLIST_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX-])\](?!\(|\[)(\s*)(.*)$/;
 const ENCODER = new TextEncoder();
+// Keep GFM table boundaries; Plan interprets all three task markers itself.
+const PLAN_MARKDOWN = parser.configure(Table);
 
 export function utf8ByteLength(value: string): number {
 	return ENCODER.encode(value).byteLength;
@@ -114,6 +122,14 @@ function normalizePlanStep(value: unknown): string {
 	return normalizeText(value).replace(/\s+/g, " ");
 }
 
+function assertPlanStepLength(step: string, label = "Plan step"): void {
+	if (step.length > MAX_PLAN_STEP_CHARS) {
+		throw new Error(
+			`${label} exceeds maximum step length (${step.length} characters > ${MAX_PLAN_STEP_CHARS} characters). Shorten the step and retry.`,
+		);
+	}
+}
+
 export function normalizePlanStatus(value: unknown): PlanItemStatus {
 	if (value === "pending" || value === "in_progress" || value === "completed") return value;
 	throw new Error(`Invalid plan status ${JSON.stringify(value)}; expected pending, in_progress, or completed.`);
@@ -122,11 +138,15 @@ export function normalizePlanStatus(value: unknown): PlanItemStatus {
 export function normalizeUpdatePlanArgs(input: unknown): UpdatePlanArgs {
 	const raw = input && typeof input === "object" ? (input as { explanation?: unknown; plan?: unknown }) : {};
 	if (!Array.isArray(raw.plan)) throw new Error("plan action=update requires a plan array.");
+	if (raw.plan.length > MAX_PLAN_ITEMS) {
+		throw new Error(`plan update accepts at most ${MAX_PLAN_ITEMS} items (got ${raw.plan.length}).`);
+	}
 	let inProgressCount = 0;
 	const plan = raw.plan.map((item, index): PlanItem => {
 		const entry = item && typeof item === "object" ? (item as { step?: unknown; status?: unknown }) : {};
 		const step = normalizePlanStep(entry.step);
 		if (!step) throw new Error(`plan update item ${index + 1} requires a non-empty step.`);
+		assertPlanStepLength(step, `plan update item ${index + 1} step`);
 		const status = normalizePlanStatus(entry.status);
 		if (status === "in_progress") inProgressCount += 1;
 		return { step, status };
@@ -136,33 +156,97 @@ export function normalizeUpdatePlanArgs(input: unknown): UpdatePlanArgs {
 	return explanation ? { explanation, plan } : { plan };
 }
 
+type ChecklistItemRef = PlanItem & {
+	readonly from: number;
+	readonly lineEnd: number;
+	readonly itemEnd: number;
+	readonly markerAt: number;
+	readonly textAt: number;
+	readonly prefix: string;
+	readonly spacing: string;
+};
+
+function lineEnd(markdown: string, from: number): number {
+	const newline = markdown.indexOf("\n", from);
+	return newline === -1 ? markdown.length : newline;
+}
+
+type MarkdownBlockRef = {
+	readonly kind: string;
+	readonly from: number;
+	readonly to: number | null;
+	readonly owner: number | null;
+};
+
+/** Recognise Plan's markers only in the first paragraph of an actual Markdown list item. */
+function scanPlan(markdown: string, trackBlocks = false) {
+	const items: ChecklistItemRef[] = [];
+	const notes: string[] = [];
+	const blocks: MarkdownBlockRef[] = [];
+	PLAN_MARKDOWN.parse(markdown).iterate({
+		enter(node) {
+			if (trackBlocks && (node.type.is("LeafBlock") || node.name === "ListItem" || node.name === "Blockquote")) {
+				let parent = node.node.parent;
+				while (parent && parent.name !== "ListItem" && parent.name !== "Blockquote") parent = parent.parent;
+				blocks.push({
+					kind: node.name,
+					from: node.from,
+					// An ancestor item legitimately grows when adding a sibling to its children.
+					to: node.name === "ListItem" ? null : node.to,
+					owner: parent?.from ?? null,
+				});
+			}
+			if (node.name === "Blockquote") {
+				if (items.length === 0 && node.node.parent?.name === "Document") {
+					for (const line of markdown.slice(node.from, node.to).split("\n")) {
+						if (line.trimStart().startsWith(">")) notes.push(line.trim().replace(/^>\s?/, ""));
+					}
+				}
+				return false; // Quoted examples are not part of the session checklist.
+			}
+			if (node.name !== "ListItem") return;
+			const from = node.from === 0 ? 0 : markdown.lastIndexOf("\n", node.from - 1) + 1;
+			const end = lineEnd(markdown, node.from);
+			const match = CHECKLIST_LINE_RE.exec(markdown.slice(from, end));
+			if (!match) return;
+			const [, prefix, marker, spacing, text] = match;
+			const step = normalizePlanStep(text);
+			const listMarker = node.node.getChild("ListMark");
+			const markerAt = from + prefix!.length + 1;
+			if (
+				!step ||
+				from + prefix!.search(/\S/) !== listMarker?.from ||
+				listMarker?.nextSibling?.name !== "Paragraph" ||
+				listMarker.nextSibling.from !== markerAt - 1
+			)
+				return;
+			items.push({
+				from,
+				lineEnd: end,
+				itemEnd: lineEnd(markdown, Math.max(node.to, end)),
+				markerAt,
+				textAt: markerAt + 2 + spacing!.length,
+				prefix: prefix!,
+				spacing: spacing!,
+				step,
+				status: statusFromMarkdownMarker(marker!),
+			});
+		},
+	});
+	return { items, blocks, explanation: notes.join("\n").trim() || null };
+}
+
 export function parsePlanMarkdown(markdownInput: unknown): {
 	readonly explanation: string | null;
 	readonly plan: PlanItem[];
 	readonly inProgressCount: number;
 } {
-	const lines = normalizeLineEndings(markdownInput).split("\n");
-	const explanationLines: string[] = [];
-	const plan: PlanItem[] = [];
-	let inProgressCount = 0;
-	let sawTask = false;
-	for (const line of lines) {
-		const match = CHECKLIST_LINE_RE.exec(line);
-		if (match) {
-			sawTask = true;
-			const status = statusFromMarkdownMarker(match[2]!);
-			const step = normalizePlanStep(match[4]);
-			if (!step) continue;
-			if (status === "in_progress") inProgressCount += 1;
-			plan.push({ step, status });
-			continue;
-		}
-		if (!sawTask && line.trim().startsWith(">")) {
-			explanationLines.push(line.trim().replace(/^>\s?/, ""));
-		}
-	}
-	const explanation = explanationLines.join("\n").trim() || null;
-	return { explanation, plan, inProgressCount };
+	const { items, explanation } = scanPlan(normalizeLineEndings(markdownInput));
+	return {
+		explanation,
+		plan: items.map(({ step, status }) => ({ step, status })),
+		inProgressCount: items.filter(({ status }) => status === "in_progress").length,
+	};
 }
 
 export function parsePlanChecklist(markdownInput: unknown): PlanItem[] {
@@ -182,24 +266,32 @@ export function summarisePlan(items: readonly PlanItem[]): PlanProgressSummary {
 	return { total, completed, inProgress, pending, percent };
 }
 
-export function normalizeStoredPlanMarkdown(markdownInput: unknown): string {
-	const lines = normalizeLineEndings(markdownInput).split("\n");
-	let inProgressCount = 0;
-	const next = lines
-		.map((line) => {
-			const match = CHECKLIST_LINE_RE.exec(line);
-			if (!match) return line;
-			const [, prefix, marker, spacing, text] = match;
-			const status = statusFromMarkdownMarker(marker!);
-			if (status === "in_progress") inProgressCount += 1;
-			return `${prefix}[${markerForStatus(status)}]${spacing || " "}${text}`;
-		})
-		.join("\n");
-	if (inProgressCount > 1) {
+function replaceRange(markdown: string, from: number, to: number, text: string): string {
+	return markdown.slice(0, from) + text + markdown.slice(to);
+}
+
+function validatePlanItems(items: readonly PlanItem[]): void {
+	if (items.length > MAX_PLAN_ITEMS) {
+		throw new Error(`Plan Markdown can contain at most ${MAX_PLAN_ITEMS} checklist items (got ${items.length}).`);
+	}
+	for (const [index, item] of items.entries()) assertPlanStepLength(item.step, `Plan checklist item ${index + 1}`);
+	if (items.filter(({ status }) => status === "in_progress").length > 1) {
 		throw new Error("Plan Markdown can contain at most one in-progress checklist item (`[-]`).");
 	}
-	assertPlanByteLimit(next);
-	return next;
+}
+
+export function normalizeStoredPlanMarkdown(markdownInput: unknown): string {
+	let markdown = normalizeLineEndings(markdownInput);
+	assertPlanByteLimit(markdown);
+	const { items } = scanPlan(markdown);
+	validatePlanItems(items);
+	for (const item of items.toReversed()) {
+		const normalized = `${markerForStatus(item.status)}]${item.spacing || " "}`;
+		const stored = markdown.slice(item.markerAt, item.textAt);
+		if (normalized !== stored) markdown = replaceRange(markdown, item.markerAt, item.textAt, normalized);
+	}
+	assertPlanByteLimit(markdown);
+	return markdown;
 }
 
 function quoteMarkdownNote(note: string): string[] {
@@ -220,7 +312,16 @@ export function updatePlanArgsToMarkdown(input: unknown): string {
 
 export function structuredPlanDetails(snapshot: SessionPlanSnapshot): StructuredSessionPlan {
 	const parsed = parsePlanMarkdown(snapshot.markdown);
-	return { ...snapshot, explanation: parsed.explanation, plan: parsed.plan };
+	// The wire schema caps each label, not the number of items in an existing Plan.
+	// Never omit an item's status: consumers such as Goals can stop when all are complete.
+	return {
+		...snapshot,
+		explanation: parsed.explanation,
+		plan: parsed.plan.map(({ step, status }) => ({
+			step: step.slice(0, MAX_PLAN_STEP_CHARS).toWellFormed(),
+			status,
+		})),
+	};
 }
 
 /**
@@ -233,36 +334,23 @@ export function toggleChecklistItemStatus(
 	itemIndex: number,
 	explicitStatus?: PlanItemStatus,
 ): string {
-	const lines = normalizeLineEndings(markdownInput).split("\n");
-	const checklistIndices: number[] = [];
-	for (let i = 0; i < lines.length; i++) {
-		const m = CHECKLIST_LINE_RE.exec(lines[i]!);
-		if (m && normalizePlanStep(m[4])) checklistIndices.push(i);
-	}
-	if (itemIndex < 0 || itemIndex >= checklistIndices.length) {
-		throw new Error(`Checklist item index ${itemIndex + 1} is out of range.`);
-	}
-	const targetLineIdx = checklistIndices[itemIndex]!;
-	const targetMatch = CHECKLIST_LINE_RE.exec(lines[targetLineIdx]!)!;
-	const currentStatus = statusFromMarkdownMarker(targetMatch[2]!);
-	const nextStatus: PlanItemStatus =
+	let markdown = normalizeLineEndings(markdownInput);
+	assertPlanByteLimit(markdown);
+	const { items } = scanPlan(markdown);
+	const target = items[itemIndex];
+	if (!target) throw new Error(`Checklist item index ${itemIndex + 1} is out of range.`);
+	const nextStatus =
 		explicitStatus ??
-		(currentStatus === "pending" ? "in_progress" : currentStatus === "in_progress" ? "completed" : "pending");
-
-	const updated = lines.map((line, lineIdx) => {
-		const match = CHECKLIST_LINE_RE.exec(line);
-		if (!match) return line;
-		const [, prefix, marker, spacing, text] = match;
-		if (lineIdx === targetLineIdx) {
-			return `${prefix}[${markerForStatus(nextStatus)}]${spacing || " "}${text}`;
+		(target.status === "pending" ? "in_progress" : target.status === "in_progress" ? "completed" : "pending");
+	for (const item of items.toReversed()) {
+		if (item === target) {
+			markdown = replaceRange(markdown, item.markerAt, item.markerAt + 1, markerForStatus(nextStatus));
+		} else if (nextStatus === "in_progress" && item.status === "in_progress") {
+			markdown = replaceRange(markdown, item.markerAt, item.markerAt + 1, " ");
 		}
-		if (nextStatus === "in_progress" && statusFromMarkdownMarker(marker!) === "in_progress") {
-			return `${prefix}[ ]${spacing || " "}${text}`;
-		}
-		return `${prefix}[${markerForStatus(statusFromMarkdownMarker(marker!))}]${spacing || " "}${text}`;
-	});
-
-	return normalizeStoredPlanMarkdown(updated.join("\n"));
+	}
+	validatePlanItems(scanPlan(markdown).items);
+	return markdown;
 }
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -314,6 +402,9 @@ export function applyPlanEdits(markdownInput: unknown, editsInput: unknown): str
 	const markdown = normalizeLineEndings(markdownInput);
 	const edits = Array.isArray(editsInput) ? editsInput : [];
 	if (edits.length === 0) throw new Error("plan action=edit requires at least one edit block.");
+	if (edits.length > MAX_PLAN_EDITS) {
+		throw new Error(`plan action=edit accepts at most ${MAX_PLAN_EDITS} edits (got ${edits.length}).`);
+	}
 
 	const ranges: { from: number; to: number; newText: string; order: number }[] = [];
 	edits.forEach((raw, order) => {
@@ -388,7 +479,11 @@ function normalizePatchPosition(value: unknown): PlanPatchPosition | undefined {
 	throw new Error("Plan patch position must be start or end.");
 }
 
-function planPatchTargetIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>, label = "patch"): number {
+function planPatchTargetIndex(
+	items: readonly { readonly step: string }[],
+	patch: Partial<PlanPatchBlock>,
+	label = "patch",
+): number {
 	if (typeof patch.index === "number" && Number.isInteger(patch.index)) {
 		const index = patch.index - 1;
 		if (index < 0 || index >= items.length) {
@@ -409,45 +504,131 @@ function planPatchTargetIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>,
 	return matches[0]!.index;
 }
 
-function planPatchInsertIndex(items: PlanItem[], patch: Partial<PlanPatchBlock>): number {
+/** Insert before an item or after its entire Markdown block, using the anchor's own list style. */
+function planPatchInsertion(items: readonly ChecklistItemRef[], patch: Partial<PlanPatchBlock>) {
 	const position = normalizePatchPosition(patch.position);
-	if (position === "start") return 0;
-	if (position === "end") return items.length;
+	if (position === "start") return { item: items[0], before: true };
+	if (position === "end") return { item: items.at(-1), before: false };
 	const before = normalizePlanStep(patch.before);
-	if (before) return planPatchTargetIndex(items, { match: before }, "patch before");
+	if (before) return { item: items[planPatchTargetIndex(items, { match: before }, "patch before")], before: true };
 	const after = normalizePlanStep(patch.after);
-	if (after) return planPatchTargetIndex(items, { match: after }, "patch after") + 1;
-	return items.length;
+	if (after) return { item: items[planPatchTargetIndex(items, { match: after }, "patch after")], before: false };
+	return { item: items.at(-1), before: false };
 }
 
+/** Line edits can make Markdown reinterpret adjacent blocks. Compare untouched source ranges and their owners. */
+function retainsMarkdownBlocks(
+	before: readonly MarkdownBlockRef[],
+	after: readonly MarkdownBlockRef[],
+	from: number,
+	to: number,
+	length: number,
+): boolean {
+	const delta = length - (to - from);
+	const shift = (at: number, start: boolean) => (at > to || (at === to && (start || to > from)) ? at + delta : at);
+	const expected = before.filter((block) => block.from < from || block.from >= to);
+	const actual = after.filter((block) => block.from < from || block.from >= from + length);
+	return (
+		expected.length === actual.length &&
+		expected.every((block, index) => {
+			const next = actual[index]!;
+			return (
+				next.kind === block.kind &&
+				next.from === shift(block.from, true) &&
+				next.to === (block.to === null ? null : shift(block.to, false)) &&
+				next.owner === (block.owner === null ? null : shift(block.owner, true))
+			);
+		})
+	);
+}
+
+/** Edits task markers and labels in place; notes, code and nested checklist structure stay attached. */
 export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown): string {
 	const patches = Array.isArray(patchesInput) ? patchesInput : [];
 	if (patches.length === 0) throw new Error("plan action=patch requires at least one patch block.");
-	const parsed = parsePlanMarkdown(markdownInput);
-	const items: { step: string; status: PlanItemStatus }[] = parsed.plan.map((item) => ({ ...item }));
+	if (patches.length > MAX_PLAN_PATCHES) {
+		throw new Error(`plan action=patch accepts at most ${MAX_PLAN_PATCHES} patches (got ${patches.length}).`);
+	}
+	let markdown = normalizeLineEndings(markdownInput);
+	assertPlanByteLimit(markdown);
+	let { items, blocks } = scanPlan(markdown, true);
 
 	patches.forEach((raw, order) => {
 		const patch = raw && typeof raw === "object" ? (raw as Partial<PlanPatchBlock>) : {};
 		const operation = normalizePatchOperation(patch.operation);
+		let from: number;
+		let to: number;
+		let text: string;
+		let addedAt: number | undefined;
 		if (operation === "add") {
 			const step = normalizePlanStep(patch.step);
 			if (!step) throw new Error(`Plan patch ${order + 1} add requires step.`);
+			assertPlanStepLength(step, `Plan patch ${order + 1} add step`);
 			const status = patch.status === undefined ? "pending" : normalizePlanStatus(patch.status);
-			items.splice(planPatchInsertIndex(items, patch), 0, { step, status });
-			return;
+			const { item, before } = planPatchInsertion(items, patch);
+			const line = `${item?.prefix ?? "- "}[${markerForStatus(status)}] ${step}`;
+			if (item && before) {
+				from = to = addedAt = item.from;
+				text = `${line}\n`;
+			} else if (markdown === "") {
+				from = to = addedAt = 0;
+				text = line;
+			} else {
+				from = to = item?.itemEnd ?? (markdown.endsWith("\n") ? markdown.length - 1 : markdown.length);
+				text = `\n${line}`;
+				addedAt = from + 1;
+			}
+		} else {
+			const index = planPatchTargetIndex(items, patch, `patch ${order + 1}`);
+			const item = items[index]!;
+			if (operation === "remove") {
+				if (item.itemEnd !== item.lineEnd) {
+					throw new Error(
+						`Plan patch ${order + 1} cannot remove a task with notes or nested content. Use plan edit to preserve or move that content.`,
+					);
+				}
+				from = item.lineEnd === markdown.length && item.from > 0 ? item.from - 1 : item.from;
+				to = Math.min(item.lineEnd + 1, markdown.length);
+				text = "";
+			} else {
+				const mark =
+					patch.status === undefined
+						? markdown[item.markerAt]!
+						: markerForStatus(normalizePlanStatus(patch.status));
+				from = item.markerAt;
+				to = from + 1;
+				text = mark;
+				if (patch.step !== undefined) {
+					const step = normalizePlanStep(patch.step);
+					if (!step) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
+					assertPlanStepLength(step, `Plan patch ${order + 1} update step`);
+					to = item.lineEnd;
+					text = `${mark}]${item.spacing || " "}${step}`;
+				}
+			}
 		}
-		const index = planPatchTargetIndex(items, patch, `patch ${order + 1}`);
-		if (operation === "remove") {
-			items.splice(index, 1);
-			return;
+		const next = replaceRange(markdown, from, to, text);
+		assertPlanByteLimit(next);
+		const parsed = scanPlan(next, true);
+		if (addedAt !== undefined) {
+			const added = parsed.items.find((item) => item.from === addedAt);
+			if (!added || added.itemEnd !== added.lineEnd) {
+				throw new Error(
+					`Plan patch ${order + 1} could not insert a task without changing the surrounding Markdown. Use plan edit to choose its location.`,
+				);
+			}
 		}
-		const nextStep = patch.step === undefined ? items[index]!.step : normalizePlanStep(patch.step);
-		if (!nextStep) throw new Error(`Plan patch ${order + 1} update step must not be empty.`);
-		const nextStatus = patch.status === undefined ? items[index]!.status : normalizePlanStatus(patch.status);
-		items[index] = { step: nextStep, status: nextStatus };
+		if (!retainsMarkdownBlocks(blocks, parsed.blocks, from, to, text.length)) {
+			throw new Error(
+				`Plan patch ${order + 1} would change the structure of surrounding Markdown. Use plan edit to make that change explicitly.`,
+			);
+		}
+		markdown = next;
+		({ items, blocks } = parsed);
 	});
 
-	return updatePlanArgsToMarkdown({ explanation: parsed.explanation || undefined, plan: items });
+	validatePlanItems(items);
+	return markdown;
 }
 
 /** Normalises aliases (`get -> read`, `set -> write`), inferred actions, and single-block edit shorthands. */

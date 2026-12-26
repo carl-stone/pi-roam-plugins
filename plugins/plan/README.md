@@ -8,7 +8,7 @@ Share a checklist with the agent and other people in a session. Open **Plan** fr
 
 Anyone with read access can follow progress. You need **Send** access to edit the plan or submit it to the agent.
 
-- Choose **Edit** to replace the five starter items with your own Markdown checklist. The editor highlights headings, links and code, and colours each checklist marker by status as you type. Save with **Done**, `Cmd+S` or `Ctrl+S`. The plan can contain up to 64 KiB of Markdown.
+- Choose **Edit** to replace the five starter items with your own Markdown checklist. The editor highlights headings, links and code, and colours each checklist marker by status as you type. Save with **Done**, `Cmd+S` or `Ctrl+S`. A new or edited plan can contain up to 64 KiB of Markdown, 512 tasks and 4,000 characters per task. Older plans still show every task; edit the Markdown to bring a plan within the limits.
 - Click the circle beside a step to cycle through pending (`[ ]`), in progress (`[-]`) and complete (`[x]`). Only one step can be in progress. Starting another returns the previous one to pending.
 - Choose **Send** to ask the agent in the pane’s conversation to continue with the next relevant step. In edit mode, **Save and send** publishes your draft and submits the continuation request together. If the agent is busy, the request can steer its current turn at the next step.
 - To restore the five starter items for everyone, choose **Reset** and confirm the change. Resetting the conversation leaves the plan intact.
@@ -46,7 +46,7 @@ New or missing checklist`"]
 
 ### Code Mode and plugin access
 
-Use `rcarmo__plan__read` to inspect the checklist, `rcarmo__plan__patch` to add, change or remove several steps and `rcarmo__plan__edit` for exact text replacements. To replace the whole plan, use `rcarmo__plan__update` for structured items or `rcarmo__plan__write` for Markdown. `rcarmo__plan__reset` restores the starter items.
+Use `rcarmo__plan__read` to inspect the checklist, `rcarmo__plan__patch` to add, change or remove several steps and `rcarmo__plan__edit` for exact text replacements. To replace the whole plan, use `rcarmo__plan__update` for structured items or `rcarmo__plan__write` for Markdown. `rcarmo__plan__reset` restores the starter items. Patch and edit batches accept up to 256 operations. Patches target actual checklist items, not code or quoted examples. Adding after a task puts the new item after its notes and children. To remove a task with attached content, use an exact Markdown edit so you can choose what to keep.
 
 `rcarmo__plan__plan` accepts the same actions, including `get` for `read` and `set` for `write`. Pass `expectedRevision` from your read to guard a change against concurrent edits. `rcarmo__plan__pane__open` opens the pane (`~side/rcarmo.plan.pane`); `rcarmo__plan__pane__close` requests a close in current viewers’ panes. Its `closed: true` result acknowledges the request, even if a pane keeps an unsaved draft open.
 
