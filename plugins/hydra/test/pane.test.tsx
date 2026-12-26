@@ -57,7 +57,7 @@ for (const width of [375, 1280]) {
 				tree: { workspace: ids.workspace("pi"), kind: ids.kind("pi.things.pi"), name: "This Pi" },
 				preferences: [
 					[HydraPanePreference, true],
-					[HydraTimeframePreference, "day"],
+					...(width < 600 ? [] : ([[HydraTimeframePreference, "day"]] as const)),
 				],
 				builtIns: [
 					"things",
@@ -77,7 +77,9 @@ for (const width of [375, 1280]) {
 		try {
 			page.render(<PreferencesPage />);
 			const toggle = await page.screen.findByRole("checkbox", { name: "Show Hydra in session menus" });
-			const day = await page.screen.findByRole("button", { name: "Day", pressed: true });
+			const initial = await page.screen.findByRole("button", { name: width < 600 ? "Hour" : "Day", pressed: true });
+			assert.ok(page.screen.getByText("Default chart window"));
+			assert.ok(page.screen.getByText(/up to seven days of chart history/));
 			assert.ok(document.querySelector('[data-hydra-menu="menu"][data-hydra-command="available"]'));
 			toggle.focus();
 			page.behavior.setViewport(viewport, "dark");
@@ -85,7 +87,7 @@ for (const width of [375, 1280]) {
 			await page.user.keyboard(" ");
 			await waitFor(() => assert.ok(document.querySelector('[data-hydra-menu="open"]:not([data-hydra-command])')));
 			assert.equal(toggle.getAttribute("aria-checked"), "false");
-			assert.equal(day.getAttribute("aria-pressed"), "true");
+			assert.equal(initial.getAttribute("aria-pressed"), "true");
 
 			const week = page.screen.getByRole("button", { name: "Week" });
 			week.focus();

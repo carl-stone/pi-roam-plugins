@@ -48,9 +48,9 @@ Choose **Hydra** in the session’s add menu or **Open Hydra dashboard** in the 
 
 ![Hydra pane showing one connected machine and eight Iroh charts with example data](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/hydra-dashboard.png)
 
-Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly averages. **Day** is the default. Change it under **Your preferences → Hydra**. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval and its last observed path.
+Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly averages. **Hour** is the default. Set **Default chart window** under **Your preferences → Hydra**. This changes your starting view, not how long Hydra stores data. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval and its last observed path.
 
-The charts show round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. They measure the Iroh link, not the host’s CPU or RAM. The parent samples every 15 seconds even with the pane closed. A fixed 36,288-byte file per machine keeps history across reconnects and restarts.
+The charts show round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. They measure the Iroh link, not the host’s CPU or RAM. The parent samples every 15 seconds even with the pane closed. Hydra keeps up to one hour of one-minute averages, one day of 15-minute averages and seven days of hourly averages. A fixed 36,288-byte file per machine keeps those windows across reconnects and restarts.
 
 Use a card’s **Refresh link** button to reread that machine’s status and the selected history window. This uses the parent’s local diagnostics and starts no remote process. The **Open machine settings** button appears when you have edit access for that machine; pairing still requires a Pi owner.
 
