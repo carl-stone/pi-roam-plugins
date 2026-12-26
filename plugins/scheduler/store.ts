@@ -13,9 +13,7 @@ import {
 	type GuardedUpdateTaskInput,
 	isValidIanaTimezone,
 	type MakeScheduledTaskInput,
-	nextCronFireMs,
 	parseClockHhMm,
-	parseCronExpression,
 	type QuietHours,
 	type ScheduledTask,
 	type ScheduledTaskRun,
@@ -25,9 +23,12 @@ import {
 	type TaskExecutionKind,
 	type TaskRunStatus,
 } from "./contract.ts";
+import { assertCronSearchTime, cronHorizonError, prepareCronSchedule } from "./cron.ts";
 
 const MAX_RUN_HISTORY = 200;
 const DEFAULT_LEASE_MS = 60_000;
+const REPAIR_BATCH_SIZE = 4;
+const REPAIR_RETRY_MS = 5 * 60_000;
 const SETTINGS_META_KEY = "settings_json";
 
 interface TaskRow {
@@ -80,6 +81,20 @@ export interface ClaimedDueTask {
 	readonly leaseToken: string;
 	readonly runId: string;
 	readonly requestId: string;
+}
+
+interface ScheduleIssue {
+	readonly taskId: string;
+	readonly error: unknown;
+}
+
+interface ScheduleMaintenance {
+	readonly changed: boolean;
+	readonly issues: readonly ScheduleIssue[];
+}
+
+interface DueClaim extends ScheduleMaintenance {
+	readonly claimed: readonly ClaimedDueTask[];
 }
 
 function normalizeExecutionKind(value: unknown): TaskExecutionKind {
@@ -161,6 +176,43 @@ function parseRunAtMs(runAt: string | undefined): number {
 	return Math.floor(parsed);
 }
 
+function validatedNextCronMs(
+	cron: string | null,
+	timezone: string,
+	nowMs: number,
+	quietHours: QuietHours | null,
+): number {
+	if (!cron) throw new Error("Cron task requires a `cron` expression.");
+	assertCronSearchTime(nowMs);
+	const schedule = prepareCronSchedule(cron, timezone, quietHours);
+	if ("impossible" in schedule) throw schedule.impossible;
+	const next = schedule.nextAfter(nowMs);
+	if (next === null) throw cronHorizonError(cron);
+	return next;
+}
+
+function quietWindow(start: string | null, end: string | null): QuietHours | null {
+	// An incomplete saved window is invalid, not the same as no window.
+	return start === null && end === null ? null : { start: start ?? "", end: end ?? "" };
+}
+
+function sameQuietEndpoint(next: string | null, previous: string | null): boolean {
+	// Keep unchanged legacy text editable. For valid inputs compare the wall
+	// minute, so trimming or padding a field does not reschedule a due task.
+	if (next === previous) return true;
+	if (next === null || previous === null) return false;
+	try {
+		return parseClockHhMm(next) === parseClockHhMm(previous);
+	} catch {
+		return false;
+	}
+}
+
+function prepareSavedCron(row: TaskRow): ReturnType<typeof prepareCronSchedule> {
+	if (!row.cron) throw new Error("Saved cron task is missing its expression.");
+	return prepareCronSchedule(row.cron, row.timezone, quietWindow(row.quiet_start, row.quiet_end));
+}
+
 function bodyRequired(kind: TaskExecutionKind): Error {
 	return new Error(
 		kind === "script"
@@ -183,6 +235,8 @@ function taskBody(kind: TaskExecutionKind, input: { prompt?: string; command?: s
 
 export class SchedulerStore {
 	readonly #db: DatabaseSync;
+	#repairCursor = 0;
+	#repairRetryAtMs = -Infinity;
 
 	constructor(dbPath: string) {
 		if (dbPath !== ":memory:") {
@@ -348,8 +402,12 @@ export class SchedulerStore {
 		return next;
 	}
 
+	#taskRow(id: string): TaskRow | undefined {
+		return this.#db.prepare("SELECT * FROM scheduled_tasks WHERE id = ?").get(id) as TaskRow | undefined;
+	}
+
 	getTask(id: string): ScheduledTask | null {
-		const row = this.#db.prepare("SELECT * FROM scheduled_tasks WHERE id = ?").get(id) as TaskRow | undefined;
+		const row = this.#taskRow(id);
 		return row ? rowToTask(row) : null;
 	}
 
@@ -419,8 +477,10 @@ export class SchedulerStore {
 		if (input.kind === "cron") {
 			if (!input.cron?.trim()) throw new Error("Cron task requires a `cron` expression.");
 			cron = input.cron.trim();
-			parseCronExpression(cron);
-			nextRunMs = enabled ? nextCronFireMs(cron, timezone, nowMs, input.quietHours ?? null) : null;
+			// Validate even when created disabled, so a never-firing schedule
+			// is rejected up front rather than on a later enable.
+			const next = validatedNextCronMs(cron, timezone, nowMs, input.quietHours ?? null);
+			nextRunMs = enabled ? next : null;
 		} else {
 			runAtMs = parseRunAtMs(input.runAt);
 			nextRunMs = enabled ? runAtMs : null;
@@ -475,8 +535,9 @@ export class SchedulerStore {
 	}
 
 	updateTask(input: GuardedUpdateTaskInput, nowMs = Date.now()): ScheduledTask {
-		const existing = this.getTask(input.id);
-		if (!existing) throw new Error(`Scheduled task "${input.id}" not found.`);
+		const row = this.#taskRow(input.id);
+		if (!row) throw new Error(`Scheduled task "${input.id}" not found.`);
+		const existing = rowToTask(row);
 		const changedMessage =
 			"The task changed while you were editing. Copy your draft and reopen the editor to review the current task.";
 		if (input.expectedUpdatedAtMs !== undefined && input.expectedUpdatedAtMs !== existing.updatedAtMs) {
@@ -486,15 +547,9 @@ export class SchedulerStore {
 		const name = input.name !== undefined ? input.name.trim() : existing.name;
 		const executionKind = input.executionKind !== undefined ? input.executionKind : existing.executionKind;
 		const timezone = input.timezone !== undefined ? input.timezone.trim() : existing.timezone;
-		if (!isValidIanaTimezone(timezone)) {
-			throw new Error(`Invalid IANA timezone: "${timezone}"`);
-		}
-
-		const quietHours = input.quietHours !== undefined ? input.quietHours : existing.quietHours;
-		if (quietHours) {
-			parseClockHhMm(quietHours.start);
-			parseClockHhMm(quietHours.end);
-		}
+		const quietStart = input.quietHours === undefined ? row.quiet_start : (input.quietHours?.start ?? null);
+		const quietEnd = input.quietHours === undefined ? row.quiet_end : (input.quietHours?.end ?? null);
+		const quietHours = quietWindow(quietStart, quietEnd);
 
 		const body = taskBody(executionKind, input);
 		if (body === undefined && executionKind !== existing.executionKind) throw bodyRequired(executionKind);
@@ -525,10 +580,25 @@ export class SchedulerStore {
 
 		if (existing.kind === "cron") {
 			if (input.cron !== undefined) cron = input.cron.trim();
-			if (!cron) throw new Error("Cron task requires a `cron` expression.");
-			parseCronExpression(cron);
-			nextRunMs = enabled ? nextCronFireMs(cron, timezone, nowMs, quietHours) : null;
+			const scheduleChanged =
+				cron !== existing.cron ||
+				timezone !== existing.timezone ||
+				!sameQuietEndpoint(quietStart, row.quiet_start) ||
+				!sameQuietEndpoint(quietEnd, row.quiet_end);
+			if (scheduleChanged || (enabled && !existing.enabled)) {
+				const next = validatedNextCronMs(cron, timezone, nowMs, quietHours);
+				nextRunMs = enabled ? next : null;
+			} else {
+				// A metadata-only edit must not consume a due firing. Pausing an
+				// unchanged legacy schedule must work even when its data is invalid.
+				nextRunMs = enabled ? existing.nextRunMs : null;
+			}
 		} else {
+			if (!isValidIanaTimezone(timezone)) throw new Error(`Invalid IANA timezone: "${timezone}"`);
+			if (quietHours) {
+				parseClockHhMm(quietHours.start);
+				parseClockHhMm(quietHours.end);
+			}
 			if (input.runAt !== undefined) runAtMs = parseRunAtMs(input.runAt);
 			nextRunMs = enabled && runAtMs !== null ? runAtMs : null;
 		}
@@ -554,8 +624,8 @@ export class SchedulerStore {
 				modelOverride ? JSON.stringify(modelOverride) : null,
 				cwd,
 				timeoutSec,
-				quietHours?.start ?? null,
-				quietHours?.end ?? null,
+				quietStart,
+				quietEnd,
 				enabled ? 1 : 0,
 				muted ? 1 : 0,
 				nextRunMs,
@@ -578,7 +648,75 @@ export class SchedulerStore {
 		return Number(res.changes) > 0;
 	}
 
-	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS): ClaimedDueTask[] {
+	repairCronSchedules(nowMs = Date.now()): ScheduleMaintenance {
+		assertCronSearchTime(nowMs);
+		if (this.#repairCursor === 0 && nowMs < this.#repairRetryAtMs) return { changed: false, issues: [] };
+		const rows = this.#db
+			.prepare(
+				`SELECT rowid AS repair_rowid, * FROM scheduled_tasks
+				 WHERE enabled = 1 AND kind = 'cron' AND next_run_ms IS NULL
+				   AND (execution_kind <> 'script' OR script_command IS NOT NULL)
+				   AND (lease_until_ms IS NULL OR lease_until_ms <= ?) AND rowid > ?
+				 ORDER BY rowid ASC LIMIT ?`,
+			)
+			.all(nowMs, this.#repairCursor, REPAIR_BATCH_SIZE) as unknown as (TaskRow & { repair_rowid: number })[];
+
+		// Search outside the due-claim path and without a SQLite write lock.
+		// An unresolved row cannot starve the rest of the batch or sweep.
+		const issues: ScheduleIssue[] = [];
+		const repairs: { row: TaskRow; next: number | null; impossible?: Error }[] = [];
+		for (const row of rows) {
+			try {
+				const schedule = prepareSavedCron(row);
+				if ("impossible" in schedule) repairs.push({ row, next: null, impossible: schedule.impossible });
+				else {
+					const next = schedule.nextAfter(nowMs);
+					if (next === null) throw cronHorizonError(row.cron!);
+					repairs.push({ row, next });
+				}
+			} catch (error) {
+				issues.push({ taskId: row.id, error });
+			}
+		}
+
+		let changed = false;
+		const retry = issues.length > 0;
+		if (repairs.length > 0) {
+			this.#db.exec("BEGIN IMMEDIATE;");
+			try {
+				const update = this.#db.prepare(
+					`UPDATE scheduled_tasks SET enabled = ?, next_run_ms = ?,
+					 updated_at_ms = MAX(updated_at_ms + 1, ?)
+					 WHERE id = ? AND updated_at_ms = ? AND enabled = 1 AND next_run_ms IS NULL
+					   AND lease_token IS ? AND lease_until_ms IS ?`,
+				);
+				for (const { row, next, impossible } of repairs) {
+					const result = update.run(
+						next === null ? 0 : 1,
+						next,
+						nowMs,
+						row.id,
+						row.updated_at_ms,
+						row.lease_token,
+						row.lease_until_ms,
+					);
+					if (result.changes === 0) continue;
+					changed = true;
+					if (impossible) issues.push({ taskId: row.id, error: impossible });
+				}
+				this.#db.exec("COMMIT;");
+			} catch (error) {
+				this.#db.exec("ROLLBACK;");
+				throw error;
+			}
+		}
+		if (retry) this.#repairRetryAtMs = nowMs + REPAIR_RETRY_MS;
+		this.#repairCursor = rows.length === REPAIR_BATCH_SIZE ? rows.at(-1)!.repair_rowid : 0;
+		return { changed, issues };
+	}
+
+	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS): DueClaim {
+		assertCronSearchTime(nowMs);
 		this.#db.exec("BEGIN IMMEDIATE;");
 		try {
 			const dueRows = this.#db
@@ -595,15 +733,44 @@ export class SchedulerStore {
 				.all(nowMs, nowMs) as unknown as TaskRow[];
 
 			const claimed: ClaimedDueTask[] = [];
+			const issues: ScheduleIssue[] = [];
+			let changed = false;
 			for (const row of dueRows) {
 				const task = rowToTask(row);
+				let nextRunMs: number | null = null;
+				if (task.kind === "cron") {
+					let schedule: ReturnType<typeof prepareSavedCron> | undefined;
+					let issue: unknown;
+					try {
+						schedule = prepareSavedCron(row);
+					} catch (error) {
+						issue = error;
+					}
+					if (!schedule || "impossible" in schedule) {
+						// Do not dispatch a known invalid schedule. Only a proof of
+						// impossibility disables it; other failures enter bounded repair.
+						this.#db
+							.prepare(
+								`UPDATE scheduled_tasks SET enabled = ?, next_run_ms = NULL,
+							 updated_at_ms = MAX(updated_at_ms + 1, ?) WHERE id = ?`,
+							)
+							.run(schedule ? 0 : 1, nowMs, row.id);
+						issues.push({ taskId: row.id, error: schedule?.impossible ?? issue });
+						changed = true;
+						continue;
+					}
+					try {
+						nextRunMs = schedule.nextAfter(nowMs);
+						if (nextRunMs === null) throw cronHorizonError(row.cron!);
+					} catch (error) {
+						// The already-due firing still goes out; repair retries its
+						// future projection instead of disabling the task.
+						issues.push({ taskId: row.id, error });
+					}
+				}
 				const leaseToken = uuidv7();
 				const runId = uuidv7();
 				const requestId = `rcarmo.scheduler:${runId}`;
-				const nextRunMs =
-					task.kind === "cron" && task.cron
-						? nextCronFireMs(task.cron, task.timezone, nowMs, task.quietHours)
-						: null;
 				const nextEnabled = task.kind === "cron" ? 1 : 0;
 
 				this.#db
@@ -626,7 +793,7 @@ export class SchedulerStore {
 				});
 			}
 			this.#db.exec("COMMIT;");
-			return claimed;
+			return { claimed, changed, issues };
 		} catch (err) {
 			try {
 				this.#db.exec("ROLLBACK;");

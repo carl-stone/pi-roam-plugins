@@ -99,6 +99,8 @@ return [{
 2. Review the code, URL and file path before choosing **Test**. The test reads the sources and previews the updates without changing the map.
 3. Choose **Enable** and confirm. The first run is due one interval later. Choose **Reload** to check the latest result or **Disable** to stop future runs.
 
+Scripts on the same map run one at a time. If the map changes before a scheduled result can be saved, Pi keeps the edit and retries the script when a slot is free. A busy map does not delay eligible scripts on other maps.
+
 ### Choose what a script can read and publish
 
 Each run receives `now` (milliseconds since the Unix epoch), `charts` (current charts by card ID), `api` (parsed JSON) and `file` (UTF-8 text). Pi reads each configured source once, up to 64 KiB per source. An unconfigured source has the value `null`.
@@ -149,7 +151,7 @@ return await sources({ map, revision, set: {
 } });
 ```
 
-To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. Changing or removing the original endpoint breaks the link. An agent cannot redirect a saved token or edit a running script.
+To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. The owner cannot remove that script, clear its token or move it to another endpoint while scripts in the same session use that binding; remove or repoint them first. Rotation on the same endpoint is allowed. A result from the old token is discarded if the binding changes before it can be saved or previewed. An agent cannot redirect a saved token or edit a running script.
 
 ## Installation
 

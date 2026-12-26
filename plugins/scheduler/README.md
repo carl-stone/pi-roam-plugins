@@ -10,10 +10,16 @@ The pane and global defaults require Pi owner access. Open **Scheduler** in the 
 
 1. Choose **Agent prompt** or **Shell script** and enter the prompt or command. Switching modes requires a fresh prompt or command.
 2. For **Cron**, enter five fields (`min hour dom month dow`), for example `0 9 * * 1-5` for 09:00 on weekdays. You can also use `@hourly`, `@daily`, `@weekly` or `@monthly`. For **One-shot**, enter an ISO timestamp with an offset or `Z` in **Run at (ISO)**.
-3. Check **IANA timezone** for cron and quiet hours. Set both **Quiet start** and **Quiet end** to skip runs during that interval. A one-off run skipped during quiet hours does not run later.
+3. Check **IANA timezone** for cron and quiet hours. Set both **Quiet start** and **Quiet end** to skip runs from the start up to, but not including, the end. Equal start and end times mean no quiet hours. A one-off run skipped during quiet hours does not run later.
 4. Select **Schedule**. Switch between **This session** and **All sessions** to check the next run and recent results.
 
 New tasks default to **Agent prompt** and the server’s time zone. Scripts time out after 120 seconds by default. Change these settings, the default model and agent instructions in **Your preferences → Scheduler**.
+
+### How cron matches
+
+Within a selected month, a restricted day-of-month or day-of-week field can match independently when both fields are restricted. Only a bare `*` is a wildcard for that rule. Scheduler checks epoch-minute boundaries in the chosen time zone: a repeated clock minute can match twice, and a skipped clock minute does not match.
+
+Scheduler searches up to eight years ahead, including for Feb 29 across a non-leap century. It rejects impossible schedules, such as Apr 31 with no matching weekday rule, and schedules whose quiet hours cover every matching time. Not finding a match within eight years is a separate error.
 
 ## Choose what runs
 
@@ -35,7 +41,7 @@ Check **Recent runs** before retrying. For prompts, `dispatched` means the worke
 
 Use **Select** on one task or recent run, then **Send to Agent** to preview its metadata for the pane’s conversation. The preview omits prompts, scripts, overrides, working directories, run output and error text. The **All sessions** view still lists tasks from other sessions, but those tasks and runs cannot be sent from this pane.
 
-The server claims due tasks in a SQLite transaction, advances recurring schedules and disables one-off tasks before calling the worker.
+The server claims due tasks in a SQLite transaction, advances recurring schedules and disables one-off tasks before calling the worker. Editing a task’s name or other non-scheduling fields does not move its next run. After handling due tasks, Scheduler checks a few older cron schedules with no next run at a time. It disables schedules it can prove will never match. If it cannot calculate a next run for another reason, it keeps the task enabled, reports the reason in server diagnostics and retries later.
 
 ```mermaid
 ---
