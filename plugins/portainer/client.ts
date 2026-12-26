@@ -1028,6 +1028,12 @@ function requireText(value: string | undefined, field: string, workflow: Portain
 	return trimmed;
 }
 
+function requireStackFileContent(value: string | undefined, workflow: PortainerWorkflowName): string {
+	if (value === undefined || !value.trim()) return requireText(value, "stack_file_content", workflow);
+	assertNotDiagnosticConfig(value);
+	return value;
+}
+
 function yamlQuote(value: string): string {
 	return JSON.stringify(value);
 }
@@ -2153,16 +2159,14 @@ export async function runPortainerWorkflow(
 		case "stack.create_standalone": {
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const name = requireText(call.stack_name, "stack_name", workflow);
-			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
-			assertNotDiagnosticConfig(content);
+			const content = requireStackFileContent(call.stack_file_content, workflow);
 			return finish(await client.createStandaloneStack(endpointId, name, content), endpointId);
 		}
 
 		case "stack.update": {
 			const endpointId = requirePositiveInt(call.endpoint_id, "endpoint_id", workflow);
 			const stackId = requirePositiveInt(call.stack_id, "stack_id", workflow);
-			const content = requireText(call.stack_file_content, "stack_file_content", workflow);
-			assertNotDiagnosticConfig(content);
+			const content = requireStackFileContent(call.stack_file_content, workflow);
 			return finish(await client.updateStack(endpointId, stackId, content), endpointId);
 		}
 

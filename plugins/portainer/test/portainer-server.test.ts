@@ -1076,6 +1076,9 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 		if (req.method === "PUT" && path.endsWith("/stacks/7")) {
 			return { ...response, bodyText: JSON.stringify({ ...JSON.parse(response.bodyText), Env: storedStackEnv }) };
 		}
+		if (req.method === "POST" && path.endsWith("/stacks/create/standalone/string")) {
+			return { status: 201, bodyText: JSON.stringify({ Id: 8, Env: [] }) };
+		}
 		return response;
 	};
 	const pulled = await runPortainerWorkflow(auth, { workflow: "stack.pull_and_update", stack_id: 7 }, { transport });
@@ -1087,7 +1090,14 @@ it("retains stack variables on redeploy and refuses a failed image pull before s
 	const payload = JSON.parse(update.body!);
 	assert.deepEqual(payload, { env: storedStackEnv, stackFileContent: storedCompose, pullImage: true });
 
-	const revised = "services:\n  gitea:\n    image: gitea/gitea:1.23";
+	const revised =
+		"\nservices:\n  gitea:\n    image: gitea/gitea:1.23\n    environment:\n      APP_NOTE: |+\n        fixture block  \n\n";
+	await runPortainerWorkflow(
+		auth,
+		{ workflow: "stack.create_standalone", endpoint_id: 1, stack_name: "fixture", stack_file_content: revised },
+		{ transport },
+	);
+	assert.deepEqual(JSON.parse(writes.shift()!.body!), { Name: "fixture", StackFileContent: revised, Env: [] });
 	const saved = await runPortainerWorkflow(
 		auth,
 		{ workflow: "stack.update", endpoint_id: 1, stack_id: 7, stack_file_content: revised },
