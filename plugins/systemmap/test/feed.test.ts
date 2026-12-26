@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { it } from "node:test";
 import { setTimeout as delay, setImmediate as flush } from "node:timers/promises";
 import {
@@ -698,13 +701,34 @@ it("saves disabled feeds, tests without writing, runs on the clock and rejects s
 					const entered = Promise.withResolvers<void>();
 					const respond = Promise.withResolvers<void>();
 					let requests = 0;
-					t.mock.method(globalThis, "fetch", async (input: unknown) => {
-						assert.equal(input, url, "only the synthetic clock endpoint may be read");
-						requests++;
-						entered.resolve();
-						await respond.promise;
-						return Response.json({ depth: 33 });
-					});
+					// Replace only the HTTPS socket boundary. The clock still exercises
+					// production source validation, request wiring and response parsing.
+					const fakeRequest = (
+						input: URL,
+						options: https.RequestOptions,
+						callback: (response: Readable) => void,
+					) => {
+						assert.equal(input.href, url, "only the synthetic clock endpoint may be read");
+						assert.equal(options.method, "GET");
+						assert.equal(options.agent, false);
+						assert.equal(options.rejectUnauthorized, true);
+						assert.equal(typeof options.lookup, "function");
+						return Object.assign(new EventEmitter(), {
+							end() {
+								requests++;
+								entered.resolve();
+								void respond.promise.then(() =>
+									callback(
+										Object.assign(Readable.from([Buffer.from('{"depth":33}')]), {
+											statusCode: 200,
+											headers: {},
+										}),
+									),
+								);
+							},
+						});
+					};
+					t.mock.method(https, "request", fakeRequest as unknown as typeof https.request);
 					const ready = await editor.feeds({ ...script, action: "save", version, url, path: saved.path }, ctx);
 					const second = await editor.feeds(
 						{
