@@ -19,11 +19,11 @@ export const architectures = {
 // A frozen npm install is necessary but does not detect changes in an already
 // installed tree. Review each new upstream daemon and notice before repinning.
 export const daemonPin = {
-	version: "1.11.0",
-	integrity: "sha512-ti0A3TBF1Ihuay76Lz1RXu9r0Cx/D+hXUlM39VQg7Jq/TXbjQo7mf/PrVIcsKtqTGBBcGhMg0I2q3L+rUpofRw==",
+	version: "1.12.0",
+	integrity: "sha512-g1i+gRxSFqPMsupkKV0UPrKIAI86Ot1TB5340Kc6RBfwCtZmFOcfybwbnsd+i8c3paByTs/ySMSdc3LxO7IT6w==",
 	sha256: {
-		x64: "b4c2224114b6377d39e6a9c32f7856cb7881abaadecc0c091a8e9e3c25dc500d",
-		arm64: "930d90a7febb19543706975b836578f7495ea1ea65575b8be3f30e199f1c7c2a",
+		x64: "0a39d50ad7ce1e39bbece011bc144bd0f326f8aa1f53731351ea10fc7a4c9e58",
+		arm64: "32c1ddc5e32748e834922575fbf2abb777dcc2ae01a2e4c5f687df53c4a48214",
 	},
 	noticesSha256: "de1919bf82c64f44adfcff86343d9ae9fc60e60ac28d9c56429a482d825a1075",
 };

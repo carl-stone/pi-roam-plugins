@@ -215,7 +215,7 @@ exec "$@"
         for f in ("run-env", "pi-hydra.service", "pi-hydra-env.socket", "pi-hydra-env@.service"):
             shutil.copyfile(SOURCES / f, self.bundle / f)
         self.fake_binary("pi-roam-hydra", "0.1.0")
-        self.fake_binary("pi-env", "1.11.0")
+        self.fake_binary("pi-env", "1.12.0")
 
     def command(self, name, body):
         f = self.commands / name
@@ -278,7 +278,7 @@ exec "$@"
         self.assertIn("architecture", self.run_installer(code=1))
         self.config(elf_override=62)
         self.fake_binary("pi-env", "0.0.0")
-        self.assertIn("pi-env 1.11.0", self.run_installer(code=1))
+        self.assertIn("pi-env 1.12.0", self.run_installer(code=1))
         self.no_mutation()
 
     def test_reserved_group_legacy_and_conflicting_unit_refused(self):
