@@ -22,7 +22,7 @@ The viewer accepts STL (`.stl`), STEP (`.step`, `.stp`, `.p21`), IGES (`.iges`, 
 
 Choose **+ → Viewer** or run **Open viewer pane** from the command menu (`Cmd+K` or `Ctrl+K`). The pane also previews images, PDFs, audio, video, Markdown and plain text.
 
-Type part of a file name to search the workspace, or start with `/` or `~/` to complete a path. Use the arrow keys to select a suggestion. The list scrolls to keep it in view. `Enter` opens a file or lists a folder’s contents in the search results. `Tab` completes the path and `Escape` dismisses suggestions. Choose **Open** to use the path as typed.
+Type part of a file name to search the workspace, or start with `/` or `~/` to complete a path. Use the arrow keys to select a suggestion. The list scrolls to keep it in view. `Enter` opens a file or lists a folder’s contents in the search results. `Tab` completes the path and `Escape` dismisses suggestions. Choose **Open** to use the path as typed. A folder opens in the directory view.
 
 To monitor a build, open its output path before the file exists. Leave **Watch** on. The pane shows **Waiting for file…** until the file appears.
 

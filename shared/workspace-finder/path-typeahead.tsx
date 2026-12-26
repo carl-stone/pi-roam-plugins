@@ -21,6 +21,11 @@ interface SearchResults {
 }
 
 interface WorkspacePathFinderProps {
+	/** Resolve a typed path before opening it. Omit for consumers that open folders themselves. */
+	readonly resolvePath?: (
+		path: string,
+		context: Context,
+	) => Promise<(Pick<TypeaheadCandidate, "path" | "kind"> & { machine: MachineId }) | undefined>;
 	readonly findFiles?: ((args: FindFilesInput, context: Context) => Promise<FindFilesResult>) | undefined;
 	readonly workspace: WorkspaceId;
 	readonly machine: MachineId | undefined;
@@ -42,6 +47,7 @@ export function WorkspacePathFinder(props: WorkspacePathFinderProps) {
 }
 
 function ScopedPathFinder({
+	resolvePath,
 	findFiles,
 	workspace,
 	machine,
@@ -63,6 +69,7 @@ function ScopedPathFinder({
 	const latestResultsRef = useRef<SearchResults | undefined>(undefined);
 	const abortRef = useRef<AbortController | null>(null);
 	const timerRef = useRef<number | null>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const draftRef = useRef(value);
 	const showList = open && (items.length > 0 || value.trim().length > 0);
@@ -164,12 +171,16 @@ function ScopedPathFinder({
 		onChange(next);
 	};
 
+	const browse = (directory: string) => {
+		const path = directory.endsWith("/") ? directory : `${directory}/`;
+		changeDraft(path);
+		setOpen(true);
+		executeSearch(path, true);
+	};
+
 	const chooseCandidate = (candidate: TypeaheadCandidate) => {
 		if (candidate.kind === "directory") {
-			const nextDir = candidate.displayPath.endsWith("/") ? candidate.displayPath : `${candidate.displayPath}/`;
-			changeDraft(nextDir);
-			setOpen(true);
-			executeSearch(nextDir, true);
+			browse(candidate.displayPath);
 			return;
 		}
 		changeDraft(candidate.displayPath);
@@ -187,7 +198,7 @@ function ScopedPathFinder({
 	const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
 		if (e.nativeEvent.isComposing) return;
 		if (e.key === "Escape") {
-			if (open) {
+			if (open || abortRef.current) {
 				e.preventDefault();
 				setOpen(false);
 				cancelPending();
@@ -217,14 +228,8 @@ function ScopedPathFinder({
 			const picked = items[activeIndex];
 			if (picked) {
 				e.preventDefault();
-				const nextText =
-					picked.kind === "directory" && !picked.displayPath.endsWith("/")
-						? `${picked.displayPath}/`
-						: picked.displayPath;
-				changeDraft(nextText);
-				if (picked.kind === "directory") {
-					executeSearch(nextText, true);
-				}
+				if (picked.kind === "directory") browse(picked.displayPath);
+				else changeDraft(picked.displayPath);
 			}
 			return;
 		}
@@ -237,14 +242,25 @@ function ScopedPathFinder({
 		}
 	};
 
-	const handleSubmit = (e: FormEvent) => {
+	const handleSubmit = async (e: FormEvent) => {
 		e.preventDefault();
 		const trimmed = value.trim();
 		if (!trimmed) return;
 		setOpen(false);
 		cancelPending();
 		// A direct open uses the current target machine, independent of any previous query.
-		onOpenFile(trimmed, machine);
+		if (!resolvePath) return onOpenFile(trimmed, machine);
+		const controller = new AbortController();
+		abortRef.current = controller;
+		try {
+			const target = await resolvePath(trimmed, withAbortSignal(controller.signal, BACKGROUND_CONTEXT));
+			if (!target || controller.signal.aborted) return;
+			if (target.kind === "file") return onOpenFile(target.path, target.machine);
+			browse(target.path);
+			if (containerRef.current?.contains(document.activeElement)) inputRef.current?.focus();
+		} finally {
+			if (abortRef.current === controller) abortRef.current = null;
+		}
 	};
 
 	return (
@@ -252,6 +268,7 @@ function ScopedPathFinder({
 			<form className={styles.pathBar} onSubmit={handleSubmit}>
 				<Stack direction="row" gap="xSmall" align="center">
 					<Search
+						ref={inputRef}
 						density="compact"
 						type="text"
 						rootClassName={styles.inputShell}
@@ -271,6 +288,7 @@ function ScopedPathFinder({
 						}}
 						onValueChange={handleInputChange}
 						onFocus={() => {
+							if (draftRef.current !== value) return;
 							setOpen(true);
 							executeSearch(value, true);
 						}}

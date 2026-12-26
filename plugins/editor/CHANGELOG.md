@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.3] - 2026-12-26
+
+- Type a folder path and choose **Open** to see its contents in the picker. Browsing a folder keeps your current file and edits in place.
+- Paths and suggestions use a monospace font again.
+
 ## [0.6.2] - 2026-12-26
 
 - Choosing a filename no longer leaves an extra Editor tab behind. Finish pending edits and saves before switching files.
