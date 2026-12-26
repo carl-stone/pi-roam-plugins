@@ -1,5 +1,4 @@
 import { existsSync, watch } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	allow,
@@ -15,7 +14,14 @@ import {
 	str,
 	until,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey, callerOfPrincipal, givesTo, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
+import {
+	callerKey,
+	callerOfPrincipal,
+	givesTo,
+	OwnerAccess,
+	ServerRuntime,
+	thingServer,
+} from "@earendil-works/pi-roam/v1/server";
 import {
 	MachineHosts,
 	machineAvailable,
@@ -25,6 +31,7 @@ import {
 import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra } from "./contract.ts";
+import { forgetSlot, makeSlot } from "./grants.ts";
 import { directory, invite, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { Targets } from "./own.ts";
@@ -38,15 +45,20 @@ async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
 		return;
 	throw forbidden("Hydra pairing requires a Pi owner", { message: messages.message("owner") });
 }
+const Parent = hydraPlugin.local("parent", { version: 1, params: {}, members: { path: str() } });
 const Pairing = hydraPlugin.local("pairing", { version: 1, params: { machine: str() }, members: { paired: bool() } });
 const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
 export default defineFacet((host) => {
+	host.serve(Parent, (_params, self) => ({
+		path: self.derive([self.registry(ServerRuntime)], ([runtime]) => directory(runtime.dataDir)),
+	}));
 	host.serve(Pairing, ({ machine }, self) => {
+		const parent = self.get(Parent, {});
 		const paired = self.writable(false);
 		self.open(
 			async () => {
-				const folder = join(directory(), slotOf(machine));
+				const folder = join(parent.path.value, slotOf(machine));
 				const refresh = () => paired.set(existsSync(join(folder, "peer")));
 				const watcher = watch(folder, refresh);
 				watcher.on("error", () => paired.set(false));
@@ -61,9 +73,10 @@ export default defineFacet((host) => {
 		policy: { restrict: {} },
 		making: async ({ by, thing }, ctx) => {
 			await owner(by.kind === "person" ? by.person : undefined, ctx);
-			await mkdir(join(directory(), slotOf(thing)), { mode: 0o700 });
+			await makeSlot((await ctx.get(Parent, {})).path.value, thing);
 		},
 		implement: ({ thing, self, caller }) => {
+			const parent = self.get(Parent, {});
 			const { paired } = self.get(Pairing, { machine: thing });
 			return {
 				paired,
@@ -72,17 +85,21 @@ export default defineFacet((host) => {
 				),
 				invite: async (ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
-					return invite(directory(), thing);
+					return invite(parent.path.value, thing);
 				},
 			};
 		},
 		deleted: async (thing, ctx) => {
 			await machineGone(thing, ctx);
-			await rm(join(directory(), slotOf(thing)), { recursive: true, force: true });
+			await forgetSlot((await ctx.get(Parent, {})).path.value, thing);
 		},
 	});
 	contribute(host, hydraPlugin.id("connector"), (self) => {
-		self.contribute(MachineHosts, connector(directory));
+		const parent = self.get(Parent, {});
+		self.contribute(
+			MachineHosts,
+			connector(() => parent.path.value),
+		);
 	});
 	host.serve(
 		Targets,
@@ -93,8 +110,9 @@ export default defineFacet((host) => {
 				const answer = Object.hasOwn(now, machine) ? now[machine] : undefined;
 				return caller.kind === "agent" && answer?.kind === Hydra.name && machineAvailable(caller, answer);
 			});
+			const parent = self.get(Parent, {});
 			const channels = self.open(
-				() => broker(join(directory(), "connect"), machine, () => work.value),
+				() => broker(join(parent.path.value, "connect"), machine, () => work.value),
 				(opened) => opened.close(),
 			);
 			self.onLive(async (ctx) => {

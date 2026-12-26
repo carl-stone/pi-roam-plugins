@@ -78,6 +78,7 @@ try {
 	const slot = slotOf("fixture");
 	const ticket = join(parent, slot, "invite");
 	const pin = join(parent, slot, "peer");
+	await mkdir(join(parent, slot), { mode: 0o700 });
 	await invite(parent, "fixture");
 	const conf = `${await readFile(join(parent, "public"), "utf8")} ${addr} ${slot}`;
 	const grant = await readFile(ticket);

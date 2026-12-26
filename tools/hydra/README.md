@@ -6,7 +6,7 @@ The parent accepts outbound Iroh connections from machines. Run one parent besid
 
 Use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Tags follow `pi-roam-hydra-v0.1.0`. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
-Run the following on a Linux parent with curl and GNU coreutils, replacing the example address with the parent’s reachable IPv4 address. If Pi runs in a container, publish the UDP port and persist the directory. Use a release and checksums you trust.
+Run the following on a Linux parent with curl, GNU coreutils and util-linux (`/usr/bin/flock`), replacing the example address with the parent’s reachable IPv4 address. If Pi runs in a container, publish the UDP port and persist the directory. Use a release and checksums you trust.
 
 ```sh
 set -eu
@@ -26,7 +26,7 @@ printf '%s %s %s %s\n' "$address" "$base" "$(awk '/linux-x64/ {print $1}' SHA256
 ./pi-roam-hydra parent "$PI_HYDRA_DIR" 0.0.0.0:42860
 ```
 
-Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. Follow [Pair a machine](../../plugins/hydra/README.md). If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
+Keep the final command running under your service manager. Give the Pi Roam server the same `PI_HYDRA_DIR` in its service environment. If you cannot change the server environment, put the parent state under `hydra` in that Pi’s data directory instead. The directory must be private (mode 0700), local and support Linux file locks. Both processes must see the same directory inode. Follow [Pair a machine](../../plugins/hydra/README.md). If you mirror the release, use its base URL in `distribution` with the same filenames and checksums.
 
 ## Access and failure behaviour
 
