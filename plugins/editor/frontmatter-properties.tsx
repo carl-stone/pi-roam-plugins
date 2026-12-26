@@ -87,6 +87,8 @@ function PendingForm({
 	const { t } = useMessages(messages);
 	const formRef = useRef<HTMLFormElement>(null);
 	const controlRef = useRef<HTMLInputElement>(null);
+	const typeOpen = useRef(false);
+	const typeEscape = useRef<Event | null>(null);
 	useLayoutEffect(() => {
 		formRef.current?.querySelector<HTMLElement>(FORM_FOCUS)?.focus();
 	}, []);
@@ -172,10 +174,17 @@ function PendingForm({
 			data-editor-frontmatter-add-form={isAdd ? "" : undefined}
 			noValidate
 			onKeyDown={(event) => {
-				if (event.key === "Escape" && !event.defaultPrevented && !event.isPropagationStopped()) {
-					event.preventDefault();
-					onCancel();
-				}
+				if (event.key !== "Escape" || event.defaultPrevented || event.isPropagationStopped()) return;
+				// The dropdown owns Escape while open. Its close callback may
+				// already have run for this event before it reaches the form.
+				if (
+					typeOpen.current ||
+					typeEscape.current === event.nativeEvent ||
+					!event.currentTarget.contains(event.target as Node)
+				)
+					return;
+				event.preventDefault();
+				onCancel();
 			}}
 			onSubmit={(event) => {
 				event.preventDefault();
@@ -197,6 +206,10 @@ function PendingForm({
 					/>
 					<Dropdown.Root<AddableKind>
 						items={KINDS.map((value) => ({ value, label: t(LABELS[value]) }))}
+						onOpenChange={(open, details) => {
+							typeOpen.current = open;
+							typeEscape.current = details.reason === "escape-key" ? details.event : null;
+						}}
 						onValueChange={(next) => next !== null && onInput({ ...input, kind: next })}
 						value={input.kind}
 					>

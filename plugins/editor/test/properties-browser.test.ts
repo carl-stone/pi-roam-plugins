@@ -88,12 +88,28 @@ it(
 						const box = await browser.box(divider);
 						await browser.drag(divider, box.x - 180, box.y + box.height / 2);
 					}
-					if ((await browser.evaluate(`${select(toggle)}.getAttribute('aria-pressed')`)) !== "true") {
-						await browser.evaluate(`${select(toggle)}.focus()`);
-						await browser.enter();
-					}
+					// View is fixture setup. Activate it without depending on focus during pane mount.
+					await browser.evaluate(`(() => {
+						const toggle = ${select(toggle)};
+						if (toggle.getAttribute('aria-pressed') !== 'true') toggle.click();
+					})()`);
 					await browser.wait(`${select(toggle)}.getAttribute('aria-pressed') === 'true'`);
 					await browser.wait(`!!${select(root)}`);
+					await browser.click("[data-editor-frontmatter-add]");
+					const name = select("[data-editor-frontmatter-add-name]");
+					const triggerSelector = '[data-editor-frontmatter-add-form] [role="combobox"]';
+					const trigger = select(triggerSelector);
+					await browser.wait(`document.activeElement === ${name}`);
+					await browser.call("Input.insertText", { text: "aliases" });
+					await browser.click(triggerSelector);
+					await browser.wait(`${trigger}?.getAttribute('aria-expanded') === 'true'`);
+					await browser.escape();
+					await browser.wait(
+						`${trigger}?.getAttribute('aria-expanded') === 'false' && ${name}?.value === 'aliases'`,
+					);
+					await browser.wait(`document.activeElement === ${trigger}`);
+					await browser.escape();
+					await browser.wait(`!${name} && document.activeElement === ${select("[data-editor-frontmatter-add]")}`);
 					await browser.click('[data-editor-frontmatter-edit="title"]');
 					const input = select(textInput);
 					await browser.wait(`document.activeElement === ${input}`);
