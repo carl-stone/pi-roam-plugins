@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.5] - 2026-12-26
+
+- Agent goal tools are now tighten-only: they cannot raise or remove budgets, reset usage counters or start time, or reactivate blocked, budget-limited, complete, or stopped goals. Those changes need the Goals pane. Editing a goal in the pane no longer wipes omitted budgets. The no-progress breaker now counts only net-new completed Plan steps, not self-attested checkpoint progress or Plan revisions.
+
 ## [0.2.4] - 2026-12-26
 
 - Show progress while loading the Goals pane or its settings.

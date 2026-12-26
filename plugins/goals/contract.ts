@@ -23,7 +23,10 @@ import { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { goalsPlugin } from "./plugin.ts";
 
 export {
+	applyAgentResumeMutation,
+	applyAgentSetGoalMutation,
 	applyCheckpointMutation,
+	applyPaneSetGoalMutation,
 	buildGoalContinuationPrompt,
 	DEFAULT_MAX_NO_PROGRESS_STRIKES,
 	emptyStoredGoalState,

@@ -44,10 +44,12 @@ import {
 	Shows,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import {
+	applyAgentResumeMutation,
+	applyAgentSetGoalMutation,
 	applyCheckpointMutation,
+	applyPaneSetGoalMutation,
 	buildGoalContinuationPrompt,
 	CheckpointGoalInputSchema,
-	DEFAULT_MAX_NO_PROGRESS_STRIKES,
 	emptyStoredGoalState,
 	evaluateTurnBoundary,
 	GoalsService,
@@ -338,7 +340,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const setTool = defineTool({
 			name: "rcarmo__goals__goal__set",
 			description:
-				"Configure and optionally activate a bounded autonomous Goal for this session with optional acceptance rubric, modelOverride, and token/turn/duration budgets.",
+				"Configure and optionally activate a bounded autonomous Goal for this session. Budgets are tighten-only from tools: finite values can only lower an existing bound (or bound an unbounded one); null/omitted keeps it. Usage counters and start time are never reset by tools, and blocked/budget-limited/complete/stopped goals cannot be reactivated by tools — raising/removing budgets, resetting, or resuming those needs the Goals pane.",
 			parameters: SetGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (input, _api, context) => {
@@ -352,34 +354,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						open,
 						runtime.value.host,
 						session,
-						(doc, plan) => {
-							doc.objective = input.objective.trim();
-							doc.rubric = input.rubric?.trim() || null;
-							if (input.modelOverride !== undefined) {
-								doc.modelOverride = input.modelOverride;
-							}
-							doc.budgets = {
-								maxTokens: input.maxTokens !== undefined ? input.maxTokens : doc.budgets.maxTokens,
-								maxTurns: input.maxTurns !== undefined ? input.maxTurns : (doc.budgets.maxTurns ?? 12),
-								maxDurationMinutes:
-									input.maxDurationMinutes !== undefined
-										? input.maxDurationMinutes
-										: doc.budgets.maxDurationMinutes,
-							};
-							const activate = input.activate !== false;
-							doc.status = activate ? "active" : "paused";
-							doc.stopReason = null;
-							doc.tokensUsed = 0;
-							doc.turnsUsed = 0;
-							doc.consecutiveNoProgress = 0;
-							doc.maxNoProgressStrikes = DEFAULT_MAX_NO_PROGRESS_STRIKES;
-							doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
-							doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
-							doc.turnCheckpointProgress = true;
-							doc.startedAtMs = nowMs;
-							doc.updatedAtMs = nowMs;
-							doc.revision += 1;
-						},
+						(doc, plan) => applyAgentSetGoalMutation(doc, input, plan, nowMs),
 						context,
 					),
 				);
@@ -389,7 +364,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const checkpointTool = defineTool({
 			name: "rcarmo__goals__goal__checkpoint",
 			description:
-				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`), resetting the consecutive no-progress strike counter when progress is made.",
+				"Record a Goal checkpoint (`note`, `progressMade`, and optional `status: 'active' | 'blocked' | 'complete'`). `progressMade` is recorded for display but does not reset the no-progress breaker; only a net-new completed Plan step does. Tools cannot reactivate blocked/budget-limited/complete/stopped goals.",
 			parameters: CheckpointGoalInputSchema,
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (input, _api, context) => {
@@ -433,7 +408,8 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const resumeTool = defineTool({
 			name: "rcarmo__goals__goal__resume",
-			description: "Resume a paused, blocked, or budget-limited Goal and reset consecutive no-progress strikes.",
+			description:
+				"Resume a paused Goal. Blocked, budget-limited, complete, and stopped goals can only be resumed from the Goals pane.",
 			parameters: obj({}),
 			structuredOutputSchema: SessionGoalSnapshotSchema,
 			execute: async (_args, _api, context) => {
@@ -443,15 +419,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						open,
 						runtime.value.host,
 						session,
-						(doc) => {
-							if (doc.objective.trim()) {
-								doc.status = "active";
-								doc.stopReason = null;
-								doc.consecutiveNoProgress = 0;
-								doc.updatedAtMs = Date.now();
-								doc.revision += 1;
-							}
-						},
+						(doc) => applyAgentResumeMutation(doc, Date.now()),
 						context,
 					),
 				);
@@ -723,28 +691,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 									"The goal changed while you were editing. Copy your draft and reopen the editor to review the current goal.",
 								);
 							}
-							doc.objective = input.objective.trim();
-							doc.rubric = input.rubric?.trim() || null;
-							if (input.modelOverride !== undefined) {
-								doc.modelOverride = input.modelOverride;
-							}
-							doc.budgets = {
-								maxTokens: input.maxTokens !== undefined ? input.maxTokens : null,
-								maxTurns: input.maxTurns !== undefined ? input.maxTurns : 12,
-								maxDurationMinutes: input.maxDurationMinutes !== undefined ? input.maxDurationMinutes : null,
-							};
-							doc.status = input.activate !== false ? "active" : "paused";
-							doc.stopReason = null;
-							doc.tokensUsed = 0;
-							doc.turnsUsed = 0;
-							doc.consecutiveNoProgress = 0;
-							doc.maxNoProgressStrikes = DEFAULT_MAX_NO_PROGRESS_STRIKES;
-							doc.lastSeenPlanRevision = plan?.adopted ? plan.revision : 0;
-							doc.lastSeenPlanCompleted = plan?.adopted ? plan.completed : 0;
-							doc.turnCheckpointProgress = true;
-							doc.startedAtMs = nowMs;
-							doc.updatedAtMs = nowMs;
-							doc.revision += 1;
+							applyPaneSetGoalMutation(doc, input, plan, nowMs);
 						},
 						ctx,
 					);
@@ -755,7 +702,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						open,
 						runtime.value.host,
 						session,
-						(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now()),
+						(doc, plan) => applyCheckpointMutation(doc, input, plan, Date.now(), "operator"),
 						ctx,
 					);
 				},
