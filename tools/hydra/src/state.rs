@@ -91,14 +91,18 @@ impl State {
     }
 
     pub(crate) fn transaction(&self) -> Result<Transaction<'_>> {
+        self.try_transaction()?.context("state busy")
+    }
+
+    pub(crate) fn try_transaction(&self) -> Result<Option<Transaction<'_>>> {
         // A dup would share the open-file description and thus the lock.
         let lock = self.subdir(".")?.0;
         match lock.try_lock() {
-            Ok(()) => Ok(Transaction {
+            Ok(()) => Ok(Some(Transaction {
                 root: self,
                 _lock: lock,
-            }),
-            Err(TryLockError::WouldBlock) => bail!("state busy"),
+            })),
+            Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(err)) => Err(err.into()),
         }
     }

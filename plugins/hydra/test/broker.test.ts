@@ -38,6 +38,29 @@ it("a worker grant is scoped, single use and cut off on loss of Work", async () 
 	}
 });
 
+it("rejects an unpaired worker and never spends an old grant on a replacement machine", async () => {
+	let pin: string | undefined;
+	const grants = await broker(
+		"/not-a-hydra-parent",
+		"target",
+		() => true,
+		undefined,
+		() => pin,
+	);
+	try {
+		await assert.rejects(grants.open(), /unpaired/);
+		pin = "original";
+		const grant = await grants.open();
+		pin = "replacement";
+		const socket = connect(grant);
+		const closed = once(socket, "close");
+		await closed;
+		assert.equal(socket.bytesRead, 0);
+	} finally {
+		await grants.close();
+	}
+});
+
 it("latches attempt teardown, bounds pending grants and removes their paths and listeners", async () => {
 	const life = new AbortController();
 	const canceled = new AbortController();

@@ -61,9 +61,11 @@ impl Parent {
         }
     }
 
-    fn insert(&self, id: String, conn: Connection, ticket: &[u8]) -> Result<()> {
+    fn insert(&self, id: String, conn: Connection, ticket: &[u8]) -> Result<bool> {
         // Serialize admission through link installation, not across network I/O.
-        let txn = self.state.transaction()?;
+        let Some(txn) = self.state.try_transaction()? else {
+            return Ok(false);
+        };
         {
             let links = self.links.lock().unwrap();
             ensure!(
@@ -86,7 +88,7 @@ impl Parent {
         if let Some(old) = links.insert(id, link) {
             old.conn.close(0u32.into(), b"replaced");
         }
-        Ok(())
+        Ok(true)
     }
 
     fn check(&self, id: &str, link: &Arc<Link>) -> bool {
@@ -158,8 +160,17 @@ async fn register(conn: &Connection, parent: Arc<Parent>) -> Result<()> {
     ensure!(hello.len() == 32 + TICKET_LEN, "bad hello");
     let id = slot(&hello[..32])?.to_owned();
     conn.set_max_concurrent_bi_streams(0u32.into()); // No agent-initiated sessions.
-    let link = conn.clone();
-    spawn_blocking(move || parent.insert(id, link, &hello[32..])).await??;
+    // Never queue a delayed claim after a timeout, or park the bounded
+    // blocking pool (which also runs pin revocation) waiting for a flock.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let (p, key, link, record) = (parent.clone(), id.clone(), conn.clone(), hello.clone());
+        if spawn_blocking(move || p.insert(key, link, &record[32..])).await?? {
+            break;
+        }
+        ensure!(Instant::now() < deadline, "state busy");
+        sleep(Duration::from_millis(25)).await;
+    }
     timeout(WAIT, send.write_all(b"ok")).await??;
     send.finish()?;
     Ok(())

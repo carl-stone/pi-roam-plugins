@@ -82,8 +82,8 @@ export default defineFacet((host, self) => {
 		const runtime = part.registry(ServerRuntime);
 		part.onLive(async (ctx) => {
 			if (process.platform !== "linux" || !ctx.abortSignal) return;
-			await supervise(directory(runtime.value.dataDir), ctx.abortSignal, () =>
-				console.warn("Hydra: managed parent unavailable. Check the local installation and checksum."),
+			await supervise(directory(runtime.value.dataDir), ctx.abortSignal, (reason) =>
+				console.warn(`Hydra: managed parent unavailable (${reason}); retrying.`),
 			);
 		});
 	});

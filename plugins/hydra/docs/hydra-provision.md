@@ -23,7 +23,7 @@ Relay choice and rendezvous are independent. `auto` selects public relays and si
 
 ## Let the owner enrol the machine
 
-Ask the Pi owner to create a named **Hydra machine** in the agreed workspace, choose **Relay** and **Rendezvous discovery**, then **Create installation command** and **Copy installation command**. Have the owner run that command directly in a private root shell on the remote host with history and tracing disabled. It detects the architecture, checks the archive, installs the services and pairs automatically.
+Ask the Pi owner to create a named **Hydra machine** in the agreed workspace, keep the default relay unless a custom relay is required, then choose **Create installation command** and **Copy installation command**. Leave **Rendezvous discovery** off unless the parent uses `auto` or `auto+` and the owner approves lookup. Set this before creating the command. Have the owner run that command directly in a private root shell on the remote host with history and tracing disabled. It detects the architecture, checks the archive, installs the services and pairs automatically.
 
 Never ask for the command, ticket or keys in chat. Do not retrieve, reconstruct, print or save them, including in tool arguments, screenshots, environment captures or logs. An unused command expires after ten minutes. Issuing another replaces the previous invitation. A successful pairing pins the machine identity.
 

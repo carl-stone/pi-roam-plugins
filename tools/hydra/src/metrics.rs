@@ -157,10 +157,8 @@ impl Link {
         // Open under the same lock as revoke. Once the fd is open, a
         // concurrent unlink leaves this write on the retired inode only.
         let (file, inode) = {
-            let _txn = match state.transaction() {
-                Ok(txn) => txn,
-                Err(error) if error.to_string() == "state busy" => return Ok(()),
-                Err(error) => return Err(error),
+            let Some(_txn) = state.try_transaction()? else {
+                return Ok(());
             };
             if self.pin.check(state, id).is_err() {
                 return Ok(());

@@ -19,6 +19,8 @@ it(
 		const script =
 			'#!/bin/sh\nset -eu\ncd "$2"\ntest "$1" = parent && test "$3" = 0.0.0.0:0 && test "$PPID" = "$PI_HYDRA_SUPERVISOR_PID" || exit 1\necho $$ > pid\nexec /bin/sleep 90\n';
 		await writeFile(executable, script, { mode: 0o700 });
+		const config = join(dir, "distribution");
+		await writeFile(config, "public\n");
 		const digest = createHash("sha256").update(script).digest("hex");
 		await supervise(dir, new AbortController().signal, () => assert.fail("external parent"));
 		for (const tamper of ["checksum", "symlink"]) {
@@ -39,6 +41,17 @@ it(
 		}
 		await rm(marker);
 		await writeFile(marker, `${digest}\n`);
+		await writeFile(config, "192.0.2.2:40000\n");
+		const refused = new AbortController();
+		let message = "";
+		await supervise(dir, refused.signal, (reason) => {
+			message = reason;
+			refused.abort();
+		});
+		assert.match(message, /relay route/);
+		await assert.rejects(readFile(pid), { code: "ENOENT" });
+		await writeFile(config, "public\n");
+		await rm(executable);
 		const wait = async (old?: number) => {
 			for (let i = 0; i < 200; i++) {
 				const n = Number(await readFile(pid, "utf8").catch(() => 0));
@@ -49,9 +62,15 @@ it(
 		};
 		const stop = new AbortController();
 		let failures = 0;
-		const running = supervise(dir, stop.signal, () => failures++);
+		const missing = Promise.withResolvers<string>();
+		const running = supervise(dir, stop.signal, (reason) => {
+			failures++;
+			missing.resolve(reason);
+		});
 		let second: number;
 		try {
+			assert.match(await missing.promise, /missing/);
+			await writeFile(executable, script, { mode: 0o700 });
 			const first = await wait();
 			process.kill(first, "SIGKILL");
 			second = await wait(first);

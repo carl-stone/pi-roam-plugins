@@ -143,7 +143,13 @@ async fn loopback() -> Result<()> {
     let service = UnixListener::bind(&service_path)?;
     let service_path: Arc<str> = Arc::from(service_path.to_str().unwrap());
     let agent = bind(SecretKey::generate(), builder(false)?, false).await?;
-    let conn = login(&agent, &addr, TICKET).await?;
+    // A short management transaction must not cost a new handshake.
+    let lock = parent.state.transaction()?;
+    let (conn, ()) = tokio::join!(login(&agent, &addr, TICKET), async {
+        sleep(Duration::from_millis(175)).await;
+        drop(lock);
+    });
+    let conn = conn?;
     assert!(!folder.join("invite").exists());
     let first = tokio::spawn(run_agent(conn, service_path.clone()));
 

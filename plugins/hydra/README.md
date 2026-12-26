@@ -21,6 +21,8 @@ Relay operators can observe endpoint IDs, network addresses, timing and traffic 
 
 ## Pair a machine
 
+![Hydra settings on a parent with signed discovery enabled](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/hydra-pairing.png)
+
 1. As a Pi owner, create a **Hydra machine** in the intended workspace. Give it a name and check who has access.
 2. Choose the connection options, then **Create installation command** and **Copy installation command**. An unused command lets its holder claim this machine for ten minutes. Creating another replaces it.
 3. Run the command in a private root shell on the remote host with history and tracing off. Keep it out of chat and logs. The command detects the architecture, checks the archive, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
@@ -43,6 +45,8 @@ For all projects on that machine, use `~/.config/pi/skills/hydra-provision/SKILL
 ## Inspect the link
 
 Choose **Hydra** in the session’s add menu or **Open Hydra dashboard** in the command palette. The pane lists machines you can read in this session. **Offline** means the parent has no live link. **Status unavailable** means Pi could not obtain a report. Opening the pane does not start a remote process.
+
+![Hydra pane showing one connected machine and eight Iroh charts with example data](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/hydra-dashboard.png)
 
 Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly averages. **Day** is the default. Change it under **Your preferences → Hydra**. **Peak** is the highest interval average. Gaps mean no samples. Hover, touch or focus a chart and use the arrow keys to inspect an interval and its last observed path.
 
