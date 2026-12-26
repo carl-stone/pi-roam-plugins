@@ -12,7 +12,7 @@ Inspect `api("rcarmo__portainer__endpoint")` in Code Mode. Call `rcarmo__portain
 
 ## Respect the connection policy
 
-New connections are read-only. People with Edit manage keys and guardrails. Portainer also checks account permissions. Never request a key or use a raw request to bypass a refusal.
+New connections are read-only. People with Edit manage keys and guardrails. Running commands inside a container (`container.exec`) also requires destructive opt-in. Portainer also checks account permissions. Never request a key or use a raw request to bypass a refusal.
 
 Confirm the exact target, impact and recovery plan before any change, especially a redeployment or deletion. After an interrupted operation, inspect the current state before retrying. Keep logs, environment values and credentials out of chat.
 
@@ -21,3 +21,5 @@ Confirm the exact target, impact and recovery plan before any change, especially
 `stack.list`, `stack.resolve`, `container.inspect` and structured raw responses show environment variable names, not values. `stack.file` does not return the authored Compose file. `container.compose` is a diagnostic preview with the environment omitted; do not use it as deployment input. For an authored file or variable edit, ask the person to use Portainer directly.
 
 To refresh images for an existing stack, `stack.pull_and_update` uses the original file and variables internally. Do not copy a tool result into `stack.update` or a raw write. Logs, command output and unrelated raw response fields can still contain secrets.
+
+People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.

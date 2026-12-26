@@ -8,7 +8,7 @@ The **Portainer** session pane shows running containers, Compose stacks and Dock
 
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Portainer endpoint**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full URL. A bare hostname uses HTTPS on port 9443. Paste a Portainer access token (`ptr_…`) into **API key**. Use an account with access only to the environments and actions you want to share.
-3. Select **Test connection** to count the Docker environments the key can see. Before an endpoint is saved, this probe only dials public hosts, so it cannot be used to scan private, loopback, or single-label addresses. For a LAN or tailnet server, use **Save anyway** to add it, then **Test connection** in its settings, where the saved (Edit-only) connection may use a private host. If the test succeeds but shows no Docker environments, check the account’s access.
+3. Select **Test connection**. Pi Roam checks the Portainer version and counts the Docker environments the key can see. Draft tests only dial public addresses. For a LAN or tailnet server, select **Save anyway** when the draft test is refused, then run **Test connection** from the saved connection’s settings. The saved test requires **Edit**.
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends `X-API-Key` to the proxy in clear text. If you change the API URL, enter the key again.
 
@@ -40,8 +40,8 @@ People with **Edit** manage the connection, key and **Workflow guardrails**. Cha
 
 - New endpoints have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the host and make raw `GET` requests.
 - Turning off **Read-only mode** allows actions such as redeploying a stack.
-- Deleting a container, pruning images, running commands inside a container (`container.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**. Arbitrary in-container command execution is destructive-tier in both Portainer and Proxmox.
-- Clearing or replacing the API key, or changing the safety settings, aborts operations already in flight instead of letting them finish with the old credential or flags.
+- Deleting a container, pruning images, running commands inside a container (`container.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Clearing or replacing the API key, or changing the safety settings, stops further local requests and discards stale results. Inspect the service before retrying: it may already have accepted the last request.
 
 ## Run a workflow in Code Mode
 
@@ -52,7 +52,7 @@ Use `capabilities` to browse 42 workflows by family (`container`, `endpoint`, `i
 - For a Compose stack, `stack.pull_and_update` pulls images and redeploys the stack.
 - For a standalone container, `container.upgrade` pulls the image before stopping the original. If the original was stopped, the replacement stays stopped. If the replacement fails to start, the workflow attempts to restore the original. After a lost connection or an incomplete rollback, inspect the containers before retrying.
 
-For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of aggregate response bodies, a five-minute deadline, retry waits capped at 30 seconds, bounded query/body sizes).
+For other operations, see `request_help`. Use `request` for raw `/api` or Docker Engine proxy calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of retained response bodies, five minutes overall, at most 30 seconds per retry wait, and per-request query and body limits).
 
 ## Where the API key goes
 
