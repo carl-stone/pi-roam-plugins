@@ -1046,10 +1046,14 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	await user.keyboard("0{Tab}");
 	await screen.findByText("Enter a whole number from 1 to 60.");
 	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
-	await user.clear(minutes);
-	await user.keyboard("7{Enter}");
-	await waitFor(async () => assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7));
+	// Number inputs do not guarantee select() will clear the previous draft on every Chromium build.
+	minutes.focus();
+	assert.equal(document.activeElement === minutes, true);
+	fireEvent.change(minutes, { target: { value: "7" } });
 	await waitFor(() => assert.equal(minutes.value, "7"));
+	await user.keyboard("{Enter}");
+	await page.loaded();
+	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7);
 	assert.equal(minutes.hasAttribute("readonly"), false);
 	assert.ok(screen.getByRole("combobox", { name: /Refresh scale/ }));
 	await page.user.click(document.querySelector<HTMLElement>('[data-portainer-pref-filter="standalone"]')!);

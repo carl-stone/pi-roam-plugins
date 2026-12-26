@@ -788,8 +788,13 @@ it("discards cancelled edits and only replaces a webhook secret when sealing the
 			<StandaloneNotifyPane />
 		</>,
 	);
-	const showSettings = async () =>
-		page.user.click(await page.screen.findByRole("button", { name: "Open notify settings…" }));
+	const showSettings = async () => {
+		const trigger = await page.screen.findByRole("button", { name: "Open notify settings…" });
+		// Use keyboard activation in this phone draft case. The clear-log drawer case exercises pointer input.
+		trigger.focus();
+		assert.equal(document.activeElement, trigger);
+		await page.user.keyboard("{Enter}");
+	};
 	const urlField = () => page.screen.getByLabelText<HTMLInputElement>("HTTPS endpoint URL");
 	const secretField = () => page.screen.getByLabelText<HTMLInputElement>("HMAC signing secret (optional)");
 	const change = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
