@@ -38,7 +38,7 @@ In the session’s **Viewer** pane, choose **Send to Agent** to preview the curr
 
 ## Run an HTML scene offline
 
-Choose **Interactive** for `.html`, `.htm` or `.xhtml` files. Scripts and downloads are enabled, so open scenes you trust. Keep each scene and its assets in a dedicated folder. A scene can load relative stylesheets, ES modules, JSON, textures and meshes from that folder and its subfolders, as well as embedded assets. Links to files outside that tree are refused, even if you have access to them.
+Choose **Interactive** for `.html`, `.htm` or `.xhtml` files. Scripts and downloads are enabled, so open scenes you trust. Keep each scene and its assets in a dedicated folder. A scene can load relative stylesheets, ES modules, JSON, textures and meshes from that folder and its subfolders, as well as embedded assets. Relative files are limited to scene asset types such as web, data, image, font, media and mesh files. Dotfiles, secret-named files and other file types in that tree are refused, as are links to files outside that tree, even if you have access to them.
 
 Viewer provides `three@0.188.0` at any folder depth. Use this import map to load Three.js and its add-ons without a content delivery network or port forwarding:
 
