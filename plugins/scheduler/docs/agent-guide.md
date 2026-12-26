@@ -9,7 +9,7 @@ Inspect `api("rcarmo__scheduler")` in Code Mode. Use `rcarmo__scheduler__task__l
 Call `rcarmo__scheduler__task__make` with `name`, `conversation`, `executionKind: "agent"`, `prompt` and one schedule:
 
 - `kind: "once"` with an ISO `runAt` including an offset or `Z`.
-- `kind: "cron"` with five fields such as `cron: "0 9 * * 1-5"` and an IANA `timezone`.
+- `kind: "cron"` with five fields such as `cron: "0 9 * * 1-5"` and an IANA `timezone`. A repeated local minute fires only on its first occurrence.
 
 Verify the returned task and next run. Quiet hours can skip a one-shot permanently. A Pi owner manages scripts in the pane. Even if you can see commands and output in history, keep them private.
 

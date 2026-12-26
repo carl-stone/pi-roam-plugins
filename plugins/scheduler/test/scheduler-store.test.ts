@@ -28,6 +28,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { SchedulerService } from "../contract.ts";
+import { nextCronFireMs, parseCronExpression } from "../cron.ts";
 import { SessionSchedulerBridge } from "../own.ts";
 import { SchedulerStore } from "../store.ts";
 
@@ -95,6 +96,150 @@ it("accepts leap schedules, rejects proven impossibilities and repairs a legacy 
 		}
 	} finally {
 		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("fires a fall-back wall-clock time once, supports month/weekday names, and rejects malformed fields", () => {
+	// America/New_York falls back 2026-11-01: 01:30 occurs at 05:30Z (EDT) and 06:30Z (EST).
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "America/New_York", Date.parse("2026-11-01T04:00:00Z")),
+		Date.parse("2026-11-01T05:30:00Z"),
+	);
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "America/New_York", Date.parse("2026-11-01T05:30:00Z")),
+		Date.parse("2026-11-02T06:30:00Z"),
+	);
+	// Europe/Lisbon falls back 2026-10-25: 01:30 occurs at 00:30Z (WEST) and 01:30Z (WET).
+	assert.equal(
+		nextCronFireMs("30 1 * * *", "Europe/Lisbon", Date.parse("2026-10-25T00:30:00Z")),
+		Date.parse("2026-10-26T01:30:00Z"),
+	);
+	// A sub-hourly schedule also skips the repeated hour instead of double-firing each minute.
+	assert.equal(
+		nextCronFireMs("*/30 * * * *", "America/New_York", Date.parse("2026-11-01T05:30:00Z")),
+		Date.parse("2026-11-01T07:00:00Z"),
+	);
+
+	const named = parseCronExpression("0 9 * JAN MON");
+	assert.deepEqual([...named.months], [1]);
+	assert.deepEqual([...named.daysOfWeek], [1]);
+	const ranges = parseCronExpression("0 9 * jan-mar mon-fri");
+	assert.deepEqual([...ranges.months], [1, 2, 3]);
+	assert.deepEqual([...ranges.daysOfWeek], [1, 2, 3, 4, 5]);
+	assert.equal(
+		nextCronFireMs("0 9 * JAN MON", "UTC", Date.parse("2026-12-24T00:00:00Z")),
+		Date.parse("2027-01-04T09:00:00Z"),
+	);
+
+	for (const bad of [
+		"1-2-3 * * * *",
+		"1/2/3 * * * *",
+		"0 9 * FOO *",
+		"0 9 * * FUNDAY",
+		"0 9 5- * *",
+		"*/0 * * * *",
+		"1e1 * * * *",
+	]) {
+		assert.throws(() => parseCronExpression(bad), Error, bad);
+	}
+});
+
+it("reprojects a persisted second DST copy instead of dispatching it", async (test) => {
+	const dir = await mkdtemp(join(tmpdir(), "sched-dst-migration-"));
+	const filename = join(dir, "scheduler.sqlite");
+	const store = new SchedulerStore(filename);
+	const raw = new DatabaseSync(filename);
+	test.after(async () => {
+		raw.close();
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const task = store.createTask(
+		{
+			...cronTask,
+			session: testSession,
+			conversation: mainConv,
+			prompt: "Check",
+			enabled: true,
+			cron: "30 1 * * *",
+			timezone: "America/New_York",
+		},
+		Date.parse("2026-11-01T04:00:00Z"),
+	);
+	const repeated = Date.parse("2026-11-01T06:30:00Z");
+	raw.prepare("UPDATE scheduled_tasks SET next_run_ms = ? WHERE id = ?").run(repeated, task.id);
+	assert.deepEqual(store.claimDueTasks(repeated), { claimed: [], changed: true, issues: [] });
+	assert.equal(store.getTask(task.id)?.nextRunMs, Date.parse("2026-11-02T06:30:00Z"));
+});
+
+it("leases a script claim for at least its timeout and renews only for the lease holder", () => {
+	const store = new SchedulerStore(":memory:");
+	try {
+		const baseMs = Date.parse("2026-12-24T08:00:00Z");
+		const task = store.createTask(
+			{
+				name: "Long script",
+				session: testSession,
+				conversation: mainConv,
+				kind: "cron",
+				cron: "* * * * *",
+				timezone: "UTC",
+				executionKind: "script",
+				command: "sleep 3600",
+				timeoutSec: 3_600,
+			},
+			baseMs,
+		);
+		const claimMs = Date.parse("2026-12-24T08:01:00Z");
+		const [claimed] = store.claimDueTasks(claimMs).claimed;
+		assert.ok(claimed);
+		assert.equal(claimed.task.id, task.id);
+		assert.ok(claimed.leaseUntilMs >= claimMs + 3_600_000, "lease must cover the script timeout");
+		// The next minute's occurrence is due but must not be claimed while this run may still execute.
+		assert.deepEqual(store.claimDueTasks(claimMs + 61_000).claimed, []);
+		// Heartbeat renewal is fenced by the lease token and never shortens the lease.
+		assert.equal(store.renewLease(task.id, "not-the-holder", claimMs + 7_200_000), false);
+		assert.equal(store.renewLease(task.id, claimed.leaseToken, claimMs + 1_000), true);
+		assert.deepEqual(store.claimDueTasks(claimMs + 61_000).claimed, []);
+		assert.equal(store.renewLease(task.id, claimed.leaseToken, claimMs + 7_200_000), true);
+		assert.deepEqual(store.claimDueTasks(claimMs + 3_700_000).claimed, []);
+		// The claim limit bounds how many due tasks one tick can take.
+		assert.deepEqual(store.claimDueTasks(claimMs + 7_300_000, undefined, 0).claimed, []);
+		assert.equal(store.claimDueTasks(claimMs + 7_300_000, undefined, 1).claimed.length, 1);
+	} finally {
+		store.close();
+	}
+});
+
+it("does not claim a locally active task after its persisted lease expires", () => {
+	const store = new SchedulerStore(":memory:");
+	try {
+		const start = Date.parse("2026-12-26T00:00:00Z");
+		const make = (name: string) =>
+			store.createTask(
+				{
+					...cronTask,
+					name,
+					session: testSession,
+					conversation: mainConv,
+					prompt: "Check",
+					enabled: true,
+					cron: "* * * * *",
+					timezone: "UTC",
+				},
+				start,
+			);
+		const active = make("Active");
+		const claim = store.claimDueTasks(start + 60_000, 1);
+		assert.equal(claim.claimed[0]?.task.id, active.id);
+		const other = make("Other");
+		const next = store.claimDueTasks(start + 120_000, undefined, 2, [active.id]);
+		assert.deepEqual(
+			next.claimed.map((row) => row.task.id),
+			[other.id],
+		);
+	} finally {
+		store.close();
 	}
 });
 
