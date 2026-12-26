@@ -1,9 +1,11 @@
+// Portainer dashboard and settings in Chromium, with no Portainer API or worker.
+// catalogue-test: preferences
+
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import {
 	type MakeState,
 	PageView,
@@ -16,6 +18,7 @@ import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
+import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
 	EndpointKind,
@@ -196,13 +199,18 @@ function makeOverview(environmentId = 1): PortainerOverview {
 }
 
 function Page() {
-	return <PageView current page={usePageView()} />;
+	// The real view scrolls inside the shell's sized flex column.
+	return (
+		<main style={{ display: "flex", flexDirection: "column", height: "100dvh", minHeight: 0 }}>
+			<PageView current page={usePageView()} />
+		</main>
+	);
 }
 
 function StandalonePortainerPane() {
 	const route = useHostedRoute(portainerPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "640px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "640px" }}>
 			<PortainerSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -223,20 +231,7 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("scopes host cards, independent filters and one container stats panel to the selected Docker environment", async () => {
+it("scopes host cards, independent filters and one container stats panel to the selected Docker environment", async (t) => {
 	const summaryCell = standInValue<PortainerEndpointSummary>({
 		...SAMPLE_SUMMARY,
 		status: { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" },
@@ -270,7 +265,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	const environmentReading = Promise.withResolvers<void>();
 
 	const sharing = resourceSharing(testSession, ROOT_CONVERSATION);
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -401,6 +396,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<Page />);
 	const { screen, user } = page;
 	const metrics = () => {
@@ -451,7 +447,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.ok(screen.getByText("No matching stacks."));
 	await user.click(screen.getByRole("button", { name: "Collapse Compose stacks" }));
 	const expand = screen.getByRole("button", { name: "Expand Compose stacks" });
-	await user.unhover(expand);
+	await user.mouse.move({ x: 0, y: 0 });
 	await user.hover(expand);
 	assert.equal((await screen.findByRole("tooltip")).textContent, "Expand Compose stacks");
 	await user.click(expand);
@@ -682,13 +678,13 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.deepEqual(page.errors, []);
 });
 
-it("renders editable EndpointSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async () => {
+it("renders editable EndpointSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async (t) => {
 	const summaryCell = standInValue(SAMPLE_SUMMARY);
 	const configCell = standInValue(SAMPLE_CONFIG);
 	let stagedKeys = 0;
 	let lastConnectionKeyHandle: string | undefined;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -800,6 +796,7 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	page.render(
 		<div>
@@ -880,15 +877,16 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 	assert.deepEqual(page.errors, []);
 });
 
-it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async () => {
+it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async (t) => {
 	const lanHelp =
 		"Before saving, Portainer can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<PortainerEndpointInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
+			as: { person: ids.person("owner"), name: "Owner", owner: true },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -950,6 +948,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	page.render(
 		<PortainerEndpointMake
@@ -1043,12 +1042,13 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	});
 	assert.equal(minutes.value, "5");
 	assert.equal(minutes.step, "1");
-	fireEvent.change(minutes, { target: { value: "0" } });
-	fireEvent.blur(minutes);
-	assert.ok(screen.getByText("Enter a whole number from 1 to 60."));
-	fireEvent.change(minutes, { target: { value: "7" } });
-	minutes.focus();
-	await user.keyboard("{Enter}");
+	await user.clear(minutes);
+	await user.keyboard("0{Tab}");
+	await screen.findByText("Enter a whole number from 1 to 60.");
+	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
+	await user.clear(minutes);
+	await user.keyboard("7{Enter}");
+	await waitFor(async () => assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7));
 	await waitFor(() => assert.equal(minutes.value, "7"));
 	assert.equal(minutes.hasAttribute("readonly"), false);
 	assert.ok(screen.getByRole("combobox", { name: /Refresh scale/ }));

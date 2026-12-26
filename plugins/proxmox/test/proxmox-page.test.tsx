@@ -1,9 +1,11 @@
+// Proxmox dashboard and settings in Chromium, with no Proxmox API or worker.
+// catalogue-test: preferences
+
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import {
 	type MakeState,
 	PageView,
@@ -16,6 +18,7 @@ import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
+import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	ClusterKind,
 	ClusterView,
@@ -168,13 +171,18 @@ const SAMPLE_OVERVIEW: ProxmoxClusterOverview = {
 };
 
 function Page() {
-	return <PageView current page={usePageView()} />;
+	// The real view scrolls inside the shell's sized flex column.
+	return (
+		<main style={{ display: "flex", flexDirection: "column", height: "100dvh", minHeight: 0 }}>
+			<PageView current page={usePageView()} />
+		</main>
+	);
 }
 
 function StandaloneProxmoxPane() {
 	const route = useHostedRoute(proxmoxPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "640px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "640px" }}>
 			<ProxmoxSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -195,20 +203,7 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("filters resource cards independently, charts nodes and one guest, and switches inherited clusters", async () => {
+it("filters resource cards independently, charts nodes and one guest, and switches inherited clusters", async (t) => {
 	const summaryCell = standInValue<ProxmoxClusterSummary>({
 		...SAMPLE_SUMMARY,
 		status: { ...EMPTY_PROXMOX_HEALTH_STATUS, state: "unknown" },
@@ -245,7 +240,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		document.querySelector(`[data-proxmox-${kind}] [data-proxmox-series="${metric}"] svg path`);
 
 	const sharing = resourceSharing(testSession, ROOT_CONVERSATION);
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -386,6 +381,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<Page />);
 	const { screen, user } = page;
 	const metrics = () => {
@@ -682,13 +678,13 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	assert.deepEqual(page.errors, []);
 });
 
-it("renders editable ClusterSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async () => {
+it("renders editable ClusterSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async (t) => {
 	const summaryCell = standInValue(SAMPLE_SUMMARY);
 	const configCell = standInValue(SAMPLE_CONFIG);
 	let stagedTokens = 0;
 	let lastConnectionTokenHandle: string | undefined;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -808,6 +804,7 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	page.render(
 		<div>
@@ -894,15 +891,16 @@ it("renders editable ClusterSettings with Edit tick, surfaces refusals, and fall
 	assert.deepEqual(page.errors, []);
 });
 
-it("validates Cluster Make fields, tests the staged token, and wires Your preferences -> Proxmox", async () => {
+it("validates Cluster Make fields, tests the staged token, and wires Your preferences -> Proxmox", async (t) => {
 	const lanHelp =
 		"Before saving, Proxmox can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<ProxmoxClusterInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
+			as: { person: ids.person("owner"), name: "Owner", owner: true },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -967,6 +965,7 @@ it("validates Cluster Make fields, tests the staged token, and wires Your prefer
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	// 1. Verify ProxmoxClusterMake stages token secret and never places plaintext secret into MakeState input
 	page.render(
