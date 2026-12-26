@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.13] - 2026-12-26
+
+- Add an agent guide for `rcarmo.subscriptions:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.12] - 2026-12-26
 
 - Show progress while checking connected accounts before the list is available.

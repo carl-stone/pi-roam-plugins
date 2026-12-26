@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.7] - 2026-12-26
+
+- Add an agent guide for `rcarmo.systemmap:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.1.6] - 2026-12-26
 
 - **Send to Agent** checks the session’s Send permission and previews a fixed selection and revision. Reopen the preview after a revision change.

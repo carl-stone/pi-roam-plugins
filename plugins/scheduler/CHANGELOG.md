@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Add an agent guide for `rcarmo.scheduler:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading the Scheduler pane or its settings.
