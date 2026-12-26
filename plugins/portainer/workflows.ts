@@ -1013,7 +1013,7 @@ export function buildPortainerRequestHelpPayload() {
 			"Non-`GET` raw requests require both `readOnly: false` and `allowDestructive: true` on the target Portainer endpoint Thing.",
 			"Sequential batches preflight all items before sending any request and retry only `GET` requests on transient failures.",
 			"Batches are bounded overall: 32 MiB of aggregate response bodies, a 5-minute overall deadline, and retry waits capped at 30s each, regardless of per-item retry settings.",
-			"Query objects are limited to 16 KiB and request bodies to 1 MiB (serialized), with bounded nesting. Environment-variable values with secret-like names are scrubbed from workflow and raw-request results.",
+			"Query objects are limited to 16 KiB and request bodies to 1 MiB (serialized), with bounded nesting.",
 		],
 		examples,
 	};

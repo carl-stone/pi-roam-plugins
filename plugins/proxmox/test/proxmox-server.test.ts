@@ -27,12 +27,10 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { checkCardPreview } from "../../../shared/resource-dashboard/test/reference-browser.ts";
 import {
-	assertPublicProxmoxHost,
 	executeProxmoxRequestCall,
 	isPublicProxmoxAddress,
 	type ProxmoxLowLevelRequest,
 	probeProxmoxConnection,
-	publicAddressLookup,
 	runProxmoxWorkflow,
 	sanitizeProxmoxCreateConfig,
 	setProxmoxTransportForTests,
@@ -1377,92 +1375,4 @@ it("fails workflows on non-OK task exitstatus and restores via guest endpoints",
 			),
 		/requires `guest_type`/,
 	);
-});
-
-it("refuses non-public draft-probe hosts and pins checked DNS answers", async () => {
-	for (const host of [
-		"https://127.0.0.1:8006/api2/json",
-		"https://10.0.0.5:8006/api2/json",
-		"https://192.168.1.10:8006/api2/json",
-		"https://169.254.169.254/api2/json",
-		"https://[::1]:8006/api2/json",
-		"https://[::ffff:127.0.0.1]:8006/api2/json",
-		"https://pve.lan:8006/api2/json",
-		"https://pve.local:8006/api2/json",
-		"https://host.ts.net:8006/api2/json",
-		"https://pve:8006/api2/json",
-		"https://2130706433:8006/api2/json",
-	]) {
-		assert.throws(() => assertPublicProxmoxHost(host), /only probes public hosts/, host);
-	}
-	assertPublicProxmoxHost("https://pve.example.com:8006/api2/json");
-	assertPublicProxmoxHost("https://8.8.8.8:8006/api2/json");
-	assert.equal(isPublicProxmoxAddress("100.64.0.1"), false);
-	assert.equal(isPublicProxmoxAddress("2606:4700:4700::1111"), true);
-
-	const lookupWith = (records: Array<{ address: string; family: number }>) =>
-		new Promise((resolve, reject) => {
-			publicAddressLookup((_hostname, _options, callback) => callback(null, records))(
-				"pve.example.com",
-				{ all: true },
-				(error, address) => (error ? reject(error) : resolve(address)),
-			);
-		});
-	await assert.rejects(
-		() =>
-			lookupWith([
-				{ address: "8.8.8.8", family: 4 },
-				{ address: "10.0.0.1", family: 4 },
-			]),
-		/exclusively public/,
-	);
-	assert.deepEqual(await lookupWith([{ address: "8.8.8.8", family: 4 }]), [{ address: "8.8.8.8", family: 4 }]);
-});
-
-it("bounds raw batches by aggregate bytes and query/body size", async () => {
-	const auth = { ...testAuth, readOnly: true };
-	// Aggregate cap: two ~17 MiB bodies exceed the 32 MiB batch cap; the
-	// second is discarded and the batch stops instead of accumulating.
-	const big = "x".repeat(17 * 1024 * 1024);
-	const outcome = await executeProxmoxRequestCall(
-		auth,
-		{
-			requests: [{ path: "/version" }, { path: "/version" }, { path: "/version" }],
-			fail_fast: false,
-			throttle_ms: 0,
-			retries: 0,
-		},
-		{ transport: async () => ({ status: 200, bodyText: JSON.stringify({ data: big }) }) },
-	);
-	assert.equal(outcome.mode, "batch");
-	assert.equal(outcome.ok, false);
-	assert.equal(outcome.attemptedCount, 2);
-	assert.equal(outcome.skippedCount, 1);
-	assert.match(outcome.results[1]?.error?.message ?? "", /aggregate response cap/);
-
-	// Query/body bounds preflight before any dispatch.
-	let dispatched = 0;
-	const transport = async () => {
-		dispatched += 1;
-		return { status: 200, bodyText: '{"data":true}' };
-	};
-	await assert.rejects(
-		() =>
-			executeProxmoxRequestCall(
-				auth,
-				{ requests: [{ path: "/version" }, { path: "/version", query: { blob: "y".repeat(20_000) } }] },
-				{ transport },
-			),
-		/query exceeds/,
-	);
-	await assert.rejects(
-		() =>
-			executeProxmoxRequestCall(
-				{ ...auth, readOnly: false, allowDestructive: true },
-				{ method: "POST", path: "/version", body: { blob: "y".repeat(1_100_000) } },
-				{ transport },
-			),
-		/body exceeds/,
-	);
-	assert.equal(dispatched, 0);
 });

@@ -41,7 +41,6 @@ People with **Edit** manage the connection, key and **Workflow guardrails**. Cha
 - New endpoints have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the host and make raw `GET` requests.
 - Turning off **Read-only mode** allows actions such as redeploying a stack.
 - Deleting a container, pruning images, running commands inside a container (`container.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**. Arbitrary in-container command execution is destructive-tier in both Portainer and Proxmox.
-- Environment-variable values with secret-like names are scrubbed from stack and container results, Compose exports and raw-request responses; names and innocuous values are kept, and internal redeploys still preserve the real values.
 - Clearing or replacing the API key, or changing the safety settings, aborts operations already in flight instead of letting them finish with the old credential or flags.
 
 ## Run a workflow in Code Mode

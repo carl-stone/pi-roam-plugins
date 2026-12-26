@@ -397,106 +397,6 @@ function redactJson(value: JsonValue, redact: (text: string) => string): JsonVal
 	return value;
 }
 
-/**
- * Name-aware environment-secret scrubbing for values leaving the server.
- * Stack `Env` ({name,value}[]), container `Config.Env` ("NAME=value"[]), and
- * Compose exports carried secret values verbatim to any `Use` holder; only
- * the Portainer API key was redacted. Values whose variable name looks
- * secret-bearing are replaced, names and innocuous values (TZ, PATH, …) are
- * kept. Applied at the return boundary only — internal callers (stack
- * update preserving Env, container upgrade preserving Config) still see the
- * real values and never write placeholders back.
- */
-const SENSITIVE_ENV_SEGMENTS = new Set([
-	"APIKEY",
-	"AUTH",
-	"BEARER",
-	"CERTIFICATE",
-	"COOKIE",
-	"CREDENTIAL",
-	"CREDENTIALS",
-	"DSN",
-	"ENCRYPTION",
-	"JWT",
-	"KEY",
-	"PASSWD",
-	"PASSWORD",
-	"PRIVATE",
-	"PWD",
-	"SECRET",
-	"SECRETKEY",
-	"SESSION",
-	"SIGNING",
-	"TOKEN",
-]);
-
-export function isSensitiveEnvName(name: string): boolean {
-	const upper = name.trim().toUpperCase();
-	if (upper === "DATABASE_URL" || upper.endsWith("_DATABASE_URL") || upper.includes("CONNECTION_STRING")) return true;
-	return upper.split(/[^A-Z0-9]+/).some((segment) => SENSITIVE_ENV_SEGMENTS.has(segment));
-}
-
-function scrubEnvEntry(entry: string): string {
-	const eq = entry.indexOf("=");
-	if (eq <= 0) return entry;
-	const name = entry.slice(0, eq);
-	return isSensitiveEnvName(name) ? `${name}=[REDACTED]` : entry;
-}
-
-const SENSITIVE_VALUE_KEYS =
-	/^(?:password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|authorization)$/i;
-const ENV_CONTAINER_KEYS = new Set(["env", "environment"]);
-
-/** Deep-clone `value` with secret-like environment values scrubbed. */
-export function scrubPortainerEnvSecrets<T>(value: T): T {
-	if (value === null || typeof value !== "object") return value;
-	const clone = JSON.parse(JSON.stringify(value)) as unknown;
-	const stack: unknown[] = [clone];
-	while (stack.length > 0) {
-		const node = stack.pop();
-		if (node === null || typeof node !== "object") continue;
-		if (Array.isArray(node)) {
-			for (const child of node) stack.push(child);
-			continue;
-		}
-		const record = node as Record<string, unknown>;
-		for (const [key, child] of Object.entries(record)) {
-			if (ENV_CONTAINER_KEYS.has(key.toLowerCase())) {
-				if (Array.isArray(child)) {
-					record[key] = child.map((entry) => {
-						if (typeof entry === "string") return scrubEnvEntry(entry);
-						if (entry !== null && typeof entry === "object") {
-							const pair = entry as Record<string, unknown>;
-							const name =
-								typeof pair.name === "string" ? pair.name : typeof pair.Name === "string" ? pair.Name : "";
-							if (name && isSensitiveEnvName(name)) {
-								if ("value" in pair) pair.value = "[REDACTED]";
-								if ("Value" in pair) pair.Value = "[REDACTED]";
-							}
-							return pair;
-						}
-						return entry;
-					});
-					continue;
-				}
-				if (child !== null && typeof child === "object") {
-					const map = child as Record<string, unknown>;
-					for (const [envName, envValue] of Object.entries(map)) {
-						if (typeof envValue === "string" && isSensitiveEnvName(envName)) map[envName] = "[REDACTED]";
-					}
-					continue;
-				}
-			}
-			if (typeof child === "string" && child && SENSITIVE_VALUE_KEYS.test(key)) {
-				record[key] = "[REDACTED]";
-				continue;
-			}
-			stack.push(child);
-		}
-	}
-	return clone as T;
-}
-
 function assertRawRequestAllowed(config: PortainerAuthConfig, method: PortainerApiMethod): void {
 	if (method === "GET") return;
 	if (config.readOnly !== false) {
@@ -637,7 +537,7 @@ export async function requestPortainerApi(
 	},
 ): Promise<PortainerSingleResponse> {
 	const { rawBytes: _rawBytes, ...publicResponse } = await requestPortainerApiInternal(config, request, options);
-	return { ...publicResponse, body: scrubPortainerEnvSecrets(publicResponse.body) };
+	return publicResponse;
 }
 
 export async function executePortainerRequestCall(
@@ -1420,7 +1320,7 @@ function buildContainerComposeService(container: JsonRecord): string {
 	pushYamlList(
 		lines,
 		"environment",
-		env.map((entry) => yamlScalar(scrubEnvEntry(entry))),
+		env.map((entry) => yamlScalar(entry)),
 	);
 
 	return `${lines.join("\n")}\n`;
@@ -2373,7 +2273,7 @@ export async function runPortainerWorkflow(
 		workflow,
 		...(endpointId !== undefined ? { endpointId } : {}),
 		summary: formatWorkflowSummary(workflow, endpointId),
-		result: redactJson(scrubPortainerEnvSecrets((result ?? null) as JsonValue), redact),
+		result: redactJson((result ?? null) as JsonValue, redact),
 	});
 
 	switch (workflow) {
