@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { Hydra } from "./contract.ts";
 import { HydraIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
+import { contributeHydraPane } from "./pane-web.tsx";
 import { validOrigin } from "./relay.ts";
 
 function Status({ held }: ThingSettingsProps<typeof Hydra, readonly ["status", "paired"]>) {
@@ -127,7 +128,8 @@ function Pairing({ mode, pair }: { mode: string; pair: NonNullable<SetupProps["h
 		</Stack>
 	);
 }
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
+	contributeHydraPane(host, self);
 	thingPage(self, Hydra, {
 		title: messages.message("title"),
 		icon: HydraIcon,

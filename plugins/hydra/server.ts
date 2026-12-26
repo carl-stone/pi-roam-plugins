@@ -28,6 +28,7 @@ import {
 	machineGone,
 	machineStatus,
 } from "@earendil-works/pi-roam/v1/server/environments";
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra } from "./contract.ts";
@@ -35,6 +36,7 @@ import { forgetSlot, makeSlot } from "./grants.ts";
 import { directory, invite, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { Targets } from "./own.ts";
+import { HydraPanePreference, HydraTimeframePreference } from "./pane-contract.ts";
 import { hydraPlugin } from "./plugin.ts";
 
 async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
@@ -53,7 +55,8 @@ const Pairing = hydraPlugin.local("pairing", {
 });
 const allowed = allow({});
 const denied = deny("Hydra access denied", messages.message("denied"));
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
+	self.contribute(Preferences, [HydraPanePreference, HydraTimeframePreference]);
 	host.serve(Parent, (_params, self) => ({
 		path: self.derive([self.registry(ServerRuntime)], ([runtime]) => directory(runtime.dataDir)),
 	}));
