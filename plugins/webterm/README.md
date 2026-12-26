@@ -8,7 +8,7 @@ Open **Ghostty** from a session’s **+** menu to run a shell below the conversa
 
 To open the pane from the command palette, choose **Open Ghostty pane**. Select **New** to start a shell on the session’s local or SSH machine. You need **Use** access to that machine. Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells.
 
-A session can run up to 12 Ghostty terminals. Use **New Ghostty terminal** in the command palette to add one. Select a window from the list on the right. In narrow panes a dropdown appears when you have more than one window.
+A session can run up to 12 Ghostty terminals. Use **New Ghostty terminal** in the command palette to add one. Select a window from the list. In narrow panes a dropdown appears when you have more than one window. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
 
 Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
 
@@ -22,7 +22,7 @@ Only one browser tab at a time controls input and terminal size. If another tab 
 
 With focus in the pane, press `Mod+F` (`Cmd+F` or `Ctrl+F`) or choose **Find in Ghostty**. Search covers the screen and up to 5,000 lines of scrollback. Use **Aa** to match case, **Word** for whole words or `.*` for linear-time regular expressions. Press `Enter` (↑) or `Shift+Enter` (↓) to move between matches and `Esc` to close the search bar.
 
-If your shell marks prompts with `OSC 133`, choose **Previous terminal prompt** or **Next terminal prompt** in the command palette. The footer shows progress when programs send `OSC 7501` or `OSC 9;4`.
+If your shell marks prompts with `OSC 133`, choose **Previous terminal prompt** or **Next terminal prompt** in the command palette. The window controls show progress when programs send `OSC 7501` or `OSC 9;4`.
 
 A 🔔 beside a window marks an unread bell. Select the window to clear it. Webterm counts standalone `BEL` characters and ignores those that end an OSC sequence.
 
@@ -52,7 +52,7 @@ Use `rcarmo__webterm__pane__open` to show the pane without starting a shell, or 
 
 ## Share a terminal reference
 
-Choose **Send to Agent** in the status bar to preview the window number and terminal ID. You can also highlight text in the terminal before opening the preview. It includes the excerpt only when Ghostty can identify the selection as fully visible. Selections reaching the top or bottom row can extend into scrollback, so they are omitted. The preview does not fetch terminal output, include working directories or send commands. Check the preview for secrets before sending. You need permission to send to the session; sharing does not take control of the shell.
+Choose **Send to Agent** in the window controls to preview the window number and terminal ID. You can also highlight text in the terminal before opening the preview. It includes the excerpt only when Ghostty can identify the selection as fully visible. Selections reaching the top or bottom row can extend into scrollback, so they are omitted. The preview does not fetch terminal output, include working directories or send commands. Check the preview for secrets before sending. You need permission to send to the session; sharing does not take control of the shell.
 
 ## Where terminal output goes
 

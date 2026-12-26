@@ -101,6 +101,8 @@ Double-click the handle to restore automatic sizing. With the handle focused, us
 
 ## Drop files or paste images into a terminal
 
+Turn on **Use horizontal terminal tabs** to put the window list above the terminal in both the built-in **Terminals** pane and **Ghostty**. The built-in pane keeps its compact switcher on phones.
+
 Turn on **Enable file drop and clipboard image paste in terminals**. Drop files or paste an image into a connected session terminal. PowerToys saves the files in the session’s uploads folder and inserts paths quoted for a POSIX shell or PowerShell. You can check the command before pressing `Enter`.
 
 The session must show a single machine, and you need **Use** access to it. If the destination is unclear, upload through **Files** on the intended machine.

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.20] - 2026-12-26
+
+- Add **Use horizontal terminal tabs** to put the windows above the output in Terminals and Ghostty. The native Terminals switcher stays on phones.
+
 ## [0.7.19] - 2026-12-26
 
 - Keep saved models visible in the allowlist when their provider is unavailable on Pi Roam 1.12.

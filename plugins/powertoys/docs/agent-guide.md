@@ -12,4 +12,4 @@ Compare `durationMs`, `status`, `modelCalls`, `toolCalls` and `subagentRuns`. A 
 
 Call `rcarmo__powertoys__system_metrics({})` for a live sample. Compare CPU, memory pressure, I/O and event loop delay over the affected period when possible. A later sample cannot establish what caused a past delay. The host can differ from the project’s machine.
 
-The System sidebar is for owners. Personal preview options and model filters have no agent controls. Filtering a model picker does not change model permissions.
+The System sidebar is for owners. Personal preview options, model filters and horizontal terminal tabs have no agent controls. Filtering a model picker does not change model permissions.
