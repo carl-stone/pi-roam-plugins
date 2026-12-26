@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.8] - 2026-12-26
+
+- Feb 29 schedules now find their next firing up to eight years ahead instead of being stored enabled with no next run. Impossible dates such as Apr 31 or Feb 30, and schedules whose quiet hours cover every firing, are rejected when created or changed. Tasks already stuck enabled with no next run are repaired on the next scheduler pass, or disabled if they can never fire.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading the Scheduler pane or its settings.

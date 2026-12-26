@@ -26,7 +26,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { SchedulerService } from "../contract.ts";
-import { isInQuietHours, nextCronFireMs, parseCronExpression } from "../cron.ts";
+import { assertCronDatePossible, isInQuietHours, nextCronFireMs, parseCronExpression } from "../cron.ts";
 import { SessionSchedulerBridge } from "../own.ts";
 import { SchedulerStore } from "../store.ts";
 
@@ -45,6 +45,80 @@ it("evaluates 5-field cron expressions in IANA timezones and skips overnight qui
 
 	const next = nextCronFireMs("0 * * * *", "UTC", lateUtc, { start: "23:00", end: "07:00" });
 	assert.equal(next, Date.parse("2026-12-25T07:00:00Z"));
+});
+
+it("finds Feb 29 years ahead, rejects impossible dates, and repairs stuck legacy tasks", async () => {
+	// More than 366 days out, and across the non-leap century year 2100.
+	assert.equal(
+		nextCronFireMs("0 0 29 2 *", "UTC", Date.parse("2027-03-01T00:00:00Z")),
+		Date.parse("2028-02-29T00:00:00Z"),
+	);
+	assert.equal(
+		nextCronFireMs("0 0 29 2 *", "UTC", Date.parse("2096-03-01T00:00:00Z")),
+		Date.parse("2104-02-29T00:00:00Z"),
+	);
+	assert.equal(nextCronFireMs("0 0 31 4 *", "UTC", Date.parse("2027-01-01T00:00:00Z")), null);
+	for (const impossible of ["0 0 31 4 *", "0 0 30 2 *", "0 0 31 4,6,9,11 *"])
+		assert.throws(() => assertCronDatePossible(impossible), /can never fire/);
+	// Feb 29 exists in leap years; a restricted weekday fires on its own.
+	assertCronDatePossible("0 0 29 2 *");
+	assertCronDatePossible("0 0 31 4 1");
+
+	const dir = await mkdtemp(join(tmpdir(), "sched-leap-"));
+	try {
+		const dbFile = join(dir, "scheduler.sqlite");
+		const store = new SchedulerStore(dbFile);
+		try {
+			const base = {
+				name: "Leap",
+				session: testSession,
+				conversation: mainConv,
+				kind: "cron" as const,
+				timezone: "UTC",
+				prompt: "Check.",
+			};
+			const nowMs = Date.parse("2027-03-01T00:00:00Z");
+			const leap = store.createTask({ ...base, cron: "0 0 29 2 *" }, nowMs);
+			assert.equal(leap.enabled, true);
+			assert.equal(leap.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
+			// Impossible dates are rejected even when created disabled, as are
+			// schedules whose quiet hours cover every firing.
+			assert.throws(() => store.createTask({ ...base, cron: "0 0 31 4 *" }, nowMs), /can never fire/);
+			assert.throws(
+				() => store.createTask({ ...base, cron: "0 0 31 4 *", enabled: false }, nowMs),
+				/can never fire/,
+			);
+			assert.throws(
+				() => store.createTask({ ...base, cron: "0 0 * * *", quietHours: { start: "23:00", end: "07:00" } }, nowMs),
+				/can never fire/,
+			);
+			assert.throws(() => store.updateTask({ id: leap.id, cron: "0 0 30 2 *" }, nowMs), /can never fire/);
+			assert.equal(store.getTask(leap.id)?.cron, "0 0 29 2 *");
+
+			// Legacy rows stored enabled with a null next run: Feb 29 is
+			// repaired on the next claim pass, an impossible date disables.
+			const raw = new DatabaseSync(dbFile);
+			raw.exec(`UPDATE scheduled_tasks SET next_run_ms = NULL WHERE id = '${leap.id}';`);
+			raw.close();
+			assert.deepEqual(store.claimDueTasks(nowMs), []);
+			assert.equal(store.getTask(leap.id)?.nextRunMs, Date.parse("2028-02-29T00:00:00Z"));
+			const rawAgain = new DatabaseSync(dbFile);
+			rawAgain.exec(`UPDATE scheduled_tasks SET cron = '0 0 31 4 *', next_run_ms = NULL WHERE id = '${leap.id}';`);
+			rawAgain.close();
+			assert.deepEqual(store.claimDueTasks(nowMs), []);
+			const stuck = store.getTask(leap.id);
+			assert.equal(stuck?.enabled, false);
+			assert.equal(stuck?.nextRunMs, null);
+			// Renaming or disabling the legacy task stays possible; enabling
+			// it again is rejected.
+			assert.equal(store.updateTask({ id: leap.id, name: "Renamed" }, nowMs).name, "Renamed");
+			assert.throws(() => store.setEnabled(leap.id, true, nowMs), /can never fire/);
+		} finally {
+			store.close();
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });
 
 it("migrates v1 SQLite schemas in-place, persists global defaults, and enforces atomic lease claims", async () => {

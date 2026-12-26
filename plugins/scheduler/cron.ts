@@ -82,6 +82,27 @@ export function parseCronExpression(expression: string): ParsedCron {
 	};
 }
 
+// February counts as 29 days: leap years make Feb 29 possible, Feb 30 never is.
+const DAYS_IN_MONTH: readonly number[] = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Rejects expressions whose day-of-month can never occur in the selected
+ * months (e.g. Apr 31, Feb 30). With both DOM and DOW restricted, POSIX OR
+ * semantics let the weekday fire on its own, so those stay valid.
+ */
+export function assertCronDatePossible(expression: string): void {
+	const cron = parseCronExpression(expression);
+	if (cron.domWildcard || !cron.dowWildcard) return;
+	const possible = [...cron.months].some((month) =>
+		[...cron.daysOfMonth].some((day) => day <= DAYS_IN_MONTH[month - 1]!),
+	);
+	if (!possible) {
+		throw new Error(
+			`Cron expression "${expression}" can never fire: that day of month does not exist in the selected month(s).`,
+		);
+	}
+}
+
 export function isValidIanaTimezone(tz: string): boolean {
 	if (!tz || typeof tz !== "string") return false;
 	try {
@@ -206,7 +227,10 @@ function matchesCronDay(cron: ParsedCron, day: number, weekday: number): boolean
 
 /**
  * Computes the next firing epoch timestamp strictly after `afterMs` in `timeZone`,
- * skipping quiet-hour windows when configured. Searches up to 366 days ahead.
+ * skipping quiet-hour windows when configured. Searches up to eight years ahead,
+ * so Feb 29 is always reachable, including across a non-leap century year
+ * (2096 to 2104). Returns null only when no firing exists in that horizon,
+ * e.g. an impossible date or quiet hours covering every match.
  */
 export function nextCronFireMs(
 	expression: string,
@@ -218,14 +242,30 @@ export function nextCronFireMs(
 		throw new Error(`Invalid IANA timezone "${timeZone}"`);
 	}
 	const cron = parseCronExpression(expression);
+	let quietStartMin: number | null = null;
+	let quietEndMin: number | null = null;
 	if (quiet?.start && quiet?.end) {
-		parseClockHhMm(quiet.start);
-		parseClockHhMm(quiet.end);
+		quietStartMin = parseClockHhMm(quiet.start);
+		quietEndMin = parseClockHhMm(quiet.end);
+		if (quietStartMin === quietEndMin) {
+			quietStartMin = null;
+			quietEndMin = null;
+		}
 	}
+	const inQuiet = (hour: number, minute: number): boolean => {
+		if (quietStartMin === null || quietEndMin === null) return false;
+		const nowMin = hour * 60 + minute;
+		return quietStartMin < quietEndMin
+			? nowMin >= quietStartMin && nowMin < quietEndMin
+			: nowMin >= quietStartMin || nowMin < quietEndMin;
+	};
+	const sortedMinutes = [...cron.minutes].sort((a, b) => a - b);
+	const sortedHours = [...cron.hours].sort((a, b) => a - b);
 
 	const MINUTE_MS = 60_000;
 	let candidateMs = (Math.floor(afterMs / MINUTE_MS) + 1) * MINUTE_MS;
-	const maxMs = candidateMs + 366 * 24 * 60 * MINUTE_MS;
+	// 8 * 366 days covers any eight calendar years, leap days included.
+	const maxMs = candidateMs + 8 * 366 * 24 * 60 * MINUTE_MS;
 
 	while (candidateMs <= maxMs) {
 		const p = getZonedParts(candidateMs, timeZone);
@@ -239,15 +279,35 @@ export function nextCronFireMs(
 			continue;
 		}
 		if (!cron.hours.has(p.hour)) {
-			candidateMs += (60 - p.minute) * MINUTE_MS;
+			// Jump to the next matching hour. A DST shift can make the epoch
+			// jump land on a different wall hour and skip a match, so only
+			// take it when it lands exactly on the target hour.
+			const nextHour = sortedHours.find((hour) => hour > p.hour) ?? sortedHours[0]!;
+			const deltaMs = ((nextHour > p.hour ? nextHour - p.hour : 24 - p.hour + nextHour) * 60 - p.minute) * MINUTE_MS;
+			const jumpedMs = candidateMs + deltaMs;
+			const jumped = getZonedParts(jumpedMs, timeZone);
+			candidateMs =
+				jumped.hour === nextHour && jumped.minute === 0 ? jumpedMs : candidateMs + (60 - p.minute) * MINUTE_MS;
 			continue;
 		}
 		if (!cron.minutes.has(p.minute)) {
-			candidateMs += MINUTE_MS;
+			const nextMinute = sortedMinutes.find((minute) => minute > p.minute);
+			candidateMs += (nextMinute === undefined ? 60 - p.minute : nextMinute - p.minute) * MINUTE_MS;
 			continue;
 		}
-		if (quiet && isInQuietHours(candidateMs, timeZone, quiet)) {
-			candidateMs += MINUTE_MS;
+		if (quietEndMin !== null && inQuiet(p.hour, p.minute)) {
+			// Jump to the end of the quiet window instead of stepping minute by
+			// minute for years. A DST shift can make the epoch jump overshoot the
+			// wall-clock end and skip a match, so only take it when it lands
+			// exactly on the end or still inside the window.
+			let deltaMin = quietEndMin - (p.hour * 60 + p.minute);
+			if (deltaMin <= 0) deltaMin += 24 * 60;
+			const jumpedMs = candidateMs + deltaMin * MINUTE_MS;
+			const jumped = getZonedParts(jumpedMs, timeZone);
+			candidateMs =
+				inQuiet(jumped.hour, jumped.minute) || jumped.hour * 60 + jumped.minute === quietEndMin
+					? jumpedMs
+					: candidateMs + MINUTE_MS;
 			continue;
 		}
 		return candidateMs;

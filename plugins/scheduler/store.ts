@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { type SessionId, uuidv7 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import {
+	assertCronDatePossible,
 	DEFAULT_SCHEDULER_SYSTEM_PROMPT,
 	DEFAULT_SCRIPT_TIMEOUT_SEC,
 	defaultSystemTimezone,
@@ -159,6 +160,22 @@ function parseRunAtMs(runAt: string | undefined): number {
 		throw new Error(`Invalid ISO timestamp for runAt: "${runAt}"`);
 	}
 	return Math.floor(parsed);
+}
+
+/**
+ * Next firing for a cron task being created or changed, rejecting schedules
+ * that can never fire (impossible dates, quiet hours covering every match)
+ * instead of storing them enabled with a null next run.
+ */
+function validatedNextCronMs(cron: string, timezone: string, nowMs: number, quietHours: QuietHours | null): number {
+	assertCronDatePossible(cron);
+	const next = nextCronFireMs(cron, timezone, nowMs, quietHours);
+	if (next === null) {
+		throw new Error(
+			`Cron expression "${cron}" can never fire with these quiet hours. Adjust the schedule or the quiet hours.`,
+		);
+	}
+	return next;
 }
 
 function bodyRequired(kind: TaskExecutionKind): Error {
@@ -419,8 +436,10 @@ export class SchedulerStore {
 		if (input.kind === "cron") {
 			if (!input.cron?.trim()) throw new Error("Cron task requires a `cron` expression.");
 			cron = input.cron.trim();
-			parseCronExpression(cron);
-			nextRunMs = enabled ? nextCronFireMs(cron, timezone, nowMs, input.quietHours ?? null) : null;
+			// Validate even when created disabled, so a never-firing schedule
+			// is rejected up front rather than on a later enable.
+			const next = validatedNextCronMs(cron, timezone, nowMs, input.quietHours ?? null);
+			nextRunMs = enabled ? next : null;
 		} else {
 			runAtMs = parseRunAtMs(input.runAt);
 			nextRunMs = enabled ? runAtMs : null;
@@ -526,8 +545,19 @@ export class SchedulerStore {
 		if (existing.kind === "cron") {
 			if (input.cron !== undefined) cron = input.cron.trim();
 			if (!cron) throw new Error("Cron task requires a `cron` expression.");
-			parseCronExpression(cron);
-			nextRunMs = enabled ? nextCronFireMs(cron, timezone, nowMs, quietHours) : null;
+			const scheduleChanged =
+				cron !== existing.cron ||
+				timezone !== existing.timezone ||
+				JSON.stringify(quietHours) !== JSON.stringify(existing.quietHours);
+			if (enabled || scheduleChanged) {
+				const next = validatedNextCronMs(cron, timezone, nowMs, quietHours);
+				nextRunMs = enabled ? next : null;
+			} else {
+				// Disabling (or renaming) a legacy never-firing task stays
+				// possible; only enabling or changing its schedule validates.
+				parseCronExpression(cron);
+				nextRunMs = null;
+			}
 		} else {
 			if (input.runAt !== undefined) runAtMs = parseRunAtMs(input.runAt);
 			nextRunMs = enabled && runAtMs !== null ? runAtMs : null;
@@ -581,6 +611,37 @@ export class SchedulerStore {
 	claimDueTasks(nowMs = Date.now(), leaseMs = DEFAULT_LEASE_MS): ClaimedDueTask[] {
 		this.#db.exec("BEGIN IMMEDIATE;");
 		try {
+			// Repair enabled cron tasks stored with a null next run (created
+			// under the old 366-day horizon, e.g. Feb 29 over a year out):
+			// recompute the next firing, or disable a schedule that can
+			// never fire instead of leaving it enabled and stuck.
+			const stuckRows = this.#db
+				.prepare(
+					`SELECT * FROM scheduled_tasks
+					 WHERE enabled = 1 AND kind = 'cron' AND cron IS NOT NULL
+					   AND next_run_ms IS NULL
+					   AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
+					 ORDER BY created_at_ms ASC
+					 LIMIT 16`,
+				)
+				.all(nowMs) as unknown as TaskRow[];
+			for (const row of stuckRows) {
+				const task = rowToTask(row);
+				let nextRunMs: number | null = null;
+				try {
+					nextRunMs = nextCronFireMs(task.cron!, task.timezone, nowMs, task.quietHours);
+				} catch {
+					nextRunMs = null;
+				}
+				this.#db
+					.prepare(
+						`UPDATE scheduled_tasks SET enabled = ?, next_run_ms = ?,
+							updated_at_ms = MAX(updated_at_ms + 1, ?)
+						 WHERE id = ? AND next_run_ms IS NULL`,
+					)
+					.run(nextRunMs === null ? 0 : 1, nextRunMs, nowMs, task.id);
+			}
+
 			const dueRows = this.#db
 				.prepare(
 					`SELECT * FROM scheduled_tasks
@@ -604,7 +665,10 @@ export class SchedulerStore {
 					task.kind === "cron" && task.cron
 						? nextCronFireMs(task.cron, task.timezone, nowMs, task.quietHours)
 						: null;
-				const nextEnabled = task.kind === "cron" ? 1 : 0;
+				// A cron task with no future firing (legacy impossible date or
+				// quiet hours covering every match) disables itself rather
+				// than staying enabled with a null next run.
+				const nextEnabled = task.kind === "cron" && nextRunMs !== null ? 1 : 0;
 
 				this.#db
 					.prepare(

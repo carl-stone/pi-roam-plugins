@@ -9,7 +9,7 @@ Schedule an agent prompt or shell script from **+ → Scheduler** in a session. 
 The pane and global defaults require Pi owner access. Open **Scheduler** in the target conversation, choose **New task** and enter a name.
 
 1. Choose **Agent prompt** or **Shell script** and enter the prompt or command. Switching modes requires a fresh prompt or command.
-2. For **Cron**, enter five fields (`min hour dom month dow`), for example `0 9 * * 1-5` for 09:00 on weekdays. You can also use `@hourly`, `@daily`, `@weekly` or `@monthly`. For **One-shot**, enter an ISO timestamp with an offset or `Z` in **Run at (ISO)**.
+2. For **Cron**, enter five fields (`min hour dom month dow`), for example `0 9 * * 1-5` for 09:00 on weekdays. You can also use `@hourly`, `@daily`, `@weekly` or `@monthly`. Dates that never occur, such as Apr 31, are rejected; Feb 29 schedules wait for the next leap year. For **One-shot**, enter an ISO timestamp with an offset or `Z` in **Run at (ISO)**.
 3. Check **IANA timezone** for cron and quiet hours. Set both **Quiet start** and **Quiet end** to skip runs during that interval. A one-off run skipped during quiet hours does not run later.
 4. Select **Schedule**. Switch between **This session** and **All sessions** to check the next run and recent results.
 
