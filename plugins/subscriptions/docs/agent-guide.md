@@ -14,6 +14,8 @@ Distinguish `windows[].usedPercent` from `allowances[].remainingPercent`. Give e
 
 For `openai`, `usage` is null. Direct the person to [ChatGPT usage](https://chatgpt.com/settings/usage) and remind them to check the browser account. Only `openai-codex` reports Codex limits here.
 
+Radius checks billing only at this Pi’s configured gateway. If the sign-in belongs to another gateway, ask the owner to sign in again in Pi.
+
 For `mistral`, the `API month` window is the monthly API allowance, not a balance or Vibe usage. The beta endpoint can refuse an inference key.
 
 `rcarmo__subscriptions__pane__open({})` shows the owner’s meters. **Send to Agent** previews only the active provider’s quota percentages. The plugin cannot buy credit or change plans.

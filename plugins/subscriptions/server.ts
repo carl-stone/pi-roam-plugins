@@ -266,12 +266,8 @@ async function resolveAccount(
 		...identity,
 		provider,
 		token,
-		gatewayUrl:
-			typeof payload?.gatewayUrl === "string"
-				? payload.gatewayUrl
-				: typeof payload?.gateway === "string"
-					? payload.gateway
-					: undefined,
+		gatewayUrl: typeof payload?.gatewayUrl === "string" ? payload.gatewayUrl : undefined,
+		gateway: typeof payload?.gateway === "string" ? payload.gateway : undefined,
 	};
 }
 
