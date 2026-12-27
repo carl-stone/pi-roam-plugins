@@ -5,13 +5,15 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type LinkPreview, LinkPreviewsPreference, LocalImagesPreference, PowertoysLinkPreviews } from "./contract.ts";
 import styles from "./link-previews.module.css";
-import { LocalFiles, localPathChecks, localPaths } from "./local-images.tsx";
+import { LocalFiles, type LocalPath, localPathChecks, localPaths, sameLocalPath } from "./local-images.tsx";
 import { PreviewTooltip } from "./preview-tooltip.tsx";
 import { previewUrl } from "./preview-url.ts";
 
 // Pi has a replaceable answer footer, but no equivalent for ordinary people's messages.
 // Share one read-only row observer without replacing either renderer or its copy actions.
 const ROW = '[data-transcript-user="own"], [data-transcript-user="person"], [data-transcript-answer="final"]';
+const CHAT_PANEL = '[data-coding-strip-body="transcript"]';
+const HIDDEN_CHAT = `${CHAT_PANEL}[hidden]`;
 const MAX_LINKS = 3;
 const EMPTY = [] as const;
 
@@ -54,16 +56,19 @@ export function rowLinks(row: Element): string[] {
 	return [...links];
 }
 
-type Target = { row: Element; id: number; links: string[]; files: HTMLButtonElement[]; height?: number };
+type Target = { row: Element; id: number; links: string[]; files: LocalPath[]; height?: number };
 // Discover only newly mounted rows and rescan changed ones (virtualisation, edited messages and completed answers).
 function watchRows(update: (targets: Target[]) => void, remote: boolean, local: boolean) {
 	const tracked = new Map<Element, Target>();
 	const visible = new Set<Element>();
+	const hidden = new Map<Element, Element>();
 	const checks = localPathChecks();
 	function onChipPress(event: MouseEvent) {
 		const button = event.target instanceof Element ? event.target.closest("button") : null;
 		const row = button?.closest("[data-transcript-answer]");
-		if (row && button && tracked.get(row)?.files.includes(button)) checks.press(row, button);
+		const path = row && tracked.get(row)?.files.find((file) => file.button === button);
+		if (row && path) checks.press(row, path);
+		else checks.clear();
 	}
 	let serial = 0;
 	let changed = false;
@@ -74,10 +79,28 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 	}
 	function scan(row: Element) {
 		const previous = tracked.get(row);
-		if (!previous || !visible.has(row)) return;
-		const links = remote ? rowLinks(row) : [];
-		const files = local ? localPaths(row, checks) : [];
-		if (!previous.height && previous.links.join("\n") === links.join("\n") && !files.length && !previous.files.length)
+		if (!previous) return;
+		const panel = row.closest(HIDDEN_CHAT);
+		if (panel) {
+			// Keep the same mounted viewport rows in the phone's hidden Chat, without copying their previews.
+			visible.delete(row);
+			if (previous.links.length || previous.files.length || !intersection) hidden.set(row, panel);
+		}
+		const shown = !panel && visible.has(row);
+		if (!shown && !hidden.has(row)) return;
+		const foundLinks = remote ? rowLinks(row) : [];
+		const foundFiles = local ? localPaths(row, checks) : [];
+		// While Chat is hidden, discard removed or unavailable previews without admitting new ones.
+		const links = shown ? foundLinks : previous.links.filter((link) => foundLinks.includes(link));
+		const files = shown
+			? foundFiles
+			: previous.files.flatMap((file) => foundFiles.find((found) => checks.continues(file, found)) ?? []);
+		if (
+			!previous.height &&
+			previous.links.join("\n") === links.join("\n") &&
+			previous.files.length === files.length &&
+			previous.files.every((file, i) => sameLocalPath(file, files[i]))
+		)
 			return;
 		tracked.set(row, { row, id: previous.id, links, files });
 		changed = true;
@@ -88,13 +111,20 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 			: new IntersectionObserver((entries) => {
 					for (const { target, isIntersecting } of entries) {
 						if (!tracked.has(target)) continue;
+						if (target.closest(HIDDEN_CHAT)) {
+							// Check current pane visibility, including when a queued observation still says visible.
+							scan(target);
+							continue;
+						}
 						if (isIntersecting) {
+							hidden.delete(target);
 							visible.add(target);
 							scan(target);
 						} else {
 							visible.delete(target);
-							// Retain the measured row height to avoid scroll jumps, not the file bytes or holds.
 							const old = tracked.get(target);
+							hidden.delete(target);
+							// Retain the measured row height to avoid scroll jumps, not the file bytes or holds.
 							if (old && (old.links.length || old.files.length)) {
 								const group = target.querySelector<HTMLElement>(":scope > [data-powertoys-previews]");
 								tracked.set(target, {
@@ -122,8 +152,14 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 	const observer = new MutationObserver((records) => {
 		checks.refresh();
 		const dirty = new Set<Element>();
+		const reopened = new Set<Element>();
 		for (const record of records) {
 			const target = record.target instanceof Element ? record.target : record.target.parentElement;
+			if (record.attributeName === "hidden" && target?.matches(CHAT_PANEL)) {
+				if (!target.hasAttribute("hidden")) reopened.add(target);
+				else if (!intersection)
+					for (const row of tracked.keys()) if (row.closest(CHAT_PANEL) === target) dirty.add(row);
+			}
 			if (target?.closest("[data-powertoys-previews]")) continue;
 			if (
 				record.type === "childList" &&
@@ -143,14 +179,36 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 				for (const child of node.querySelectorAll(ROW)) watch(child);
 			}
 		}
-		if (records.some((record) => record.removedNodes.length || record.type === "attributes"))
+		if (
+			records.some(
+				({ removedNodes, attributeName }) =>
+					removedNodes.length ||
+					attributeName === "data-transcript-answer" ||
+					attributeName === "data-transcript-user",
+			)
+		)
 			for (const row of tracked.keys()) {
 				if (row.isConnected && row.matches(ROW) && row.closest("[data-transcript]")) continue;
 				intersection?.unobserve(row);
 				visible.delete(row);
+				hidden.delete(row);
 				tracked.delete(row);
 				changed = true;
 			}
+		// A retained row can still be outside the viewport when Chat returns. Get a fresh report even
+		// if the intersection stayed false; recheck only rows the hidden panel already held.
+		if (reopened.size)
+			for (const [row, panel] of hidden)
+				if (reopened.has(panel)) {
+					if (intersection) {
+						intersection.unobserve(row);
+						intersection.observe(row);
+					} else {
+						hidden.delete(row);
+						visible.add(row);
+						dirty.add(row);
+					}
+				}
 		for (const row of dirty) scan(row);
 		flush();
 	});
@@ -158,7 +216,16 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 		subtree: true,
 		childList: true,
 		characterData: true,
-		attributeFilter: ["href", "data-pending", "data-transcript-answer", "data-transcript-user", "data-mention-look"],
+		attributeFilter: [
+			"href",
+			"hidden",
+			"data-pending",
+			"data-transcript-answer",
+			"data-transcript-user",
+			"data-mention-look",
+			"data-mention-open",
+			"data-mention-unavailable",
+		],
 	});
 	if (local) document.body.addEventListener("click", onChipPress, true);
 	for (const row of document.querySelectorAll(ROW)) watch(row);
@@ -167,8 +234,10 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 		if (local) document.body.removeEventListener("click", onChipPress, true);
 		observer.disconnect();
 		intersection?.disconnect();
+		checks.clear();
 		tracked.clear();
 		visible.clear();
+		hidden.clear();
 	};
 }
 

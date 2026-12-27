@@ -19,41 +19,78 @@ function label(button: HTMLButtonElement) {
 	return button.querySelector('[data-file-chip="name"]')?.textContent?.trim() ?? "";
 }
 const FILE_BUTTON = 'button[data-mention-open="pi.files.file"]';
+const CHECK_WINDOW_MS = 30_000;
+
+export type LocalPath = { readonly button: HTMLButtonElement; readonly name: string; readonly written: string };
+
+type PathNames = Pick<LocalPath, "name" | "written">;
+
+function namesMatch(a: PathNames, b: PathNames) {
+	return a.name === b.name && a.written === b.written;
+}
+
+export function sameLocalPath(a: LocalPath, b: LocalPath | undefined) {
+	return b !== undefined && a.button === b.button && namesMatch(a, b);
+}
+
+function pathOf(button: HTMLButtonElement): LocalPath {
+	return { button, name: label(button), written: said(button) };
+}
 
 // A checked answer path swaps its button for a native quick-look button. A known mention also has
 // quick look, but its label need not name that file in the working folder. Only carry eligibility
 // across the exact slot of a previously accepted path chip after a press, never by name alone.
 export function localPathChecks() {
-	const checked = new WeakMap<HTMLButtonElement, { row: Element; written: string }>();
+	const checked = new WeakMap<HTMLButtonElement, { row: Element; path: PathNames }>();
+	const replacements = new WeakMap<HTMLButtonElement, HTMLButtonElement>();
 	let pressed:
 		| {
-				button: HTMLButtonElement;
+				path: LocalPath;
 				row: Element;
-				written: string;
 				parent: Element;
 				before: ChildNode | null;
 				after: ChildNode | null;
 		  }
 		| undefined;
+	let expiry: ReturnType<typeof setTimeout> | undefined;
+	function clear() {
+		clearTimeout(expiry);
+		expiry = undefined;
+		pressed = undefined;
+	}
 	return {
-		press(row: Element, button: HTMLButtonElement) {
+		clear,
+		press(row: Element, path: LocalPath) {
+			clear();
+			const { button } = path;
 			const parent = button.parentElement;
-			pressed =
-				parent && !button.hasAttribute("data-mention-look")
-					? {
-							button,
-							row,
-							written: said(button),
-							parent,
-							before: button.previousSibling,
-							after: button.nextSibling,
-						}
-					: undefined;
+			if (!parent || button.hasAttribute("data-mention-look") || !namesMatch(path, pathOf(button))) return;
+			pressed = {
+				path,
+				row,
+				parent,
+				before: button.previousSibling,
+				after: button.nextSibling,
+			};
+			expiry = setTimeout(clear, CHECK_WINDOW_MS);
 		},
 		refresh() {
-			if (!pressed || (pressed.button.isConnected && !pressed.button.hasAttribute("data-mention-look"))) return;
-			const { row, written, parent, before, after } = pressed;
-			pressed = undefined;
+			if (!pressed) return;
+			const { path, row, parent, before, after } = pressed;
+			const { button } = path;
+			if (
+				!row.isConnected ||
+				row.hasAttribute("data-pending") ||
+				button.querySelector("[data-mention-unavailable]")
+			) {
+				clear();
+				return;
+			}
+			if (button.isConnected && !button.hasAttribute("data-mention-look")) {
+				if (button.parentElement !== parent || !namesMatch(path, pathOf(button))) clear();
+				return;
+			}
+			clear();
 			const next = before === null ? parent.firstChild : before.nextSibling;
 			if (
 				(!before || before.parentNode === parent) &&
@@ -62,13 +99,21 @@ export function localPathChecks() {
 				next.nextSibling === after &&
 				next.closest("[data-transcript-answer]") === row &&
 				next.matches(`${FILE_BUTTON}[data-mention-look]`) &&
-				said(next) === written
-			)
-				checked.set(next, { row, written });
+				namesMatch(path, pathOf(next))
+			) {
+				checked.set(next, { row, path: { name: path.name, written: path.written } });
+				replacements.set(button, next);
+			}
 		},
-		allows(row: Element, button: HTMLButtonElement) {
-			const previous = checked.get(button);
-			return previous?.row === row && previous.written === said(button);
+		allows(row: Element, path: LocalPath) {
+			const previous = checked.get(path.button);
+			return previous?.row === row && namesMatch(previous.path, path);
+		},
+		continues(previous: LocalPath, current: LocalPath) {
+			return (
+				namesMatch(previous, current) &&
+				(previous.button === current.button || replacements.get(previous.button) === current.button)
+			);
 		},
 	};
 }
@@ -76,19 +121,19 @@ export function localPathChecks() {
 export function localPaths(row: Element, checks: ReturnType<typeof localPathChecks>) {
 	const answer = row.hasAttribute("data-transcript-answer");
 	if (row.hasAttribute("data-pending") || (answer && !row.querySelector("[data-transcript-answer-foot]"))) return [];
-	const files = new Map<string, HTMLButtonElement>();
+	const files = new Map<string, LocalPath>();
 	const selector = `${answer ? "[data-transcript-markdown]" : "p"} ${FILE_BUTTON}`;
 	for (const button of row.querySelectorAll<HTMLButtonElement>(selector)) {
-		const path = label(button);
+		const path = pathOf(button);
 		if (
-			(!answer || !button.hasAttribute("data-mention-look") || checks.allows(row, button)) &&
+			(!answer || !button.hasAttribute("data-mention-look") || checks.allows(row, path)) &&
 			!button.closest(
 				"blockquote,pre,[data-transcript-quoted],[data-transcript-drawn],[data-transcript-agent-output]",
 			) &&
 			!button.querySelector("[data-mention-unavailable]") &&
-			/\.(png|jpe?g|webp)$/i.test(path)
+			/\.(png|jpe?g|webp)$/i.test(path.name)
 		)
-			files.set(said(button), button);
+			files.set(path.written, path);
 		if (files.size === 3) break;
 	}
 	return [...files.values()];
@@ -97,7 +142,7 @@ function said(button: HTMLButtonElement) {
 	return button.querySelector('[data-file-chip="said"]')?.textContent?.slice(1) ?? label(button);
 }
 
-export function LocalFiles({ row, files }: { row: Element; files: HTMLButtonElement[] }) {
+export function LocalFiles({ row, files }: { row: Element; files: LocalPath[] }) {
 	const reader = useRegistry(MentionTypes)?.get("pi.files.file")?.value.page.pathReader;
 	const session = row.closest<HTMLElement>("[data-coding-session],[data-transcript-session]");
 	const id = session?.dataset.codingSession ?? session?.dataset.transcriptSession;
@@ -127,7 +172,7 @@ export function LocalFiles({ row, files }: { row: Element; files: HTMLButtonElem
 		/>
 	);
 }
-type RowFiles = { session: SessionId; conversation: ConversationKey; files: HTMLButtonElement[] };
+type RowFiles = { session: SessionId; conversation: ConversationKey; files: LocalPath[] };
 // An upload can be on a different machine. Read just this committed message as
 // the reader, and use its stored subjects, never a guess based on a short label.
 function SentFiles({ session, conversation, entry, files }: RowFiles & { entry: EntryRecord["id"] }) {
@@ -154,7 +199,7 @@ function SentFiles({ session, conversation, entry, files }: RowFiles & { entry: 
 		return () => controller.abort();
 	}, [entry, reader]);
 	return reader && subjects ? (
-		<FileList session={session} files={files} resolve={(button) => subjects.get(said(button))} />
+		<FileList session={session} files={files} resolve={(chip) => subjects.get(chip.written)} />
 	) : null;
 }
 function ResolvedFiles({
@@ -167,7 +212,7 @@ function ResolvedFiles({
 	return (
 		<>
 			<Reader where={{ workspace: session, session, conversation }} report={report} />
-			<FileList session={session} files={files} resolve={(button) => reading?.place(label(button))?.subject} />
+			<FileList session={session} files={files} resolve={(chip) => reading?.place(chip.name)?.subject} />
 		</>
 	);
 }
@@ -177,14 +222,13 @@ function FileList({
 	resolve,
 }: {
 	session: SessionId;
-	files: HTMLButtonElement[];
-	resolve: (button: HTMLButtonElement) => unknown;
+	files: LocalPath[];
+	resolve: (chip: LocalPath) => unknown;
 }) {
 	return (
 		<>
-			{files.map((button) => {
-				const path = said(button);
-				const file = resolve(button);
+			{files.map((chip) => {
+				const file = resolve(chip);
 				if (
 					!file ||
 					typeof file !== "object" ||
@@ -197,11 +241,11 @@ function FileList({
 					return null;
 				return (
 					<LocalImage
-						key={JSON.stringify([file.machine, file.path, path])}
+						key={JSON.stringify([file.machine, file.path, chip.written])}
 						session={session}
 						machine={file.machine as MachineId}
 						path={file.path}
-						button={button}
+						chip={chip}
 					/>
 				);
 			})}
@@ -213,12 +257,12 @@ function LocalImage({
 	session,
 	machine,
 	path,
-	button,
+	chip,
 }: {
 	session: SessionId;
 	machine: MachineId;
 	path: string;
-	button: HTMLButtonElement;
+	chip: LocalPath;
 }) {
 	const hold = useHeld(Files, { workspace: session, machine }, EMPTY);
 	const files = hold.kind === "ready" ? hold.held.plain : undefined;
@@ -275,10 +319,23 @@ function LocalImage({
 	return preview && files ? (
 		<PreviewTooltip
 			image={preview.metadata}
-			title={path.split(/[\\/]/).at(-1) || label(button)}
+			title={path.split(/[\\/]/).at(-1) || chip.name}
 			trigger={
-				<button type="button" className={styles.local} onClick={() => button.click()}>
-					<img src={preview.src} alt={label(button)} onError={() => setPreview(undefined)} />
+				<button
+					type="button"
+					className={styles.local}
+					onClick={() => {
+						const { button } = chip;
+						if (
+							button.isConnected &&
+							button.matches(FILE_BUTTON) &&
+							!button.querySelector("[data-mention-unavailable]") &&
+							namesMatch(chip, pathOf(button))
+						)
+							button.click();
+					}}
+				>
+					<img src={preview.src} alt={chip.name} onError={() => setPreview(undefined)} />
 				</button>
 			}
 		/>

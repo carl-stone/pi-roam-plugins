@@ -83,11 +83,57 @@ async function press(browser: Browser, key: "Tab" | "PageDown" | "PageUp") {
 	await browser.call("Input.dispatchKeyEvent", { ...fields, type: "keyUp" });
 }
 
+const afterPaint = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))";
+const fileViewer = '[data-files-viewer][role="dialog"]';
+const chat = '[data-coding-strip-body="transcript"]';
+
+type PreviewFrame = {
+	rowsConnected: boolean[];
+	connected: boolean[];
+	same: boolean[];
+	images: { src: string; x: number; y: number; width: number; height: number; paintable: boolean }[];
+	links: string[];
+};
+
+async function tap(browser: Browser, selector: string) {
+	await browser.settled(selector);
+	const { x, y, width, height } = await browser.box(selector);
+	await browser.call("Input.dispatchTouchEvent", {
+		type: "touchStart",
+		touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
+	});
+	await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+function recordPreviews(browser: Browser, groups: string[], relativeToGroup = false) {
+	return browser.evaluate<PreviewFrame>(`(() => {
+		const groups = ${JSON.stringify(groups)};
+		const images = () => [...document.querySelectorAll(groups.map(g => g + ' img').join(','))];
+		const original = images();
+		const rows = groups.map(g => document.querySelector(g).parentElement);
+		window.readPreviews = () => ({
+			rowsConnected: rows.map(row => row.isConnected),
+			connected: original.map(img => img.isConnected),
+			same: images().map((img, i) => img === original[i]),
+			images: images().map(img => {
+				const box = img.getBoundingClientRect();
+				const row = ${relativeToGroup} ? img.closest('[data-powertoys-previews]').getBoundingClientRect() : undefined;
+				const viewport = img.closest('[data-transcript-scroller]').getBoundingClientRect();
+				return { src: img.currentSrc, x: box.x - (row?.x ?? 0), y: box.y - (row?.y ?? 0),
+					width: box.width, height: box.height,
+					paintable: box.bottom > viewport.top && box.top < viewport.bottom &&
+						img.complete && img.naturalWidth > 0 && img.checkVisibility({opacityProperty: true, visibilityProperty: true}) };
+			}),
+			links: [...document.querySelectorAll(groups.map(g => g + ' a').join(','))].map(a => a.href),
+		});
+		return window.readPreviews();
+	})()`);
+}
+
 async function checkAnswerQuickLook(browser: Browser, phone: boolean) {
 	const row = '[data-transcript-answer="final"]';
 	const group = `${row} > [data-powertoys-previews]`;
 	const thumbnail = `${group} > button:has(img[alt="local.jpg"])`;
-	const viewer = '[data-files-viewer][role="dialog"]';
 	const chips = `${row} [data-transcript-markdown] button[data-mention-open="pi.files.file"]`;
 	const chip = (name: string) => `[...document.querySelectorAll(${JSON.stringify(chips)})].find(
 		button => button.querySelector('[data-file-chip="name"]')?.textContent === ${JSON.stringify(name)})`;
@@ -100,48 +146,89 @@ async function checkAnswerQuickLook(browser: Browser, phone: boolean) {
 		false,
 		"an existing mention must not preview an unrelated file that shares its label",
 	);
-	const before = await browser.evaluate(`(() => {
-		const group = ${JSON.stringify(group)};
-		const images = () => [...document.querySelectorAll(group + ' img')];
-		const original = images();
-		window.readAnswerPreviews = () => ({
-			connected: original.map(img => img.isConnected),
-			same: images().map((img, i) => img === original[i]),
-			images: images().map(img => {
-				const { x, y, width, height } = img.getBoundingClientRect();
-				return { src: img.currentSrc, x, y, width, height,
-					paintable: img.complete && img.naturalWidth > 0 && img.checkVisibility({opacityProperty: true, visibilityProperty: true}) };
-			}),
-			links: [...document.querySelectorAll(group + ' a')].map(a => a.href),
-		});
-		return window.readAnswerPreviews();
-	})()`);
+	const before = await recordPreviews(browser, [group]);
+	const pathBefore = await browser.evaluate("location.pathname");
 	for (let visit = 0; visit < 2; visit++) {
-		if (phone) {
-			const { x, y, width, height } = await browser.box(thumbnail);
-			await browser.call("Input.dispatchTouchEvent", {
-				type: "touchStart",
-				touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
-			});
-			await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-		} else {
-			await browser.click(thumbnail);
-		}
-		await browser.settled(viewer);
+		if (phone) await tap(browser, thumbnail);
+		else await browser.click(thumbnail);
+		await browser.settled(fileViewer);
 		await browser.wait(`${chip("local.jpg")}?.hasAttribute('data-mention-look')`);
-		assert.equal(
-			await browser.evaluate(`!!${select("[data-files-pane-file]")}`),
-			false,
-			"opens quick look, not a tab",
-		);
-		const whileOpen = await browser.evaluate("window.readAnswerPreviews()");
+		assert.equal(await browser.evaluate("location.pathname"), pathBefore, "opens quick look without changing tabs");
+		const whileOpen = await browser.evaluate("window.readPreviews()");
 		await browser.escape();
-		await browser.wait(`!${select(viewer)}`);
-		const after = await browser.evaluate("window.readAnswerPreviews()");
+		await browser.wait(`!${select(fileViewer)}`);
+		const after = await browser.evaluate("window.readPreviews()");
 		assert.deepEqual(whileOpen, before, "resolving the answer's file chip does not remove or reflow its previews");
 		assert.deepEqual(after, before, "closing quick look leaves the answer previews in place without reloading");
 	}
-	await browser.evaluate("delete window.readAnswerPreviews");
+	await browser.evaluate("delete window.readPreviews");
+}
+
+async function checkPhoneFileReturn(browser: Browser, file: string, thumbnail: string) {
+	const groups = [
+		'[data-transcript-user="own"] > [data-powertoys-previews]',
+		'[data-transcript-answer="final"] > [data-powertoys-previews]',
+	];
+	await browser.evaluate(`(() => {
+		const thumb = ${select(thumbnail)};
+		const scroller = thumb.closest('[data-transcript-scroller]');
+		scroller.scrollTop += thumb.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 100;
+	})()`);
+	await browser.evaluate(afterPaint);
+	// File tabs can change the host's scroll position; compare the images within their original preview groups.
+	const before = await recordPreviews(browser, groups, true);
+	assert.equal(before.images.length, 5);
+	assert.ok(before.images.every((image) => image.paintable && image.width > 0 && image.height > 0));
+	// A resize in the same mobile layout may wrap previews, but must not reload the visible images.
+	await browser.size({ ...PHONE, width: 430 });
+	await browser.wait("innerWidth === 430");
+	await browser.evaluate(afterPaint);
+	const widened = await browser.evaluate<PreviewFrame>("window.readPreviews()");
+	assert.deepEqual(widened.same, before.same);
+	assert.deepEqual(
+		widened.images.map((image) => image.src),
+		before.images.map((image) => image.src),
+	);
+	await browser.size(PHONE);
+	await browser.wait(`innerWidth === ${PHONE.width}`);
+	await browser.evaluate(afterPaint);
+	assert.deepEqual(await browser.evaluate("window.readPreviews()"), before);
+
+	await tap(browser, thumbnail);
+	await browser.settled(fileViewer);
+	assert.deepEqual(await browser.evaluate("window.readPreviews()"), before, "quick look keeps both rows in place");
+	await tap(browser, "[data-files-viewer-open]");
+	await browser.wait(
+		`${select("[data-files-pane-file]")}?.getAttribute('data-files-pane-file') === ${JSON.stringify(file)}`,
+	);
+	await browser.wait(`${select(chat)}?.hidden`);
+	await browser.evaluate(afterPaint);
+	const whileHidden = await browser.evaluate<PreviewFrame>("window.readPreviews()");
+	assert.deepEqual(whileHidden.rowsConnected, [true, true], "the host hides Chat without remounting its rows");
+	await browser.evaluate(`(() => {
+		const panel = ${select(chat)};
+		window.firstChatFrame = new Promise(resolve => {
+			const observer = new MutationObserver(() => {
+				if (panel.hidden) return;
+				observer.disconnect();
+				requestAnimationFrame(() => resolve(window.readPreviews()));
+			});
+			observer.observe(panel, {attributes: true, attributeFilter: ['hidden']});
+		});
+	})()`);
+	await browser.back();
+	const firstFrame = await browser.evaluate<PreviewFrame>("window.firstChatFrame");
+	assert.deepEqual(
+		firstFrame,
+		before,
+		"both preview rows are ready at their original positions in the first Chat frame",
+	);
+	assert.deepEqual(
+		whileHidden.connected,
+		before.connected,
+		"neither row loses its live previews while Chat is hidden",
+	);
+	await browser.evaluate("delete window.firstChatFrame; delete window.readPreviews");
 }
 
 async function checkPageDetails(browser: Browser, cover: string, mode: string) {
@@ -480,6 +567,7 @@ it(
 			);
 			// The initial answer chip checks its path on first press, then becomes a native quick-look chip.
 			await checkAnswerQuickLook(browser, true);
+			await checkPhoneFileReturn(browser, file, sentThumbnail);
 			await browser.size(DESKTOP);
 			await browser.colorScheme("light");
 			await browser.reload();
@@ -490,6 +578,31 @@ it(
 			await browser.click("[data-files-viewer-open]");
 			await browser.wait(
 				`document.querySelector('[data-files-pane-file]')?.getAttribute('data-files-pane-file') === ${JSON.stringify(file)}`,
+			);
+			const sentImage = `${sentButton}?.querySelector('img')`;
+			const sentSource = await browser.evaluate<string>(`${sentImage}.currentSrc`);
+			const scroller = select("[data-transcript-scroller]");
+			await admin.root(async (c) => {
+				const feed = await c.get(AgentConversation, { session, conversation: ROOT_CONVERSATION });
+				assert.ok(feed.submit);
+				// The host caps the height of each message bubble, so use several messages to fill the scroller.
+				for (let i = 0; i < 4; i++)
+					await feed.submit(
+						{
+							parts: ["A later line of text in the Chat timeline.\n".repeat(40)],
+							to: "people",
+							whenBusy: "followUp",
+							requestId: `scroll-away-from-previews-${i}`,
+						},
+						c,
+					);
+			}, ctx);
+			await browser.wait(`${scroller}.scrollHeight - ${scroller}.clientHeight > ${DESKTOP.height}`);
+			await browser.evaluate(`${scroller}.scrollTop = ${scroller}.scrollHeight`);
+			await browser.wait(`!${sentButton}`);
+			await browser.evaluate(`${scroller}.scrollTop = 0`);
+			await browser.wait(
+				`${sentImage}?.naturalWidth === 84 && ${sentImage}.currentSrc !== ${JSON.stringify(sentSource)}`,
 			);
 			await toggle(LocalImagesPreference, false);
 			await browser.wait(`${remote}.length > 0 && ${local}.length === 0`);

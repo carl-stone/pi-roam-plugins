@@ -3,6 +3,7 @@
 ## [0.7.21] - 2026-12-27
 
 - Keep local image thumbnails and adjacent previews in place when opening and closing quick look from an answer.
+- Keep visible Chat previews in place when returning from a file tab on a phone.
 
 ## [0.7.20] - 2026-12-26
 
