@@ -8,7 +8,9 @@ Inspect `api("rcarmo__webterm")` in Code Mode. `rcarmo__webterm__pane__open({})`
 
 ## Work in the intended window
 
-Agent terminal operations require Work on the machine.
+Agent terminal operations require Work on the machine. If a window disappears or access changes, list the windows again and confirm the intended ID. Never substitute another shell by window number or recency.
+
+A pane opened for an unavailable ID waits for a person to choose a window. Only a person can use **Resume here** or **Take over**. Read-only viewers leave the driver in control. A loss of session Read or the required machine access disconnects the viewer without ending the shell.
 
 1. Call `rcarmo__webterm__terminal__list({})`. Match the machine, window number and working folder. Pass the window’s `id` as `terminal`. For a requested new shell, use `rcarmo__webterm__terminal__open({})` to start at the conversation’s location. Pass `machine` to choose another machine and optionally pass `cwd`; without `cwd` a different machine starts in its own home folder. The target must provide native kept terminals. An optional `command` runs immediately.
 2. Get permission before capturing scrollback with `rcarmo__webterm__terminal__read({ terminal })`. Pass the returned byte `cursor` on the next read. Redact secrets before sharing.
@@ -20,4 +22,4 @@ Ghostty keeps at most 12 ended windows per session. Older ended windows disappea
 
 ## Upload files
 
-File upload is a person-only Ghostty action. Use **Upload files to Ghostty…**, drop files or paste an image into a running terminal with Use on its machine. A batch can contain up to eight files, 16 MiB per file and 32 MiB in total. It saves files under that session’s uploads folder on the terminal’s machine. POSIX receives quoted paths without `Enter`. On Windows the person can choose **Copy quoted paths** for PowerShell; Ghostty sends no input.
+File upload is a person-only Ghostty action. Use **Upload files to Ghostty…**, drop files or paste an image into a running terminal with Use on its machine. A batch can contain up to eight files, 16 MiB per file and 32 MiB in total. It saves files under that session’s uploads folder on the terminal’s machine. Only the same connected POSIX driver inserts quoted paths, without `Enter`. Disconnecting or switching windows cancels the pane’s upload request. On Windows the person can choose **Copy quoted paths** for PowerShell; Ghostty sends no input.

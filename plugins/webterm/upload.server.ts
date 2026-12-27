@@ -125,6 +125,7 @@ export async function saveWebtermUploads(
 			if (!result.ok) throw invalid("args", `Failed saving Webterm upload: ${result.error.message}`);
 			saved.push(target);
 		}
+		ctx.abortSignal?.throwIfAborted();
 		return paths;
 	} catch (error) {
 		// Roll back only writes reported successful and only if the directory still resolves as before.

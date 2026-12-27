@@ -271,7 +271,7 @@
     },
     "plugins/webterm": {
       "name": "@rcarmo/pi-roam-plugin-webterm",
-      "version": "0.1.10",
+      "version": "0.1.11",
       "dependencies": {
         "bidi-js": "^1.0.3",
         "ghostty-web": "github:rcarmo/ghostty-web#4e13ee951fa2415d2c95a934e55384818950156b",

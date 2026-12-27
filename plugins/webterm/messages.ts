@@ -54,6 +54,8 @@ export const messages = webtermPlugin.messages({
 		pausedBanner: "Terminal is active in another tab or window.",
 		resumeHere: "Resume here",
 		takeOver: "Take over",
+		missingWindow: "This terminal is no longer available.",
+		chooseWindow: "Select a terminal",
 		emptyHeading: "Open a Ghostty terminal",
 		emptyDetail: "Start a persistent shell in this session.",
 		searchPlaceholder: "Search scrollback…",

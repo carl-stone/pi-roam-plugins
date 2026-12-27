@@ -222,6 +222,7 @@ export const WebtermService = webtermPlugin.remote("service", {
 				paths: arr(str()),
 				quotedText: str(),
 				inserted: bool(),
+				pasteAllowed: opt(bool()),
 			}),
 		),
 		closeTerminal: method(
