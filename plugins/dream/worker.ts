@@ -1,10 +1,10 @@
 // Worker facet for `rcarmo.dream`: records session turn activity signals for AutoDream
-// and exposes `rcarmo__dream` Code Mode tools (`notes__query`, `notes__get`, `status`, `run`, `index__rebuild`, `pane__open`, `pane__close`).
+// and exposes `rcarmo__dream` Code Mode tools (`notes__query`, `notes__get`, `status`, `pane__open`, `pane__close`).
+// Configure/rebuild/run are owner-only (pane), not agent tools.
 
 import {
 	arr,
 	BACKGROUND_CONTEXT,
-	bool,
 	contribute,
 	defineFacet,
 	int,
@@ -23,7 +23,7 @@ import {
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool, HarnessPlugins, Shows } from "@earendil-works/pi-roam/v1/worker/harness";
-import { DreamChunkCitationSchema, DreamRunRecordSchema, DreamService, DreamStatusSchema } from "./contract.ts";
+import { DreamChunkCitationSchema, DreamService, DreamStatusSchema } from "./contract.ts";
 import { dreamPlugin } from "./plugin.ts";
 
 function extractAssistantText(msg: AssistantMessage): string {
@@ -47,7 +47,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const queryTool = defineTool({
 			name: "rcarmo__dream__notes__query",
 			description:
-				"Search the derived SQLite FTS5 Markdown memory index and return revision-cited line spans (`{ chunkId, sourceRevision, path, startLine, endLine, text }`). Fails closed (`source_stale`) if a matched file changed on disk since indexing.",
+				"Search the derived SQLite FTS5 Markdown memory index and return revision-cited line spans (`{ chunkId, sourceRevision, path, startLine, endLine, text }`). Omits matches whose source revision no longer agrees with the file on disk.",
 			parameters: obj({
 				query: str({ min: 1, max: 400 }),
 				limit: opt(int({ min: 1, max: 50 })),
@@ -103,41 +103,6 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 				answered(await chord(async (ctx) => (await ctx.get(DreamService, {})).status({}, ctx), context)),
 		});
 
-		const rebuildTool = defineTool({
-			name: "rcarmo__dream__index__rebuild",
-			description: "Rebuild the derived SQLite FTS5 chunk index from authoritative Markdown files on disk.",
-			parameters: obj({}),
-			structuredOutputSchema: DreamStatusSchema,
-			execute: async (_args, _api, context) =>
-				answered(await chord(async (ctx) => (await ctx.get(DreamService, {})).rebuildIndex({}, ctx), context)),
-		});
-
-		const runTool = defineTool({
-			name: "rcarmo__dream__run",
-			description:
-				"Run 4-phase Dream memory consolidation (`Orient -> Signal -> Consolidate -> Prune & Index`) over the last `days` window (`force: true` runs even when no new signals arrived).",
-			parameters: obj({
-				days: opt(int({ min: 1, max: 30 })),
-				force: opt(bool()),
-			}),
-			structuredOutputSchema: obj({ run: DreamRunRecordSchema, status: DreamStatusSchema }),
-			execute: async ({ days, force }, _api, context) =>
-				answered(
-					await chord(
-						async (ctx) =>
-							(await ctx.get(DreamService, {})).runDream(
-								{
-									...(days !== undefined ? { days } : {}),
-									...(force !== undefined ? { force } : {}),
-									trigger: "manual",
-								},
-								ctx,
-							),
-						context,
-					),
-				),
-		});
-
 		const openPaneTool = defineTool({
 			name: "rcarmo__dream__pane__open",
 			description: "Open the Dream memory side-pane beside the conversation for everyone viewing this session.",
@@ -170,9 +135,9 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 			namespace: {
 				name: "rcarmo__dream",
 				description:
-					"Dream memory consolidation & FTS5 note recall: search/read revision-cited Markdown chunks, rebuild the index, trigger consolidation, and open or close the Dream pane.",
+					"Dream memory consolidation & FTS5 note recall: search/read revision-cited Markdown chunks and open or close the Dream pane. Rebuild/consolidation are owner-only in the pane.",
 			},
-			tools: [queryTool, getTool, statusTool, rebuildTool, runTool, openPaneTool, closePaneTool],
+			tools: [queryTool, getTool, statusTool, openPaneTool, closePaneTool],
 			hooks: [
 				hook(GenerationTask, {
 					afterResponse(message) {
@@ -180,11 +145,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 						if (!excerpt) return;
 						void runtime.value.host
 							.root(
-								async (ctx) =>
-									(await ctx.get(DreamService, {})).recordSignal(
-										{ session, excerpt, timestampMs: Date.now() },
-										ctx,
-									),
+								async (ctx) => (await ctx.get(DreamService, {})).recordSignal({ session, excerpt }, ctx),
 								BACKGROUND_CONTEXT,
 							)
 							.catch(() => {});

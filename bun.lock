@@ -44,7 +44,7 @@
     },
     "plugins/dream": {
       "name": "@rcarmo/pi-roam-plugin-dream",
-      "version": "0.2.9",
+      "version": "0.2.10",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },
@@ -248,7 +248,7 @@
     },
     "plugins/usage": {
       "name": "@rcarmo/pi-roam-plugin-usage",
-      "version": "0.1.10",
+      "version": "0.1.11",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },

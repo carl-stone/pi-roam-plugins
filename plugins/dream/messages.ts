@@ -28,10 +28,11 @@ export const messages = dreamPlugin.messages({
 		synthesizerPromptLabel: "Consolidation prompt",
 		savePromptButton: "Save prompt",
 		resetPromptButton: "Reset default prompt",
-		storageHeading: "Notes storage & schedule",
+		storageHeading: "Notes storage",
 		notesDirLabel: "Notes directory",
-		autoCronLabel: "Schedule cron (UTC)",
-		saveStorageButton: "Save storage & schedule",
+		storageNeedsReview:
+			"Dream paused because the saved notes directory is outside managed storage or is unavailable. Files were not moved. Review and save the notes directory to resume.",
+		saveStorageButton: "Save storage",
 		autoDreamLabel: "Nightly AutoDream consolidation",
 		autoDreamDescription:
 			"Run 4-phase consolidation automatically when session activity occurred since the last run.",

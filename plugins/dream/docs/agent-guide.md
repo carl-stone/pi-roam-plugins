@@ -10,8 +10,6 @@ For a selected result, call `rcarmo__dream__notes__get({ chunkId, expectedRevisi
 
 ## Separate indexing from consolidation
 
-Ask before `rcarmo__dream__index__rebuild({})`. It rebuilds search from Markdown. Query again after it completes.
+Ask a Pi owner to **Rebuild index** in Dream preferences if a cited file changed. Agents can read status and recall, but only the owner can change storage, rebuild the index or start **Consolidate now**. Consolidation may send a bounded digest of session excerpts to the configured model provider.
 
-Use `rcarmo__dream__run({ days })` only for an agreed consolidation window of 1 to 30 days. It can append a journal entry from several sessions and send a digest to the configured model provider. Confirm before forcing a run without fresh activity. Check `run.status` before retrying to avoid duplicate entries.
-
-Only Pi owners can use the Dream pane and change consolidation settings. Hiding the pane does not stop recording.
+If `storageNeedsReview` is set, do not browse or move the old notes directory on the person's behalf. Dream leaves those files untouched. Ask the owner to review and save a managed location in **Dream** preferences. Hiding the pane does not stop recording.

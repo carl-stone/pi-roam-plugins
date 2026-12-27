@@ -98,7 +98,6 @@ async function openViewer({
 		piWorkspace: pi,
 		notesDir: "/data/dream/notes",
 		autoDreamEnabled: true,
-		autoDreamCron: "0 3 * * *",
 		synthesizer: DEFAULT_DREAM_SYNTHESIZER,
 		synthesizerUsage: { ...EMPTY_DREAM_MODEL_USAGE, calls: 1, totalTokens: 88 },
 		filesIndexed: 3,
@@ -536,13 +535,13 @@ it("keeps a refused format choice local to the Dream viewer", async (test) => {
 
 it("edits labelled Dream settings, retains refused drafts, and saves through Preferences", async (test) => {
 	let refuseStorage = true;
-	const writes: { notesDir?: string; autoDreamCron?: string }[] = [];
+	const writes: { notesDir?: string }[] = [];
 	const refusedSave = Promise.withResolvers<void>();
 	let currentStatus: DreamStatus = {
 		piWorkspace: pi,
 		notesDir: "/data/dream/notes",
+		storageNeedsReview: true,
 		autoDreamEnabled: true,
-		autoDreamCron: "0 3 * * *",
 		synthesizer: DEFAULT_DREAM_SYNTHESIZER,
 		synthesizerUsage: EMPTY_DREAM_MODEL_USAGE,
 		filesIndexed: 3,
@@ -585,11 +584,10 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 										}
 										currentStatus = {
 											...currentStatus,
-											...(opts.notesDir ? { notesDir: opts.notesDir } : {}),
+											...(opts.notesDir ? { notesDir: opts.notesDir, storageNeedsReview: false } : {}),
 											...(opts.autoDreamEnabled !== undefined
 												? { autoDreamEnabled: opts.autoDreamEnabled }
 												: {}),
-											...(opts.autoDreamCron ? { autoDreamCron: opts.autoDreamCron } : {}),
 											...(opts.synthesizer ? { synthesizer: opts.synthesizer } : {}),
 										};
 										return currentStatus;
@@ -652,16 +650,16 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 	const settings = within(document.querySelector<HTMLElement>('[data-dream-settings-panel="ready"]')!);
 	const promptInput = settings.getByRole<HTMLTextAreaElement>("textbox", { name: "Consolidation prompt" });
 	const notesDir = settings.getByRole<HTMLInputElement>("textbox", { name: "Notes directory" });
-	const schedule = settings.getByRole<HTMLInputElement>("textbox", { name: "Schedule cron (UTC)" });
 	const promptSave = () => settings.queryByRole<HTMLButtonElement>("button", { name: "Save prompt" });
-	const storageSave = () => settings.queryByRole<HTMLButtonElement>("button", { name: "Save storage & schedule" });
+	const storageSave = () => settings.queryByRole<HTMLButtonElement>("button", { name: "Save storage" });
 	assert.equal(promptInput.value, DEFAULT_DREAM_PROMPT);
 	assert.equal(promptInput.maxLength, 4000);
 	assert.equal(notesDir.type, "text");
 	assert.equal(notesDir.value, "/data/dream/notes");
-	assert.equal(schedule.value, "0 3 * * *");
 	assert.ok(promptSave() === null);
-	assert.ok(storageSave() === null);
+	assert.equal(storageSave()?.disabled, false, "owner can confirm the managed default without editing it");
+	assert.match(settings.getByRole("alert").textContent ?? "", /Files were not moved/);
+	assert.equal(settings.getByRole<HTMLButtonElement>("button", { name: "Consolidate now" }).disabled, true);
 	assert.ok(document.querySelector("[data-dream-synthesizer-rows] [data-providers-picker]") !== null);
 
 	await page.user.click(settings.getByText("Consolidation prompt"));
@@ -697,7 +695,6 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 	assert.equal(storageSave()?.disabled, true);
 	await waitFor(() => assert.equal(notesDir.disabled, false));
 	fireEvent.change(notesDir, { target: { value: "  /fixture/new-notes  " } });
-	fireEvent.change(schedule, { target: { value: "  30 2 * * *  " } });
 	assert.equal(writes.length, writesBeforeStorage);
 	assert.equal(storageSave()?.disabled, false);
 	try {
@@ -705,28 +702,24 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 		await waitFor(() => assert.equal(writes.length, writesBeforeStorage + 1));
 		assert.equal(storageSave()?.disabled, true);
 		assert.equal(notesDir.disabled, true);
-		assert.equal(schedule.disabled, true);
 		assert.equal(promptInput.disabled, true);
 	} finally {
 		refusedSave.resolve();
 	}
-	assert.match((await settings.findByRole("alert")).textContent ?? "", /Notes directory is unavailable/);
+	await waitFor(() => assert.match(settings.getByRole("alert").textContent ?? "", /Notes directory is unavailable/));
 	assert.equal(currentStatus.notesDir, "/data/dream/notes");
 	assert.equal(notesDir.value, "  /fixture/new-notes  ");
-	assert.equal(schedule.value, "  30 2 * * *  ");
 	assert.equal(storageSave()?.disabled, false);
 
 	refuseStorage = false;
-	await page.user.click(settings.getByText("Schedule cron (UTC)"));
-	assert.ok(document.activeElement === schedule);
+	await page.user.click(settings.getByText("Notes directory"));
+	assert.ok(document.activeElement === notesDir);
 	await page.user.keyboard("{Enter}");
 	await waitFor(() => {
 		assert.equal(notesDir.value, "/fixture/new-notes");
-		assert.equal(schedule.value, "30 2 * * *");
 		assert.ok(storageSave() === null);
 	});
-	assert.equal(currentStatus.autoDreamCron, "30 2 * * *");
-	assert.deepEqual(writes.at(-1), { notesDir: "/fixture/new-notes", autoDreamCron: "30 2 * * *" });
+	assert.deepEqual(writes.at(-1), { notesDir: "/fixture/new-notes" });
 	assert.ok(settings.queryByRole("alert") === null);
 
 	await page.user.click(document.querySelector<HTMLButtonElement>("[data-dream-run] button")!);

@@ -1,13 +1,10 @@
 // Shared schemas, constants, preferences, and contracts for `rcarmo.usage` (#5).
 
 import {
-	arr,
 	bool,
 	int,
-	lit,
 	method,
 	nul,
-	num,
 	obj,
 	opt,
 	Server,
@@ -17,14 +14,47 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
+import {
+	type CacheRebillEvent,
+	type TokenUsage,
+	type UsageReport,
+	UsageReportSchema,
+	type UsageScope,
+	UsageScopeSchema,
+	type UsageSourceBackend,
+	type UsageWindowDays,
+	UsageWindowDaysSchema,
+} from "../../shared/usage-contract.ts";
 import { usagePlugin } from "./plugin.ts";
 
+export {
+	type CacheRebillEvent,
+	CacheRebillEventSchema,
+	MAX_SAFE_COUNT,
+	RETENTION_DAYS,
+	type TokenUsage,
+	TokenUsageSchema,
+	type UsageDayBucket,
+	UsageDayBucketSchema,
+	UsageInstanceRouteSchema,
+	type UsageInstanceSummary,
+	UsageInstanceSummarySchema,
+	type UsageModelSeries,
+	UsageModelSeriesSchema,
+	type UsageReport,
+	UsageReportSchema,
+	type UsageScope,
+	UsageScopeSchema,
+	type UsageSourceBackend,
+	UsageSourceBackendSchema,
+	type UsageTotals,
+	UsageTotalsSchema,
+	type UsageWindowDays,
+	UsageWindowDaysSchema,
+} from "../../shared/usage-contract.ts";
 export { messages } from "./messages.ts";
-
-export const RETENTION_DAYS = 30;
 export const DEFAULT_WINDOW_DAYS = 7;
 export const DAY_MS = 86_400_000;
-export const MAX_SAFE_COUNT = Number.MAX_SAFE_INTEGER;
 export const LEGACY_TELEMETRY_PANE_PREF_KEY = "rcarmo.telemetry.telemetry-pane";
 
 /** Personal preference toggling whether Usage appears in session `+` menus and the command palette. */
@@ -33,150 +63,6 @@ export const UsagePanePreference = usagePlugin.preference<boolean>("usage-pane",
 	schema: bool(),
 	default: true,
 });
-
-export const UsageScopeSchema = union([lit("instance"), lit("all")]);
-export type UsageScope = Static<typeof UsageScopeSchema>;
-
-export const UsageWindowDaysSchema = union([lit(7), lit(30)]);
-export type UsageWindowDays = Static<typeof UsageWindowDaysSchema>;
-
-export const UsageSourceBackendSchema = union([lit("local"), lit("victoriametrics"), lit("graphite")]);
-export type UsageSourceBackend = Static<typeof UsageSourceBackendSchema>;
-
-const NonNegativeCount = num({ min: 0, max: MAX_SAFE_COUNT });
-
-export const TokenUsageSchema = obj({
-	cache_complete: opt(bool()),
-	input: NonNegativeCount,
-	output: NonNegativeCount,
-	cache_read: opt(NonNegativeCount),
-	cache_write: opt(NonNegativeCount),
-	reasoning: opt(NonNegativeCount),
-	cache_write_1h: opt(NonNegativeCount),
-	total: NonNegativeCount,
-	cost: opt(NonNegativeCount),
-});
-
-export type TokenUsage = Static<typeof TokenUsageSchema>;
-
-export const UsageDayBucketSchema = obj({
-	day: str(),
-	partial: bool(),
-	observed: bool(),
-	batches: int({ min: 0 }),
-	cacheReportedBatches: int({ min: 0 }),
-	input: NonNegativeCount,
-	output: NonNegativeCount,
-	cacheRead: NonNegativeCount,
-	cacheWrite: NonNegativeCount,
-	reasoning: NonNegativeCount,
-	total: NonNegativeCount,
-	promptTokens: NonNegativeCount,
-	cost: NonNegativeCount,
-	hitRatePercent: union([num(), nul()]),
-	writeRatePercent: union([num(), nul()]),
-});
-
-export type UsageDayBucket = Static<typeof UsageDayBucketSchema>;
-
-export const UsageModelSeriesSchema = obj({
-	provider: str(),
-	model: str(),
-	batches: int({ min: 0 }),
-	input: NonNegativeCount,
-	output: NonNegativeCount,
-	cacheRead: NonNegativeCount,
-	cacheWrite: NonNegativeCount,
-	reasoning: NonNegativeCount,
-	total: NonNegativeCount,
-	promptTokens: NonNegativeCount,
-	cost: NonNegativeCount,
-	hitRatePercent: union([num(), nul()]),
-	dailyTokens: arr(NonNegativeCount, { min: 1, max: RETENTION_DAYS }),
-});
-
-export type UsageModelSeries = Static<typeof UsageModelSeriesSchema>;
-
-export const UsageInstanceRouteSchema = obj({
-	routeKey: str(),
-	dailyTokens: arr(NonNegativeCount, { min: 1, max: RETENTION_DAYS }),
-});
-
-export const UsageInstanceSummarySchema = obj({
-	id: str(),
-	prefix: str(),
-	instance: str(),
-	batches: int({ min: 0 }),
-	input: NonNegativeCount,
-	output: NonNegativeCount,
-	cacheRead: NonNegativeCount,
-	cacheWrite: NonNegativeCount,
-	total: NonNegativeCount,
-	promptTokens: NonNegativeCount,
-	cost: NonNegativeCount,
-	hitRatePercent: union([num(), nul()]),
-	observedDays: arr(bool(), { min: 1, max: RETENTION_DAYS }),
-	dailyTokens: arr(NonNegativeCount, { min: 1, max: RETENTION_DAYS }),
-	dailyHitRate: arr(union([num(), nul()]), { min: 1, max: RETENTION_DAYS }),
-	byRoute: arr(UsageInstanceRouteSchema),
-});
-
-export type UsageInstanceSummary = Static<typeof UsageInstanceSummarySchema>;
-
-export const UsageTotalsSchema = obj({
-	batches: int({ min: 0 }),
-	cacheReportedBatches: int({ min: 0 }),
-	input: NonNegativeCount,
-	output: NonNegativeCount,
-	cacheRead: NonNegativeCount,
-	cacheWrite: NonNegativeCount,
-	reasoning: NonNegativeCount,
-	total: NonNegativeCount,
-	promptTokens: NonNegativeCount,
-	cost: NonNegativeCount,
-	hitRatePercent: union([num(), nul()]),
-	writeRatePercent: union([num(), nul()]),
-});
-
-export type UsageTotals = Static<typeof UsageTotalsSchema>;
-
-export const CacheRebillEventSchema = obj({
-	id: str(),
-	session: str(),
-	conversation: str(),
-	entryId: int({ min: 0 }),
-	timestamp: int({ min: 0 }),
-	provider: str(),
-	model: str(),
-	prevPromptTokens: NonNegativeCount,
-	reBilledTokens: NonNegativeCount,
-	cacheReadTokens: NonNegativeCount,
-	estimatedExtraCost: NonNegativeCount,
-});
-
-export type CacheRebillEvent = Static<typeof CacheRebillEventSchema>;
-
-export const UsageReportSchema = obj({
-	scope: UsageScopeSchema,
-	windowDays: UsageWindowDaysSchema,
-	source: UsageSourceBackendSchema,
-	remoteAvailable: bool(),
-	remoteConfigured: bool(),
-	remoteLabel: union([str(), nul()]),
-	targetLabel: str(),
-	startDate: str(),
-	endDate: str(),
-	generatedAt: str(),
-	observedFirst: union([str(), nul()]),
-	observedLast: union([str(), nul()]),
-	days: arr(UsageDayBucketSchema, { min: 1, max: RETENTION_DAYS }),
-	series: arr(UsageModelSeriesSchema),
-	instances: arr(UsageInstanceSummarySchema),
-	totals: UsageTotalsSchema,
-	cacheRebills: arr(CacheRebillEventSchema),
-});
-
-export type UsageReport = Static<typeof UsageReportSchema>;
 
 export const UsageLiveStatusSchema = obj({
 	revision: int({ min: 0 }),
