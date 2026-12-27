@@ -11,8 +11,8 @@ Use this skill to pair, verify or recover a Linux machine without exposing its i
 ```sh
 uname -sm
 systemctl show --property=Version --value
-command -v curl || command -v wget
-command -v tar sha256sum flock runuser getent systemctl awk groupadd useradd
+command -v curl prlimit  # Automatic installation only.
+command -v tar sha256sum timeout flock runuser getent systemctl awk groupadd useradd
 ```
 
 ## Choose the connection
@@ -25,7 +25,7 @@ Relay choice and rendezvous are independent. `auto` selects public relays and si
 
 Ask the Pi owner to create a named **Hydra machine** in the agreed workspace. A machine created in a session is only pickable there. To make it available in new sessions, create it in their parent project and check who gains Use and Work. Keep the default relay unless a custom relay is required. Leave **Rendezvous discovery** off unless the parent uses `auto` or `auto+` and the owner approves lookup. Leave **Linux execution account** blank for `pi-hydra` on a new install or the retained binding. To choose an existing local non-root account, use the matching archive with `--user` support and confirm the account has only the required access.
 
-- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**, then runs it privately as root on the remote host with history, verbose input and tracing disabled. It detects the architecture, checks the archive, installs the services and pairs automatically.
+- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**, then runs it privately as root on the remote host with history, verbose input and tracing disabled. It detects the architecture, downloads over HTTPS and verifies the archive before extraction. Use manual installation if the host lacks the download tools or exceeds the 128 MiB or 120-second download limit.
 - **Manual installation**: you may help verify and extract the matching archive. Follow `tools/hydra/installation.md` at the matching [release](https://github.com/rcarmo/pi-roam-plugins/releases) tag. The owner uses **Create pairing record** and **Copy pairing record**. The owner starts `sh ./install.sh` (or `sh ./install.sh --user USER`) as root in a private terminal. The owner pastes the record and presses Enter only at the installer’s `Enter pairing record:` prompt, which reads stdin with echo off. If the prompt does not appear, do not paste.
 
 Never ask for the command, pairing record, ticket or keys in chat. Do not fetch, reconstruct, print or save them, including in tool arguments, screenshots, environment captures or logs. An unused invitation expires after ten minutes. Issuing another replaces it. A successful pairing pins the machine identity.
@@ -36,3 +36,5 @@ Never ask for the command, pairing record, ticket or keys in chat. Do not fetch,
 - If authorised on the remote host, run `systemctl is-active pi-hydra.service pi-hydra-env.socket`. In a Pi Roam session explicitly placed on that machine with Work access, run `id -un` and `pwd`. Expect `pi-hydra` or the selected or retained account, and the agreed folder. Never use root for project work. Report the machine name, path type, checks and any remaining permission issue, not credentials or raw logs.
 - For a failed first connection, check the system clock, outbound access, relay TLS and the parent service. Check the service journal locally and report only a redacted diagnosis. Retry a fresh invitation only for the same unpaired machine and parent. A fresh command can change its route without replacing the host key. If the units start but the new route fails, use another fresh command to return to the former route; binary rollback does not change it. Never delete or replace a key to fix an identity mismatch. After a disconnect, inspect the outcome before repeating any command.
 - With explicit maintenance approval, use a verified extracted bundle on the remote host. Run `sh install.sh upgrade`, `sh install.sh rollback` or `sh install.sh uninstall` as appropriate. Drain work and kept terminals first. Uninstall retains accounts, identity and files. In machine settings, **Revoke pairing** disconnects the machine and removes its link history but keeps its permissions. Deleting the machine also revokes access. Confirm the intended action and its scope before either operation.
+
+If a damaged local pin makes the link unavailable, the owner can still use **Revoke pairing** in machine settings. Reopen settings and confirm again if the pin changed while the confirmation was open. Revocation does not read the damaged entry or follow links. If a pairing filename was occupied by a directory, Pi moves it out of use inside the private slot without clearing its contents. Do not copy or print local state to diagnose this.

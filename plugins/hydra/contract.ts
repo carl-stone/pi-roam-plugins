@@ -17,12 +17,17 @@ import { hydraPlugin } from "./plugin.ts";
 export const LinkPath = oneOf("loading", "unavailable", "unpaired", "offline", "connecting", "direct", "relay");
 export type LinkPath = Static<typeof LinkPath>;
 
-const PairingOptions = obj({ mode: str(), rendezvous: bool(), relay: str(), executionUser: opt(str()) });
+const PairingOptions = obj({
+	mode: str({ max: 12 }),
+	rendezvous: bool(),
+	relay: str({ max: 267 }),
+	executionUser: opt(str({ max: 32 })),
+});
 export type PairingOptions = Static<typeof PairingOptions>;
 
 export const Hydra = hydraPlugin.thing("machine", {
 	implements: Machine,
-	version: 1,
+	version: 2,
 	make: { atLeast: editor, for: "people" },
 	state: { paired: bool(), setupMode: str(), linkPath: LinkPath, pairingRevision: int() },
 	methods: {

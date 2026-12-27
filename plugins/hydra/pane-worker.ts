@@ -13,8 +13,27 @@ const CloseRequests = hydraPlugin.local("pane-close-requests", {
 	},
 });
 
+export function pacePaneRequest(now = () => performance.now()) {
+	let pending: Promise<unknown> | undefined;
+	let nextAt = 0;
+	return (run: () => Promise<unknown>) => {
+		if (pending) return pending;
+		if (now() < nextAt) return Promise.reject(new Error("Hydra pane request was just sent. Try again shortly."));
+		pending = Promise.resolve()
+			.then(run)
+			.finally(() => {
+				pending = undefined;
+				nextAt = now() + 500;
+			});
+		return pending;
+	};
+}
+
 export function serveHydraPane(host: FacetHost<PiRoamPrincipal>): void {
 	let sequence = 0;
+	// Each Hydra worker serves one session. Never block a close because of a recent open, or vice versa.
+	const paceOpen = pacePaneRequest();
+	const paceClose = pacePaneRequest();
 	host.serve(CloseRequests, (_params, self) => {
 		const requested = self.events<{ id: number }>();
 		return {
@@ -42,10 +61,12 @@ export function serveHydraPane(host: FacetHost<PiRoamPrincipal>): void {
 			structuredOutputSchema: obj({ opened: lit(true) }),
 			replay: "safe",
 			execute: async (_args, _api, context) => {
-				await chord(
-					async (ctx) =>
-						(await ctx.get(Shows, {})).showPart({ part: hydraPlugin.id(HYDRA_PANE_KEY), value: "" }, ctx),
-					context,
+				await paceOpen(() =>
+					chord(
+						async (ctx) =>
+							(await ctx.get(Shows, {})).showPart({ part: hydraPlugin.id(HYDRA_PANE_KEY), value: "" }, ctx),
+						context,
+					),
 				);
 				return answered({ opened: true as const });
 			},
@@ -57,7 +78,7 @@ export function serveHydraPane(host: FacetHost<PiRoamPrincipal>): void {
 			structuredOutputSchema: obj({ requested: lit(true) }),
 			replay: "unsafe",
 			execute: async (_args, _api, context) => {
-				await chord(async (ctx) => (await ctx.get(CloseRequests, {})).close({}, ctx), context);
+				await paceClose(() => chord(async (ctx) => (await ctx.get(CloseRequests, {})).close({}, ctx), context));
 				return answered({ requested: true as const });
 			},
 		});

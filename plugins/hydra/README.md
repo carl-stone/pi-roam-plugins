@@ -23,7 +23,7 @@ Relay operators can observe endpoint IDs, network addresses, timing and traffic 
 
 1. As a Pi owner, create a named **Hydra machine**. A machine created in a session is only pickable in that session. To use it in new sessions, create it in their parent project. Check who gains **Use** and **Work** there before pairing.
 2. Choose the connection options. Leave **Linux execution account** blank for the managed `pi-hydra` account on a fresh install or to keep a retained binding. To use an existing local non-root account, enter its name and use a matching archive with `--user` support. The installer leaves that account and its home unchanged.
-3. For **Automatic installation**, choose **Create installation command** and **Copy installation command**. Paste it in a private root shell with history, verbose input and tracing off. It detects the architecture, verifies the archive, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
+3. For **Automatic installation**, choose **Create installation command** and **Copy installation command**. Paste it in a private root shell with history, verbose input and tracing off. The command needs `curl`, GNU `timeout` and util-linux `prlimit`. It downloads the matching archive over HTTPS, verifies it, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
 4. Check **Link status** in machine settings. Both **Connected · Direct** and **Connected · Relay** are valid. Select the machine and a project folder for a session, then run `id -un` in its terminal. Expect `pi-hydra` or the retained or selected account.
 
 For **Manual installation**, verify the matching archive against its release’s `SHA256SUMS` and extract it in a private directory. In the same settings, choose **Create pairing record** and **Copy pairing record**. Run the installer invocation shown there as root in a private terminal. Paste the record and press Enter only at the installer’s `Enter pairing record:` prompt. See **Manual installation** in `tools/hydra/installation.md` at the matching release tag for the terminal steps. Either method issues a single-use invitation that expires after ten minutes. Creating another replaces it. Keep commands and records out of chat and logs.
@@ -52,9 +52,9 @@ Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly average
 
 The charts show round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. They measure the Iroh link, not the host’s CPU or RAM. The parent samples every 15 seconds even with the pane closed. Hydra keeps up to one hour of one-minute averages, one day of 15-minute averages and seven days of hourly averages. A fixed 36,288-byte file per machine keeps those windows across reconnects and restarts.
 
-Use a card’s **Refresh link** button to reread that machine’s status and the selected history window. This uses the parent’s local diagnostics and starts no remote process. The **Open machine settings** button appears when you have edit access for that machine; pairing still requires a Pi owner.
+Use a card’s **Refresh link** button to reread that machine’s status and the selected history window. Views of the same machine and window share the read, with a one-second pause between reads. This uses the parent’s local diagnostics and starts no remote process. The **Open machine settings** button appears when you have edit access for that machine; pairing still requires a Pi owner.
 
-Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure with `rcarmo__hydra__pane__close({})`. Neither tool returns chart data or grants access.
+Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure with `rcarmo__hydra__pane__close({})`. Each action is paced separately in the session. Neither tool returns chart data or grants access.
 
 ## Revoke or replace a machine
 

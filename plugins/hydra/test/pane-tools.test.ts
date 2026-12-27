@@ -17,6 +17,7 @@ import {
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { HydraPaneClose, HydraPanePreference, HydraTimeframePreference } from "../pane-contract.ts";
+import { pacePaneRequest } from "../pane-worker.ts";
 
 it("lets an agent read the provisioning skill and open the pane before pairing", async (test) => {
 	const root = await mkdtemp(join(tmpdir(), "hydra-pane-tools-"));
@@ -87,4 +88,51 @@ it("lets an agent read the provisioning skill and open the pane before pairing",
 	} finally {
 		await server.close(context);
 	}
+});
+
+it("paces repeated pane requests per action and worker, including requests already in flight", async () => {
+	let time = 0;
+	const open = pacePaneRequest(() => time);
+	const close = pacePaneRequest(() => time);
+	const otherOpen = pacePaneRequest(() => time);
+	const running = Promise.withResolvers<void>();
+	let opens = 0;
+	const first = open(async () => {
+		opens++;
+		await running.promise;
+	});
+	assert.equal(
+		open(async () => assert.fail("duplicate open")),
+		first,
+	);
+	await close(async () => {});
+	await otherOpen(async () => {});
+	assert.equal(opens, 1);
+	time = 1_000;
+	assert.equal(
+		open(async () => assert.fail("still in flight")),
+		first,
+	);
+	running.resolve();
+	await first;
+	await assert.rejects(
+		open(async () => assert.fail("in cooldown")),
+		/Try again shortly/,
+	);
+	time += 500;
+	await assert.rejects(
+		open(async () => {
+			throw new Error("fixture refusal");
+		}),
+		/fixture refusal/,
+	);
+	await assert.rejects(
+		open(async () => assert.fail("retry too soon")),
+		/Try again shortly/,
+	);
+	time += 500;
+	await open(async () => {
+		opens++;
+	});
+	assert.equal(opens, 2);
 });

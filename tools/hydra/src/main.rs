@@ -1,18 +1,22 @@
 //! One authenticated Iroh connection per machine. Each QUIC stream carries
 //! exactly one pi-env session; a replacement link never replays input.
+mod admission;
+mod blocking;
 mod metrics;
 mod route;
 mod state;
 use route::Route;
 
+use admission::{Attempt, CLAIM_WAIT, NEW_HELLO, Pending, RETRY};
 use anyhow::{Context, Result, bail, ensure};
+use blocking::Lane;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey,
     endpoint::{Builder, Connection, Incoming, QuicTransportConfig, RecvStream, SendStream},
 };
 use state::{Pin, State, TICKET_LEN, slot};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs,
     io::ErrorKind,
     os::unix::fs::FileTypeExt,
@@ -24,7 +28,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     task::{JoinSet, spawn_blocking},
-    time::{Instant, MissedTickBehavior, sleep, timeout},
+    time::{Instant, MissedTickBehavior, sleep, timeout, timeout_at},
 };
 
 const ALPN: &[u8] = b"rcarmo.hydra/1";
@@ -33,6 +37,7 @@ const CHECK: Duration = Duration::from_millis(250);
 const MAX_LINKS: usize = 128;
 const MAX_HANDSHAKES: usize = 32;
 const MAX_LOCAL: usize = 256;
+const MAX_PROBES: usize = 16;
 const MAX_STREAMS: usize = 32;
 
 struct Link {
@@ -48,21 +53,71 @@ fn current_path<'a>(paths: &'a iroh::endpoint::PathList<'_>) -> Option<iroh::end
     paths.iter().find(|p| p.is_selected() || paths.len() == 1)
 }
 
+struct PeerHints {
+    peers: HashSet<EndpointId>,
+    revision: u64,
+}
+
 struct Parent {
     state: State,
     links: Mutex<HashMap<String, Arc<Link>>>,
+    hints: Mutex<PeerHints>,
+    watch_io: Lane,
+    sample_io: Lane,
+    diagnostic_io: Lane,
+    command_io: Lane,
+    pair_io: Lane,
+    reconnect_io: Lane,
 }
 
 impl Parent {
-    fn new(state: State) -> Self {
-        Self {
+    fn new(state: State) -> Result<Self> {
+        let peers = state.pinned_peers().unwrap_or_default();
+        Ok(Self {
             state,
             links: Mutex::default(),
+            hints: Mutex::new(PeerHints { peers, revision: 0 }),
+            watch_io: Lane::start("watch")?,
+            sample_io: Lane::start("sample")?,
+            diagnostic_io: Lane::start("diagnostic")?,
+            command_io: Lane::start("command")?,
+            pair_io: Lane::start("pair")?,
+            reconnect_io: Lane::start("resume")?,
+        })
+    }
+
+    fn refresh_hints(&self) {
+        let revision = self.hints.lock().unwrap().revision;
+        if let Ok(peers) = self.state.pinned_peers() {
+            let mut hints = self.hints.lock().unwrap();
+            if hints.revision == revision {
+                hints.peers = peers;
+            }
         }
     }
 
-    fn insert(&self, id: String, conn: Connection, ticket: &[u8]) -> Result<bool> {
-        // Serialize admission through link installation, not across network I/O.
+    fn insert(
+        &self,
+        id: String,
+        conn: Connection,
+        ticket: &[u8],
+        attempt: &Attempt,
+    ) -> Result<bool> {
+        let live = || -> Result<()> {
+            attempt.check()?;
+            ensure!(conn.close_reason().is_none(), "link closed");
+            Ok(())
+        };
+        live()?;
+        let peer = conn.remote_id();
+        let key = peer.to_string();
+        // Invalid tickets and mismatched pins do not take the management lock.
+        let proof = self.state.prepare(&id, &key, ticket)?;
+        live()?;
+        proof.sync_resume(&self.state)?;
+        live()?;
+        // Revalidate the proof and serialize the final commit through link
+        // publication, without waiting behind a management transaction.
         let Some(txn) = self.state.try_transaction()? else {
             return Ok(false);
         };
@@ -73,9 +128,17 @@ impl Parent {
                 "too many links"
             );
         }
-        ensure!(conn.close_reason().is_none(), "link closed");
-        let pin = txn.admit(&id, &conn.remote_id().to_string(), ticket)?;
-        ensure!(conn.close_reason().is_none(), "link closed");
+        let first = proof.is_first();
+        let pin = txn.commit(&id, &key, proof, live)?;
+        {
+            let mut hints = self.hints.lock().unwrap();
+            // Do not let an in-flight scan erase a newly committed hint. An
+            // already-paired peer can still be new to the current snapshot.
+            if hints.peers.insert(peer) || first {
+                hints.revision = hints.revision.wrapping_add(1);
+            }
+        }
+        live()?;
         let link = Arc::new(Link {
             conn,
             pin,
@@ -85,6 +148,8 @@ impl Parent {
         // Close before publishing the replacement, so a new stream cannot
         // start while the old link is still authorized for this slot.
         let mut links = self.links.lock().unwrap();
+        attempt.check()?;
+        ensure!(link.conn.close_reason().is_none(), "link closed");
         if let Some(old) = links.insert(id, link) {
             old.conn.close(0u32.into(), b"replaced");
         }
@@ -150,9 +215,20 @@ impl Parent {
     }
 }
 
-async fn register(conn: &Connection, parent: Arc<Parent>) -> Result<()> {
-    let (mut send, hello) = timeout(WAIT, async {
+async fn register(
+    conn: &Connection,
+    parent: Arc<Parent>,
+    paired: bool,
+    deadline: Instant,
+) -> Result<()> {
+    let hello_deadline = if paired {
+        deadline
+    } else {
+        deadline.min(Instant::now() + NEW_HELLO)
+    };
+    let (mut send, hello) = timeout_at(hello_deadline, async {
         let (send, mut recv) = conn.accept_bi().await?;
+        ensure!(!recv.is_0rtt(), "early hello");
         let hello = recv.read_to_end(32 + TICKET_LEN).await?;
         Ok::<_, anyhow::Error>((send, hello))
     })
@@ -160,28 +236,66 @@ async fn register(conn: &Connection, parent: Arc<Parent>) -> Result<()> {
     ensure!(hello.len() == 32 + TICKET_LEN, "bad hello");
     let id = slot(&hello[..32])?.to_owned();
     conn.set_max_concurrent_bi_streams(0u32.into()); // No agent-initiated sessions.
-    // Never queue a delayed claim after a timeout, or park the bounded
-    // blocking pool (which also runs pin revocation) waiting for a flock.
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let (p, key, link, record) = (parent.clone(), id.clone(), conn.clone(), hello.clone());
-        if spawn_blocking(move || p.insert(key, link, &record[32..])).await?? {
-            break;
-        }
-        ensure!(Instant::now() < deadline, "state busy");
-        sleep(Duration::from_millis(25)).await;
+    let deadline = deadline.min(Instant::now() + CLAIM_WAIT);
+    let (attempt, _cancel) = Attempt::new(deadline);
+    let io = if paired {
+        &parent.reconnect_io
+    } else {
+        &parent.pair_io
+    };
+    tokio::select! {
+        biased;
+        _ = conn.closed() => bail!("link closed"),
+        result = timeout_at(deadline, async {
+            loop {
+                attempt.check()?;
+                let (p, key, link, record, attempt) = (parent.clone(), id.clone(), conn.clone(), hello.clone(), attempt.clone());
+                if io.run(move || p.insert(key, link, &record[32..], &attempt)).await?? {
+                    break;
+                }
+                sleep(RETRY).await;
+            }
+            attempt.check()?;
+            send.write_all(b"ok").await?;
+            send.finish()?;
+            Ok::<_, anyhow::Error>(())
+        }) => result??,
     }
-    timeout(WAIT, send.write_all(b"ok")).await??;
-    send.finish()?;
     Ok(())
 }
 
-async fn accept(incoming: Incoming, parent: Arc<Parent>) {
+// Own the refusal even if the task is aborted with a worker still in a syscall.
+struct Unadmitted(Option<Connection>);
+
+impl Drop for Unadmitted {
+    fn drop(&mut self) {
+        if let Some(conn) = &self.0 {
+            conn.close(1u32.into(), b"not admitted");
+        }
+    }
+}
+
+async fn accept(
+    incoming: Incoming,
+    parent: Arc<Parent>,
+    handshake: OwnedSemaphorePermit,
+    pending: Arc<Pending>,
+    deadline: Instant,
+) {
     // Full authenticated handshake only; no admission in replayable 0-RTT.
-    if let Ok(Ok(conn)) = timeout(WAIT, incoming).await
-        && register(&conn, parent).await.is_err()
-    {
-        conn.close(1u32.into(), b"not admitted");
+    let Ok(Ok(conn)) = timeout_at(deadline, incoming).await else {
+        return;
+    };
+    drop(handshake);
+    let mut rejection = Unadmitted(Some(conn));
+    let conn = rejection.0.as_ref().unwrap();
+    let peer = conn.remote_id();
+    let paired = parent.hints.lock().unwrap().peers.contains(&peer);
+    let Some(_hello) = pending.acquire(peer, paired) else {
+        return;
+    };
+    if register(conn, parent, paired, deadline).await.is_ok() {
+        rejection.0.take();
     }
 }
 
@@ -225,6 +339,7 @@ async fn open(
     parent: Arc<Parent>,
     header: OwnedSemaphorePermit,
     channels: Arc<Semaphore>,
+    probes: Arc<Semaphore>,
 ) -> Result<()> {
     let mut buf = [0; 32];
     // Normal frames start with a hex slot. A ? prefix requests a read-only
@@ -241,19 +356,24 @@ async fn open(
     })
     .await??;
     let id = slot(&buf)?.to_owned();
-    if matches!(probe, b'H' | b'T' | b'W') {
-        let report = spawn_blocking(move || parent.report(&id, probe)).await??;
+    if matches!(probe, b'?' | b'H' | b'T' | b'W') {
+        let _probe = probes.try_acquire_owned()?;
+        drop(header);
+        let p = parent.clone();
+        if probe == b'?' {
+            let status = timeout(WAIT, parent.diagnostic_io.run(move || p.path(&id))).await??;
+            timeout(WAIT, local.write_all(status)).await??;
+            return Ok(());
+        }
+        let report =
+            timeout(WAIT, parent.diagnostic_io.run(move || p.report(&id, probe))).await???;
         timeout(WAIT, local.write_all(report.as_bytes())).await??;
-        return Ok(());
-    }
-    if probe == b'?' {
-        let status = spawn_blocking(move || parent.path(&id)).await?;
-        timeout(WAIT, local.write_all(status)).await??;
         return Ok(());
     }
     let _channel = channels.try_acquire_owned()?;
     drop(header);
-    let (link, _permit) = spawn_blocking(move || parent.open(&id)).await??;
+    let p = parent.clone();
+    let (link, _permit) = timeout(WAIT, parent.command_io.run(move || p.open(&id))).await???;
     let (send, recv) = timeout(WAIT, link.conn.open_bi()).await??;
     tunnel(local, &link.conn, send, recv).await
 }
@@ -263,14 +383,16 @@ async fn watch(parent: Arc<Parent>) -> Result<()> {
     check.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         check.tick().await;
-        let parent = parent.clone();
-        spawn_blocking(move || parent.sweep()).await?;
+        let p = parent.clone();
+        parent.watch_io.run(move || p.sweep()).await?;
     }
 }
 
 async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent>) -> Result<()> {
-    let pending = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+    let handshakes = Arc::new(Semaphore::new(MAX_HANDSHAKES));
+    let pending = Arc::new(Pending::default());
     let channels = Arc::new(Semaphore::new(MAX_LOCAL));
+    let probes = Arc::new(Semaphore::new(MAX_PROBES));
     // Long-lived command streams must not occupy the diagnostic budget.
     let headers = Arc::new(Semaphore::new(64));
     let recorder = async {
@@ -278,8 +400,14 @@ async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
-            let parent = parent.clone();
-            spawn_blocking(move || parent.sample_links()).await?;
+            let p = parent.clone();
+            parent
+                .sample_io
+                .run(move || {
+                    p.refresh_hints();
+                    p.sample_links();
+                })
+                .await?;
         }
     };
     tokio::pin!(recorder);
@@ -289,27 +417,24 @@ async fn run_parent(endpoint: Endpoint, socket: UnixListener, parent: Arc<Parent
         tokio::select! {
             incoming = endpoint.accept() => {
                 let incoming = incoming.context("endpoint closed")?;
-                let Ok(permit) = pending.clone().try_acquire_owned() else {
-                    incoming.refuse();
-                    continue;
-                };
                 if !incoming.remote_addr_validated() {
                     let _ = incoming.retry();
                     continue;
                 }
-                let parent = parent.clone();
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    accept(incoming, parent).await;
-                });
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    incoming.refuse();
+                    continue;
+                };
+                tokio::spawn(accept(incoming, parent.clone(), permit, pending.clone(), Instant::now() + WAIT));
             }
             result = socket.accept() => {
                 let (local, _) = result?;
                 let Ok(permit) = headers.clone().try_acquire_owned() else { continue };
                 let parent = parent.clone();
-                let channels=channels.clone();
+                let channels = channels.clone();
+                let probes = probes.clone();
                 tokio::spawn(async move {
-                    let _ = open(local, parent,permit,channels).await;
+                    let _ = open(local, parent, permit, channels, probes).await;
                 });
             }
             result = &mut check => return result,
@@ -336,7 +461,7 @@ async fn parent(endpoint: Endpoint, state: State) -> Result<()> {
     state
         .transaction()?
         .publish_id(&endpoint.id().to_string())?;
-    run_parent(endpoint, socket, Arc::new(Parent::new(state))).await
+    run_parent(endpoint, socket, Arc::new(Parent::new(state)?)).await
 }
 
 async fn dial(
