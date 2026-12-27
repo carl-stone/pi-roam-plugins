@@ -10,7 +10,6 @@ import {
 	noArgs,
 	number,
 	object,
-	type PrimitiveId,
 	type PrimitiveSpec,
 	sourceId,
 	string,
@@ -206,7 +205,7 @@ export const layerSpecs: readonly PrimitiveSpec[] = [
 		"setWriteMask",
 		"mutate",
 		object({ source: sourceId }),
-		"Set a write mask from a same-sized still raster's intensity.",
+		"Set a write mask from a same-sized still raster. White protects pixels from writes; black permits writes.",
 		{ source: "mask" },
 		source,
 	),
@@ -326,8 +325,3 @@ export const layerSpecs: readonly PrimitiveSpec[] = [
 		profileSourceOptions,
 	),
 ];
-
-export const layerPending: Readonly<Partial<Record<PrimitiveId, string>>> = {
-	"image.setCompression":
-		"The binding sets an in-memory field that the current TIFF encoder ignores. Requires format-scoped encoder support before it can change output.",
-};

@@ -1,12 +1,15 @@
 import type { RasterFormat } from "../codec/limits.ts";
+import { collectionPending, collectionSpecs } from "./collection.ts";
 import { colourSpecs } from "./colour.ts";
 import { compressionSpecs } from "./compression.ts";
+import { drawingAdapters, drawingPending, drawingSpecs } from "./drawing.ts";
 import { filtersSpecs } from "./filters.ts";
 import { geometrySpecs } from "./geometry.ts";
 import { bindingInventory, imageProperties } from "./inventory.ts";
+import { layerSpecs } from "./layers.ts";
 import { measureSpecs } from "./measure.ts";
 import { pixelsSpecs } from "./pixels.ts";
-import { type Args, type PrimitiveId, type PrimitiveSpec, validate } from "./spec.ts";
+import { type Args, type PrimitiveId, type PrimitiveSpec, sourceId, validate } from "./spec.ts";
 
 export const specs: readonly PrimitiveSpec[] = [
 	...geometrySpecs,
@@ -15,6 +18,9 @@ export const specs: readonly PrimitiveSpec[] = [
 	...colourSpecs,
 	...filtersSpecs,
 	...compressionSpecs,
+	...collectionSpecs,
+	...layerSpecs,
+	...drawingSpecs,
 ];
 export const byId = new Map<string, PrimitiveSpec>(specs.map((entry) => [entry.id, entry]));
 if (byId.size !== specs.length) throw Error("Duplicate primitive descriptor");
@@ -24,6 +30,7 @@ const nonCallable: Partial<Record<PrimitiveId, string>> = {
 	"image.encipher": "Passphrases cannot be passed through recorded tool arguments.",
 	"image.decipher": "Passphrases cannot be passed through recorded tool arguments.",
 };
+const pendingReason = { ...collectionPending, ...drawingPending };
 const sourcesAndSinks = new Set([
 	"image.ping",
 	"image.read",
@@ -50,13 +57,19 @@ export function checkSteps(
 	const permitted = new Set(sources);
 	if (permitted.size !== sources.length || sources.length > MAX_SOURCES)
 		throw Error("Use up to four distinct auxiliary image identifiers");
+	for (const id of permitted) validate(sourceId, id, "image source identifier");
 	const used = new Set<string>();
 	let changes = false;
 	const checked = steps.map((step, index) => {
 		if (!step || typeof step !== "object" || !Object.keys(step).every((key) => key === "op" || key === "args"))
 			throw Error(`Step ${index + 1} has unexpected fields`);
 		const descriptor = byId.get(step.op);
-		if (!descriptor) throw Error(`Step ${index + 1}: image primitive unavailable; use help for the inventory`);
+		if (!descriptor) {
+			const adapter = Object.hasOwn(drawingAdapters, step.op) ? drawingAdapters[step.op as PrimitiveId] : undefined;
+			throw Error(
+				`Step ${index + 1}: ${adapter ? `use ${adapter.id} commands for this primitive` : "image primitive unavailable; use help for the inventory"}`,
+			);
+		}
 		if (descriptor.outputFormats && (!outputFormat || !descriptor.outputFormats.includes(outputFormat))) {
 			throw Error(`Step ${index + 1} requires ${descriptor.outputFormats.join(" or ").toUpperCase()} output`);
 		}
@@ -86,7 +99,10 @@ const inventory = Object.entries(bindingInventory)
 		Object.entries(methods).map(([name, overloads]) => {
 			const id = `${scope}.${name}` as PrimitiveId;
 			const spec = byId.get(id);
-			const status = spec?.status ?? (nonCallable[id] ? "unavailable" : sourcesAndSinks.has(id) ? "io" : "pending");
+			const command = drawingAdapters[id];
+			const status =
+				spec?.status ??
+				(command ? "adapted" : nonCallable[id] ? "unavailable" : sourcesAndSinks.has(id) ? "io" : "pending");
 			return {
 				id,
 				scope,
@@ -94,13 +110,16 @@ const inventory = Object.entries(bindingInventory)
 				overloads,
 				...(spec
 					? { effect: spec.effect, description: spec.description }
-					: {
-							reason:
-								nonCallable[id] ??
-								(sourcesAndSinks.has(id)
-									? "Use workspace input/output on the Images tools, not a path-taking binding call."
-									: "No qualified adapter in this release."),
-						}),
+					: command
+						? { effect: "mutate", description: `Use a typed ${command.id} command.`, callAs: command.id }
+						: {
+								reason:
+									nonCallable[id] ??
+									pendingReason[id] ??
+									(sourcesAndSinks.has(id)
+										? "Use workspace input/output on the Images tools, not a path-taking binding call."
+										: "No qualified adapter in this release."),
+							}),
 			};
 		}),
 	)
@@ -116,15 +135,17 @@ export function primitiveHelp(options: {
 	if (options.primitive) {
 		const item = inventory.find(({ id }) => id === options.primitive);
 		if (!item) throw Error("Unknown image primitive; call help with scope magick for the inventory");
-		const spec = byId.get(item.id);
+		const command = drawingAdapters[item.id];
+		const spec = byId.get(command?.id ?? item.id);
 		return {
 			...item,
 			...(spec
 				? {
 						argsSchema: spec.args,
 						resultSchema: spec.result,
-						example: { op: spec.id, args: spec.example },
+						example: { op: spec.id, args: command?.example ?? spec.example },
 						...(spec.restrictions ? { restrictions: spec.restrictions } : {}),
+						...(spec.outputFormats ? { outputFormats: [...spec.outputFormats] } : {}),
 					}
 				: {}),
 		};

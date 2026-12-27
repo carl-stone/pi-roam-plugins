@@ -18,6 +18,7 @@ import { detectRasterFormat } from "./codec/raster-format.ts";
 import type { ByteSource, MagickJob } from "./codec/types.ts";
 import { checkSteps, MAX_SEQUENCE, MAX_SOURCES, MAX_STEPS, type Step } from "./magick/registry.ts";
 import type { Value } from "./magick/spec.ts";
+import { color, validate } from "./magick/spec.ts";
 import { outputFormat, signature } from "./process.ts";
 import type { RunMagick } from "./run-codec.ts";
 import { relativeNames, type SessionFiles } from "./session-files.ts";
@@ -30,9 +31,13 @@ const frameCount = int({ min: 1, max: MAX_FRAMES });
 const steps = arr(obj({ op, args: opt(map(unknown())) }), { min: 1, max: MAX_STEPS });
 export const MagickInput = obj({
 	input: opt(union([path, arr(path, { min: 1, max: MAX_SEQUENCE })])),
-	canvas: opt(obj({ width: edge, height: edge, color: str({ pattern: "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$" }) })),
+	canvas: opt(
+		obj({ width: edge, height: edge, color: str({ pattern: "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$(?![\\s\\S])" }) }),
+	),
 	sources: opt(
-		arr(obj({ id: str({ min: 1, max: 32, pattern: "^[A-Za-z][A-Za-z0-9_]*$" }), path }), { max: MAX_SOURCES }),
+		arr(obj({ id: str({ min: 1, max: 32, pattern: "^[A-Za-z][A-Za-z0-9_]*$(?![\\s\\S])" }), path }), {
+			max: MAX_SOURCES,
+		}),
 	),
 	steps,
 	frame: opt(int({ min: 0, max: MAX_FRAMES - 1 })),
@@ -64,6 +69,7 @@ export type MagickResult = Static<typeof MagickResult>;
 
 export function validateJob(args: MagickInput) {
 	if (!!args.canvas === !!args.input) throw Error("Specify either workspace input or a generated canvas");
+	if (args.canvas) validate(color, args.canvas.color, "canvas color");
 	const output = args.output ? relativeNames(args.output).join("/") : undefined;
 	if (!output && (args.format !== undefined || args.quality !== undefined || args.overwrite !== undefined)) {
 		throw Error("format, quality and overwrite require an output file");

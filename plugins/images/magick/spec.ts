@@ -32,7 +32,7 @@ export const string = (maxLength: number, minLength = 1, pattern?: string): Rule
 	type: "string",
 	minLength,
 	maxLength,
-	...(pattern ? { pattern } : {}),
+	...(pattern ? { pattern: `(?:${pattern})(?![\\s\\S])` } : {}),
 });
 export const array = (items: Rule, minItems: number, maxItems: number): Rule => ({
 	type: "array",

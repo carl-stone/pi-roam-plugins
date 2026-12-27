@@ -13,10 +13,13 @@ import { byId, checkSteps, MAX_SEQUENCE, MAX_SOURCES } from "../magick/registry.
 import { type PrimitiveId, type Value, validate } from "../magick/spec.ts";
 import { formats, MAX_EDGE, MAX_FRAMES, MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, type RasterFormat } from "./limits.ts";
 import { interFont } from "./magick-runtime.ts";
+import { collectionHandlers } from "./primitive-collection.ts";
 import { colourHandlers } from "./primitive-colour.ts";
 import { compressionHandlers } from "./primitive-compression.ts";
+import { drawingHandlers } from "./primitive-drawing.ts";
 import { filtersHandlers } from "./primitive-filters.ts";
 import { geometryHandlers } from "./primitive-geometry.ts";
+import { layerHandlers } from "./primitive-layers.ts";
 import { measureHandlers } from "./primitive-measure.ts";
 import { pixelsHandlers } from "./primitive-pixels.ts";
 import type { PrimitiveContext, PrimitiveHandler } from "./primitives-api.ts";
@@ -33,6 +36,9 @@ for (const family of [
 	colourHandlers,
 	filtersHandlers,
 	compressionHandlers,
+	collectionHandlers,
+	layerHandlers,
+	drawingHandlers,
 ])
 	for (const [id, handler] of Object.entries(family)) {
 		if (!handler || handlers.has(id) || !byId.has(id)) throw Error("Invalid image primitive handler");
@@ -150,8 +156,6 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 		!!job.format,
 		job.format,
 	);
-	if (job.sources.some(({ id }) => typeof id !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(id)))
-		throw Error("Invalid image source identifier");
 	let offset = 0;
 	const segments = [...job.inputs, ...job.sources].map(({ type, length }) => {
 		if (
@@ -210,7 +214,10 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 	try {
 		if (job.canvas) {
 			checkExtent(job.canvas.width, job.canvas.height);
-			if (typeof job.canvas.color !== "string" || !/^#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?$/.test(job.canvas.color))
+			if (
+				typeof job.canvas.color !== "string" ||
+				!/^#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?$(?![\s\S])/.test(job.canvas.color)
+			)
 				throw Error("Invalid canvas colour");
 			sequence.push(MagickImage.create(new MagickColor(job.canvas.color), job.canvas.width, job.canvas.height));
 		}

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { before, it } from "node:test";
 import {
-	ConfigurationFiles,
 	type IMagickImage,
-	initializeImageMagick,
 	MagickColor,
 	MagickFormat,
 	MagickGeometry,
@@ -14,31 +10,13 @@ import {
 } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
 import { MAX_EDGE, MAX_FRAMES, MAX_PIXELS } from "../../codec/limits.ts";
+import { initialiseMagick } from "../../codec/magick-runtime.ts";
 import { collectionHandlers } from "../../codec/primitive-collection.ts";
 import type { PrimitiveContext } from "../../codec/primitives-api.ts";
 import { collectionPending, collectionSpecs } from "../../magick/collection.ts";
 import { type Args, type PrimitiveId, validate } from "../../magick/spec.ts";
 
-before(async () => {
-	const artifact = await readFile(new URL("../../vendor/raster-codec-scalar.wasm", import.meta.url));
-	assert.equal(
-		createHash("sha256").update(artifact).digest("hex"),
-		"13398230634755ad009ec79b6d3bf7ceff3bc1a836a94edf6bcd39ff020bddd2",
-	);
-	const config = ConfigurationFiles.default;
-	config.policy.data = `<?xml version="1.0"?><policymap>
-		<policy domain="delegate" rights="none" pattern="*"/>
-		<policy domain="filter" rights="none" pattern="*"/>
-		<policy domain="path" rights="none" pattern="*"/>
-		<policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Regular.ttf"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Bold.ttf"/>
-		<policy domain="coder" rights="none" pattern="*"/>
-		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
-		<policy domain="coder" rights="read" pattern="XC"/>
-	</policymap>`;
-	await initializeImageMagick(artifact, config);
-});
+before(() => initialiseMagick());
 
 type Rgba = readonly [number, number, number, number];
 const red = [255, 0, 0, 255] as const;

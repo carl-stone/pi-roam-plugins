@@ -17,7 +17,7 @@ Inputs and overlays must be workspace-relative regular files. Use JPEG, PNG, Web
 
 ## Run a Magick pipeline
 
-Use `rcarmo__images__tools__help({scope:"magick",query:"crop"})` to search the binding inventory and `rcarmo__images__tools__help({primitive:"image.crop"})` for the supported argument schema and an executable example. `pending` means no qualified adapter; `unavailable` means deliberately excluded. `io` is handled by the tool’s workspace input/output, not by a callable method. Canvas callbacks and passphrase inputs are not exposed.
+Use `rcarmo__images__tools__help({scope:"magick",query:"crop"})` to search the binding inventory and `rcarmo__images__tools__help({primitive:"image.crop"})` for the supported argument schema and an executable example. `pending` means no qualified adapter; `unavailable` means deliberately excluded. `io` is handled by the tool’s workspace input/output, not by a callable method. Of the 267 inventoried methods, 190 have callable operations, 64 drawing members map to typed `image.draw` commands, and six I/O entry points map to tool parameters. Three methods are pending: `collection.complex`, `drawing.affine` and `drawables.affine`. Two DOM canvas methods and two passphrase methods are unavailable. The inventory counts methods, not unrestricted overloads.
 
 Call `rcarmo__images__tools__magick` with one `input` path, an ordered array of up to eight paths, or `canvas: {width,height,color}`. Add one to twelve `steps`, and an explicit `output` when any step transforms an image. Inputs cannot exceed 32 MiB combined. Auxiliary `sources` map up to four identifiers to workspace paths when an adapter accepts them. Set `frame` to choose the active frame. For multiframe data, use GIF, WebP or TIFF output or choose a frame explicitly. Inspection-only pipelines do not publish files. If a step both transforms the image and returns measurements, those measurements accompany the saved result.
 
@@ -28,13 +28,15 @@ return await tools.rcarmo__images__tools__magick({
 });
 ```
 
+For drawing, use `image.draw` with a `commands` list, or `image.annotate` for literal text. For example, look up `drawing.line` in help and copy its `callAs` example. Font choices are `regular` and `bold`; `drawables.fontTypeMetrics` reports Inter measurements. For TIFF output, `image.setCompression` accepts `none`, `lzw` or `zip` and applies to the active frame. Set it after any step that replaces that frame.
+
 A failed step stops the pipeline before publication. Codec and argument failures return a small structured error; tool admission and cancellation may reject the call. A replacement made from a callback-owned image uses a bounded PNG copy before the binding releases it. Native-only state such as artifacts, write masks and compression preferences may be lost at that boundary. Visible measurements and output format settings are subject to codec limits.
 
 ## Boundaries and side effects
 
 Use a new path unless the person explicitly asks to replace a file. Replacement needs both `output` and `overwrite: true`. The plugin stages bytes before publishing. The filesystem API does not provide an atomic no-overwrite check or protect against an external directory change between checks. If a call is interrupted after publication begins, check the destination before retrying. Help is replay-safe; processing is not automatically replayed.
 
-Inputs are limited to 16 MiB per file, or 5 MiB for SVG. Jobs accept at most 64 frames, 16,384 px per edge, 16 million aggregate pixels (32 million for a primary JPEG), and 32 MiB of encoded output. The Pi processes one job at a time per session worker. Remote files are read through the active execution environment and processed on the Pi. No image is sent to a provider. The result names files; use `read` separately when the model needs to see an image.
+Inputs are limited to 16 MiB per file, or 5 MiB for SVG. Jobs accept at most 64 frames, 16,384 px per edge, 16 million aggregate pixels (up to 32 million for a primary JPEG in `process`), and 32 MiB of encoded output. The Pi processes one job at a time per session worker. Remote files are read through the active execution environment and processed on the Pi. No image is sent to a provider. The result names files; use `read` separately when the model needs to see an image.
 
 SVGs cannot use external resources, stylesheets, embedded images, scripts or host fonts. Text uses bundled Inter Regular and Bold; glyphs outside their coverage can be unavailable. Set `strip_metadata: true` for shared exports when applicable. Inspection returns profile summaries, not raw EXIF, XMP or ICC bytes.
 

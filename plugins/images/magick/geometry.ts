@@ -232,4 +232,55 @@ export const geometrySpecs: readonly PrimitiveSpec[] = [
 		width: 4,
 		height: 4,
 	}),
+	spec(
+		"houghLine",
+		"Detect prominent lines in a small frame using a bounded Hough window.",
+		object(
+			{
+				width: integer(3, 31),
+				height: integer(3, 31),
+				threshold: integer(1, 2000),
+			},
+			["threshold"],
+		),
+		{ width: 3, height: 3, threshold: 5 },
+		nil,
+		"Uses odd windows and at most 262,144 pixels.",
+	),
+	spec(
+		"implode",
+		"Implode or explode the active frame using bilinear interpolation.",
+		object({ amount: number(-2, 2) }),
+		{ amount: 0.6 },
+	),
+	spec("lower", "Recess a shallow bevel at the active frame's edges.", object({ size: integer(1, 64) }), { size: 2 }),
+	spec("raise", "Raise a shallow bevel at the active frame's edges.", object({ size: integer(1, 64) }), { size: 2 }),
+	spec("removeWriteMask", "Remove the active frame’s write mask.", noArgs, {}),
+	spec(
+		"shadow",
+		"Replace the active frame with a drop shadow using bounded blur and offset.",
+		object(
+			{
+				x: integer(-128, 128),
+				y: integer(-128, 128),
+				sigma: number(0.5, 16),
+				opacity: number(1, 100),
+				color,
+			},
+			["x", "y", "sigma", "opacity"],
+		),
+		{ x: 2, y: 1, sigma: 1, opacity: 60, color: "#151515" },
+	),
+	spec(
+		"swirl",
+		"Swirl the active frame about its centre with bilinear interpolation.",
+		object({ degrees: number(-360, 360) }),
+		{ degrees: 45 },
+	),
+	spec(
+		"wave",
+		"Displace rows in a sinusoidal wave with bilinear interpolation.",
+		object({ amplitude: number(0, 128), length: number(2, 4096) }),
+		{ amplitude: 2, length: 6 },
+	),
 ];

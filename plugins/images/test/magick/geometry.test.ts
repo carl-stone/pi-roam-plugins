@@ -151,3 +151,57 @@ it("runs each extended geometry adapter against real pixels and the pinned codec
 			assert.equal(typeof (result.measurements?.[0]?.value as { angle?: number })?.angle, "number");
 	}
 });
+
+it("runs the remaining small geometry effects and removes an actual write mask", { timeout: 60_000 }, async () => {
+	const { geometrySpecs } = await import("../../magick/geometry.ts");
+	const dimensions: Record<string, [number, number]> = {
+		houghLine: [8, 6],
+		implode: [8, 6],
+		lower: [8, 6],
+		raise: [8, 6],
+		shadow: [12, 10],
+		swirl: [8, 6],
+		wave: [8, 10],
+	};
+	for (const [name, size] of Object.entries(dimensions)) {
+		const spec = geometrySpecs.find(({ id }) => id === `image.${name}`)!;
+		const result = await real(
+			{
+				action: "magick",
+				inputs: [{ type: "png", length: input.length }],
+				sources: [],
+				format: "png",
+				steps: [{ op: spec.id, args: spec.example }],
+			},
+			[input],
+			undefined,
+		);
+		assert.deepEqual([result.width, result.height], size, name);
+		const pixels = PNG.sync.read(Buffer.from(result.bytes!)).data;
+		assert.notDeepEqual(pixels, fixture.data, name);
+		if (name === "wave" || name === "shadow") assert.ok(pixels.some((value, i) => i % 4 === 3 && value < 255));
+	}
+	const mask = new PNG({ width: 8, height: 6 });
+	mask.data.fill(255);
+	const maskBytes = PNG.sync.write(mask);
+	const common = {
+		action: "magick" as const,
+		inputs: [{ type: "png" as const, length: input.length }],
+		sources: [{ id: "mask", type: "png" as const, length: maskBytes.length }],
+		format: "png" as const,
+	};
+	const steps = [{ op: "image.setWriteMask" as const, args: { source: "mask" } }];
+	const masked = await real(
+		{ ...common, steps: [...steps, { op: "image.negate", args: {} }] },
+		[input, maskBytes],
+		undefined,
+	);
+	const unmasked = await real(
+		{ ...common, steps: [...steps, { op: "image.removeWriteMask", args: {} }, { op: "image.negate", args: {} }] },
+		[input, maskBytes],
+		undefined,
+	);
+	assert.deepEqual(PNG.sync.read(Buffer.from(masked.bytes!)).data, fixture.data);
+	const updated = PNG.sync.read(Buffer.from(unmasked.bytes!)).data;
+	assert.deepEqual([...updated.subarray(0, 4)], [255, 255, 127, 255]);
+});

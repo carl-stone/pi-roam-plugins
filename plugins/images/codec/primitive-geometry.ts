@@ -6,6 +6,7 @@ import {
 	MagickColors,
 	MagickGeometry,
 	Percentage,
+	PixelInterpolateMethod,
 } from "@imagemagick/magick-wasm";
 import { b, n, type PrimitiveHandlers, s } from "./primitives-api.ts";
 
@@ -291,6 +292,66 @@ export const geometryHandlers: PrimitiveHandlers = {
 			h = n(args, "height");
 		checkExtent(w, h);
 		image().thumbnail(new MagickGeometry(w, h));
+		return null;
+	},
+	"image.houghLine": ({ image }, args) => {
+		const frame = image(),
+			w = n(args, "width", 3),
+			h = n(args, "height", 3);
+		if (w % 2 !== 1 || h % 2 !== 1 || frame.width * frame.height > 262_144)
+			throw Error("Hough line window or frame exceeds the work bounds");
+		frame.houghLine(w, h, n(args, "threshold"));
+		return null;
+	},
+	"image.implode": ({ image }, args) => {
+		image().implode(n(args, "amount"), PixelInterpolateMethod.Bilinear);
+		return null;
+	},
+	"image.lower": ({ image }, args) => {
+		const frame = image(),
+			size = n(args, "size");
+		if (2 * size >= Math.min(frame.width, frame.height)) throw Error("Bevel size must fit inside the frame");
+		frame.lower(size);
+		return null;
+	},
+	"image.raise": ({ image }, args) => {
+		const frame = image(),
+			size = n(args, "size");
+		if (2 * size >= Math.min(frame.width, frame.height)) throw Error("Bevel size must fit inside the frame");
+		frame.raise(size);
+		return null;
+	},
+	"image.removeWriteMask": ({ image }) => {
+		image().removeWriteMask();
+		return null;
+	},
+	"image.shadow": ({ image, checkExtent }, args) => {
+		const frame = image(),
+			x = n(args, "x"),
+			y = n(args, "y"),
+			sigma = n(args, "sigma");
+		const pad = Math.ceil(8 * sigma) + 4;
+		checkExtent(frame.width + Math.abs(x) + pad, frame.height + Math.abs(y) + pad);
+		frame.shadow(x, y, sigma, new Percentage(n(args, "opacity")), new MagickColor(s(args, "color", "#000000")));
+		frame.resetPage();
+		return null;
+	},
+	"image.swirl": ({ image }, args) => {
+		image().swirl(PixelInterpolateMethod.Bilinear, n(args, "degrees"));
+		return null;
+	},
+	"image.wave": ({ image, checkExtent }, args) => {
+		const frame = image(),
+			amplitude = n(args, "amplitude");
+		checkExtent(frame.width, frame.height + 2 * Math.ceil(amplitude) + 2);
+		const previous = frame.backgroundColor;
+		try {
+			frame.backgroundColor = MagickColors.Transparent;
+			frame.wave(PixelInterpolateMethod.Bilinear, amplitude, n(args, "length"));
+			frame.resetPage();
+		} finally {
+			frame.backgroundColor = previous;
+		}
 		return null;
 	},
 };

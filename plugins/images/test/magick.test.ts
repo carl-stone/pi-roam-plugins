@@ -51,12 +51,20 @@ it("classifies every pinned binding method, including overload counts", async ()
 	}
 	assert.equal(specs.length, byId.size);
 	const inventory = primitiveHelp({ scope: "magick" });
-	assert.equal("entries" in inventory ? inventory.matches : undefined, 267);
+	assert.ok("entries" in inventory);
+	assert.equal(inventory.matches, 267);
+	assert.deepEqual(inventory.counts, { direct: 78, adapted: 176, pending: 3, io: 6, unavailable: 4 });
 	for (const id of all) {
 		const record = primitiveHelp({ primitive: id });
 		assert.ok("status" in record);
 		if ("status" in record && ["pending", "io", "unavailable"].includes(record.status))
 			assert.ok("reason" in record && record.reason);
+		else {
+			assert.ok("example" in record && "argsSchema" in record);
+			const { op, args } = record.example!;
+			assert.ok(byId.has(op), id);
+			assert.doesNotThrow(() => validate(byId.get(op)!.args, args), id);
+		}
 	}
 });
 
@@ -102,6 +110,47 @@ it("rejects raw selectors, unknown fields, missing destinations and invalid over
 				steps: [{ op: "image.strip" }],
 			}),
 		/either/,
+	);
+	assert.throws(
+		() =>
+			validateJob({
+				input: "x.png",
+				output: "y.png",
+				steps: [{ op: "image.transparent", args: { color: "#ffffff\n" } }],
+			}),
+		/color/,
+	);
+	assert.throws(
+		() =>
+			validateJob({
+				canvas: { width: 3, height: 3, color: "#ffffff\n" },
+				output: "y.png",
+				steps: [{ op: "image.strip" }],
+			}),
+		/canvas color/,
+	);
+	assert.throws(
+		() =>
+			validateJob({
+				input: "x.png",
+				output: "y.png",
+				sources: [{ id: "mask\n", path: "b.png" }],
+				steps: [{ op: "image.setWriteMask", args: { source: "mask\n" } }],
+			}),
+		/source identifier/,
+	);
+	assert.throws(
+		() =>
+			validateJob({
+				input: "x.png",
+				output: "y.png",
+				steps: [{ op: "image.setCompression", args: { method: "lzw" } }],
+			}),
+		/requires TIFF/,
+	);
+	assert.throws(
+		() => validateJob({ input: "x.png", output: "y.png", steps: [{ op: "drawing.line" }] }),
+		/use image.draw commands/,
 	);
 });
 

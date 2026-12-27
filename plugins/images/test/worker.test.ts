@@ -140,7 +140,11 @@ it("discovers and invokes Images tools through actual staged Code Mode", { timeo
 					const primitive = await tools.rcarmo__images__tools__help({primitive:"image.crop"});
 					const pipeline = await tools.rcarmo__images__tools__magick({input:"shape.png",output:"pipeline.png",steps:[{op:"image.rotate",args:{degrees:90}},{op:"image.crop",args:{width:4,height:3}},{op:"image.statistics"}]});
 					const refusal = await tools.rcarmo__images__tools__magick({input:"shape.png",output:"not-written.png",steps:[{op:"image.read"}]});
-					return {help, inspected, resized, primitive, pipeline, refusal};
+					const drawing = await tools.rcarmo__images__tools__help({primitive:"drawables.line"});
+					const line = drawing.example;
+					const drawingResult = await tools.rcarmo__images__tools__magick({canvas:{width:48,height:32,color:"#ffffff"},output:"drawn.png",steps:[line,{op:"image.annotate",args:{x:4,y:23,text:"Café",weight:"bold"}},{op:"drawables.fontTypeMetrics",args:{text:"Café",weight:"bold"}}]});
+					const collection = await tools.rcarmo__images__tools__magick({input:["shape.png","pipeline.png"],output:"joined.png",steps:[{op:"collection.appendHorizontally"}]});
+					return {help, inspected, resized, primitive, pipeline, refusal, drawing, drawingResult, collection};
 				`,
 					}),
 					{ stopReason: "toolUse" },
@@ -160,6 +164,13 @@ it("discovers and invokes Images tools through actual staged Code Mode", { timeo
 			assert.match(result, /standardDeviation/);
 			assert.equal(PNG.sync.read(await readFile(join(folder, "pipeline.png"))).height, 3);
 			assert.equal((await readdir(folder)).includes("not-written.png"), false);
+			assert.match(result, /textWidth/);
+			assert.match(result, /callAs/);
+			assert.ok(PNG.sync.read(await readFile(join(folder, "drawn.png"))).data.some((value) => value < 128));
+			assert.equal(
+				PNG.sync.read(await readFile(join(folder, "joined.png"))).width,
+				PNG.sync.read(original).width + 4,
+			);
 		} finally {
 			await harness.close(context);
 		}

@@ -51,7 +51,7 @@ const path = str({ min: 1, max: 4096 });
 const edge = int({ min: 1, max: MAX_EDGE });
 const offset = int({ min: 0, max: MAX_EDGE - 1 });
 const delay = int({ min: 10, max: 655_350 });
-const colour = str({ pattern: "^#[0-9A-Fa-f]{6}$" });
+const colour = str({ pattern: "^#[0-9A-Fa-f]{6}$(?![\\s\\S])" });
 export const ProcessInput = obj({
 	action: oneOf(...imageActions, ...aliases),
 	input: path,
@@ -88,7 +88,7 @@ export const ProcessInput = obj({
 	extend_bottom: opt(offset),
 	extend_left: opt(offset),
 	extend_right: opt(offset),
-	extend_background: opt(str({ pattern: "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$" })),
+	extend_background: opt(str({ pattern: "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$(?![\\s\\S])" })),
 	channel: opt(int({ min: 0, max: 3 })),
 	text: opt(str({ min: 1, max: 512 })),
 	text_color: opt(colour),

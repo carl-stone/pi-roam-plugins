@@ -1,46 +1,17 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { before, it } from "node:test";
-import {
-	ConfigurationFiles,
-	type IMagickImage,
-	ImageMagick,
-	initializeImageMagick,
-	Magick,
-} from "@imagemagick/magick-wasm";
+import { type IMagickImage, ImageMagick } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
+import { initialiseMagick, interFont } from "../../codec/magick-runtime.ts";
 import { drawingHandlers } from "../../codec/primitive-drawing.ts";
 import type { PrimitiveContext } from "../../codec/primitives-api.ts";
 import { drawingAdapters, drawingPending, drawingSpecs } from "../../magick/drawing.ts";
 import { type Args, type PrimitiveId, validate } from "../../magick/spec.ts";
 
-const regular = "Inter-Regular.ttf";
-const bold = "Inter-Bold.ttf";
 const width = 196;
 const height = 88;
 
-before(async () => {
-	const vendor = new URL("../../vendor/", import.meta.url);
-	const binary = await readFile(new URL("raster-codec-scalar.wasm", vendor));
-	assert.equal(
-		createHash("sha256").update(binary).digest("hex"),
-		"13398230634755ad009ec79b6d3bf7ceff3bc1a836a94edf6bcd39ff020bddd2",
-	);
-	const config = ConfigurationFiles.default;
-	config.policy.data = `<?xml version="1.0"?><policymap>
-		<policy domain="delegate" rights="none" pattern="*"/>
-		<policy domain="filter" rights="none" pattern="*"/>
-		<policy domain="path" rights="none" pattern="*"/>
-		<policy domain="path" rights="read" pattern="/fonts/${regular}"/>
-		<policy domain="path" rights="read" pattern="/fonts/${bold}"/>
-		<policy domain="coder" rights="none" pattern="*"/>
-		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
-		<policy domain="coder" rights="read" pattern="XC"/>
-	</policymap>`;
-	await initializeImageMagick(binary, config);
-	for (const name of [regular, bold]) Magick.addFont(name, await readFile(new URL(`fonts/${name}`, vendor)));
-});
+before(() => initialiseMagick());
 
 const white = [255, 255, 255, 255];
 const red = [255, 0, 0, 255];
@@ -69,7 +40,7 @@ function context(image: IMagickImage): PrimitiveContext {
 		image: () => image,
 		collection: notUsed,
 		source: notUsed,
-		interFont: (weight) => (weight === "bold" ? bold : regular),
+		interFont,
 		replaceImage: notUsed,
 		replaceCollection: notUsed,
 		checkExtent: (w, h) => assert.ok(w > 0 && h > 0 && w * h <= 16_000_000),
@@ -353,4 +324,44 @@ it("refuses unknown fields, interpolation, invalid paths and oversized allocatio
 		assert.deepEqual([image.width, image.height], [112, 56]);
 		assert.deepEqual(sample(inspect(image), 0, 0), red);
 	});
+});
+
+it("authenticates typed drawing and Bold Inter measurements in the isolated codec process", async () => {
+	const { magickRunner } = await import("../../run-codec.ts");
+	const { fileURLToPath } = await import("node:url");
+	const run = magickRunner(fileURLToPath(new URL("../../", import.meta.url)));
+	const state = {
+		action: "magick" as const,
+		inputs: [],
+		sources: [],
+		canvas: { width: 100, height: 42, color: "#ffffff" },
+	};
+	const args = { text: "Inter Café", weight: "bold", size: 16 };
+	const result = await run(
+		{
+			...state,
+			format: "png",
+			steps: [
+				{
+					op: "image.draw",
+					args: {
+						commands: [
+							{ op: "font", weight: "bold" },
+							{ op: "fontPointSize", size: 16 },
+							{ op: "fillColor", color: "#222244" },
+							{ op: "text", text: "Inter Café", x: 4, y: 25 },
+						],
+					},
+				},
+				{ op: "drawables.fontTypeMetrics", args },
+			],
+		},
+		[],
+		undefined,
+	);
+	assert.equal(result.frames, 1);
+	assert.equal(result.measurements?.[0]?.step, 2);
+	const metrics = result.measurements?.[0]?.value as { textWidth: number };
+	assert.ok(metrics.textWidth > 35);
+	assert.ok(PNG.sync.read(Buffer.from(result.bytes!)).data.some((v) => v < 70));
 });
