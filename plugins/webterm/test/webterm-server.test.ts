@@ -1,10 +1,36 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as context, type SessionId, until, uuidv7 } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	contribute,
+	defineFacet,
+	editor,
+	type FolderPath,
+	idOf,
+	plugin,
+	type SessionId,
+	until,
+	uuidv7,
+	Workspace,
+} from "@earendil-works/pi-roam/v1";
+import { Machine, type MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { type ShownPart, ShownThings } from "@earendil-works/pi-roam/v1/harness";
+import {
+	NodeExecutionEnv,
+	type RemoteTerminal,
+	type TerminalOptions,
+	Things,
+	thingServer,
+} from "@earendil-works/pi-roam/v1/server";
+import {
+	type KeptTerminals,
+	MachineHosts,
+	machineGone,
+	machineStatus,
+} from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	owner,
 	person,
@@ -77,17 +103,106 @@ it("scans OSC 0/7/133/7501 & standalone BEL, bounds retained ring, encodes tmux 
 	assert.equal(webtermRoute.parse(webtermRoute.format("wt_123"))?.value, "wt_123");
 });
 
+const fixture = plugin("rcarmo.webtermfixture");
+const RemoteMachine = fixture.thing("remote", {
+	implements: Machine,
+	ticks: {},
+	version: 1,
+	make: { atLeast: editor, for: "people" },
+});
+
+// Register a real kind and connector with the native keeper, with test-only files and PTYs at the adapter boundary.
+function remoteMachines() {
+	const hosts = new Map<MachineId, { home: FolderPath; pty: boolean }>();
+	const connects: MachineId[] = [];
+	const opens: { machine: MachineId; options: TerminalOptions }[] = [];
+	const closes: { machine: MachineId; scope: string; id: string }[] = [];
+	const facet = defineFacet((host) => {
+		thingServer(host, RemoteMachine, {
+			implement: ({ thing, self }) => ({ status: machineStatus(self, thing) }),
+			deleted: (machine, ctx) => machineGone(machine, ctx),
+		});
+		contribute(host, fixture.id("connector"), (self) => {
+			self.contribute(MachineHosts, {
+				kind: RemoteMachine.name,
+				connect: async (machine) => {
+					connects.push(machine);
+					const config = hosts.get(machine);
+					assert.ok(config, "no other machine may be reached");
+					const terminals: KeptTerminals = {
+						open: async (options) => {
+							opens.push({ machine, options });
+							const handle = {
+								kept: `kept-${opens.length}`,
+								exited: new Promise<number>(() => {}),
+								write: () => options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0),
+								resize: () => {},
+								detach: () => {},
+							};
+							return handle as unknown as RemoteTerminal;
+						},
+						attach: async () => {
+							throw new Error("unexpected PTY attach");
+						},
+						list: async () => [],
+						close: async (scope, id) => {
+							closes.push({ machine, scope, id });
+						},
+					};
+					return {
+						host: {
+							env: new NodeExecutionEnv({ cwd: config.home }),
+							home: config.home,
+							hidden: [],
+							platform: "posix",
+							uploads: join(config.home, "uploads"),
+							fetch: () => Promise.reject(new Error("unexpected HTTP request")),
+							...(config.pty ? { terminals } : {}),
+						},
+						close: () => {},
+					};
+				},
+			});
+		});
+	});
+	return { hosts, opens, closes, connects, entry: { name: "rcarmo.webtermfixture", facet } };
+}
+
 it("publishes agent-opened Webterms to current and late authorized viewers", async (test) => {
 	const stageRoot = await mkdtemp(join(tmpdir(), "rcarmo-webterm-stage-"));
 	test.after(() => rm(stageRoot, { recursive: true, force: true }));
 	const stagedPlugin = await stagePlugin(stageRoot, "webterm");
 
-	const server = await testServer({ plugins: [stageRoot, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	const remotes = remoteMachines();
+	const server = await testServer(
+		{ plugins: [stageRoot, TEST_MODEL_PROVIDER, TEST_PLACES], facets: [remotes.entry] },
+		context,
+	);
 	try {
-		const harness = await testHarness(server, { plugins: [stagedPlugin, TEST_PLACES] }, context);
+		const as = await owner(server, context);
+		const admin = await server.client(as, context);
+		const pi = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), context);
+		const create = async (label: string, pty: boolean) => {
+			const home = join(stageRoot, label) as FolderPath;
+			await mkdir(home);
+			const machine = await admin.root(async (call) => {
+				const root = await call.get(Workspace, { workspace: pi });
+				const { thing } = await root.makeThing!({ kind: RemoteMachine.name, name: label, input: {} }, call);
+				return idOf(Machine, { thing, kind: RemoteMachine.name, implements: Machine.name })!;
+			}, context);
+			remotes.hosts.set(machine, { home, pty });
+			return { machine, home };
+		};
+		const source = await create("conversation-machine", true);
+		const other = await create("other-machine", true);
+		const noPty = await create("no-pty-machine", false);
+		const folder = join(source.home, "session-folder") as FolderPath;
+		const selected = join(other.home, "selected-folder") as FolderPath;
+		await Promise.all([mkdir(folder), mkdir(selected)]);
+		const location = { machine: source.machine, folder };
+		const harness = await testHarness(server, { plugins: [stagedPlugin, TEST_PLACES], location }, context);
 		try {
 			const { session } = harness;
-			const admin = await server.client(await owner(server, context), context);
 			const runTools = async (code: string) => {
 				harness.respond([
 					() => fauxAssistantMessage(fauxToolCall(CODEMODE_TOOL_NAME, { code }), { stopReason: "toolUse" }),
@@ -144,6 +259,55 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 					assert.ok(opened);
 					assert.equal(opened.name, "build");
 					assert.equal(opened.opener, "agent");
+					assert.equal(opened.machine, source.machine);
+					assert.equal(opened.cwd, folder);
+					assert.deepEqual(remotes.opens[0]?.options.keep, {
+						scope: "rcarmo.webterm",
+						tag: `${session}:${opened.id}`,
+					});
+
+					// Run the same service a pane pick calls, including a different target with an explicit folder.
+					const chosen = await service.openTerminal({ session, machine: other.machine, cwd: selected }, call);
+					assert.equal(chosen.machine, other.machine);
+					assert.equal(chosen.cwd, selected);
+					assert.equal(remotes.opens[1]?.machine, other.machine);
+					assert.equal(remotes.opens[1]?.options.cwd, selected);
+					await service.closeTerminal({ session, terminal: chosen.id }, call);
+
+					const otherResult = await runTools(`return await tools.rcarmo__webterm__terminal__open({
+						machine: ${JSON.stringify(other.machine)},
+					});`);
+					assert.ok(otherResult.includes(JSON.stringify(other.home)), otherResult);
+					const otherAgent = (await service.listTerminals({ session }, call)).terminals.find(
+						(row) => row.machine === other.machine,
+					);
+					assert.ok(otherAgent);
+					assert.equal(
+						otherAgent.cwd,
+						other.home,
+						"an explicit different machine never borrows the conversation's cwd",
+					);
+					assert.equal(remotes.opens[2]?.machine, other.machine);
+					assert.equal(remotes.opens[2]?.options.cwd, other.home);
+					await service.closeTerminal({ session, terminal: otherAgent.id }, call);
+					assert.deepEqual(
+						remotes.closes.map(({ scope, machine }) => ({ scope, machine })),
+						[
+							{ scope: "rcarmo.webterm", machine: other.machine },
+							{ scope: "rcarmo.webterm", machine: other.machine },
+						],
+					);
+
+					await assert.rejects(
+						service.openTerminal({ session, machine: noPty.machine }, call),
+						/does not provide kept terminals/,
+					);
+					await assert.rejects(
+						service.openTerminal({ session, machine: uuidv7() as MachineId }, call),
+						/not available/,
+					);
+					assert.equal(remotes.opens.length, 3, "a missing machine or PTY must not start another shell");
+					assert.deepEqual(remotes.connects, [source.machine, other.machine, noPty.machine]);
 
 					const late = await server.client(
 						await person(server, { name: "Late viewer", in: [session], role: "viewer" }, context),
@@ -153,6 +317,11 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 						const lateService = await lateCall.get(WebtermService, { session });
 						const lateState = await lateService.terminals.watch(lateCall);
 						try {
+							await assert.rejects(
+								lateService.openTerminal({ session, machine: other.machine }, lateCall),
+								/not available/,
+							);
+							assert.equal(remotes.opens.length, 3, "Read does not grant Use");
 							assert.deepEqual(
 								lateState.value.map((row) => row.id),
 								[opened.id],

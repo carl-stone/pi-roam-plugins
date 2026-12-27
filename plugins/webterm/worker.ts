@@ -33,7 +33,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 		const openTool = defineTool({
 			name: "rcarmo__webterm__terminal__open",
 			description:
-				"Open a persistent Ghostty + Kitty-graphics Webterm shell on the conversation's machine (showing it in the Webterm pane without stealing focus) and optionally send an initial command.",
+				"Open a persistent Ghostty + Kitty-graphics Webterm shell at the conversation's location or on an explicit machine. Optionally choose a working folder or send an initial command.",
 			parameters: obj({
 				name: opt(str({ max: 80 })),
 				cwd: opt(str({ min: 1, max: 2048 })),
@@ -47,7 +47,7 @@ export default defineFacet((host: FacetHost<PiRoamPrincipal>) => {
 				const open = harness.value;
 				const convLoc = open ? await open.location(conversationKey(api.conversationId), context) : undefined;
 				const targetMachine = explicitMachine ?? convLoc?.machine;
-				const targetCwd = cwd ?? convLoc?.folder;
+				const targetCwd = cwd ?? (targetMachine === convLoc?.machine ? convLoc?.folder : undefined);
 
 				const created = await chord(async (ctx) => {
 					const svc = await ctx.get(WebtermService, { session });
