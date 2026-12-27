@@ -44,7 +44,7 @@ tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$PI_HYDRA_DIR" pi-
 printf '%s %s %s %s\n' "$route" "$base" "$(awk '$2 == "pi-roam-hydra-linux-x64.tar.gz" {print $1}' SHA256SUMS)" "$(awk '$2 == "pi-roam-hydra-linux-arm64.tar.gz" {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
 ```
 
-If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Pick one of the following ways to run the parent.
+If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Leave credentials, queries and fragments out of the base URL. GitHub’s HTTPS redirects to release assets work without changing the configured base. Pick one of the following ways to run the parent.
 
 ### Let Pi supervise the parent
 

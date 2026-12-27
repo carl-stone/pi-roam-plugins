@@ -16,8 +16,8 @@ Use this skill to pair, verify or recover a Linux machine without exposing its i
 ```sh
 uname -sm
 systemctl show --property=Version --value
-command -v curl || command -v wget
-command -v tar sha256sum flock runuser getent systemctl awk groupadd useradd
+command -v curl prlimit  # Automatic installation only.
+command -v tar sha256sum timeout flock runuser getent systemctl awk groupadd useradd
 ```
 
 ## Choose the connection
@@ -30,7 +30,7 @@ Relay choice and rendezvous are independent. `auto` selects public relays and si
 
 Ask the Pi owner to create a named **Hydra machine** in the agreed workspace. A machine created in a session is only pickable there. To make it available in new sessions, create it in their parent project and check who gains Use and Work. Keep the default relay unless a custom relay is required. Leave **Rendezvous discovery** off unless the parent uses `auto` or `auto+` and the owner approves lookup. Leave **Linux execution account** blank for `pi-hydra` on a new install or the retained binding. To choose an existing local non-root account, use the matching archive with `--user` support and confirm the account has only the required access.
 
-- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**, then runs it privately as root on the remote host with history, verbose input and tracing disabled. It detects the architecture, checks the archive, installs the services and pairs automatically.
+- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**, then runs it privately as root on the remote host with history, verbose input and tracing disabled. It detects the architecture, downloads over HTTPS and verifies the archive before extraction. Use manual installation if the host lacks the download tools or exceeds the 128 MiB or 120-second download limit.
 - **Manual installation**: you may help verify and extract the matching archive. Follow `tools/hydra/installation.md` at the matching [release](https://github.com/rcarmo/pi-roam-plugins/releases) tag. The owner uses **Create pairing record** and **Copy pairing record**. The owner starts `sh ./install.sh` (or `sh ./install.sh --user USER`) as root in a private terminal. The owner pastes the record and presses Enter only at the installer’s `Enter pairing record:` prompt, which reads stdin with echo off. If the prompt does not appear, do not paste.
 
 Never ask for the command, pairing record, ticket or keys in chat. Do not fetch, reconstruct, print or save them, including in tool arguments, screenshots, environment captures or logs. An unused invitation expires after ten minutes. Issuing another replaces it. A successful pairing pins the machine identity.

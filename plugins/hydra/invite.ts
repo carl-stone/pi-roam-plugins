@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { PairingOptions } from "./contract.ts";
 import { locked, slotOf } from "./grants.ts";
 import { validOrigin } from "./relay.ts";
+import { parseReleaseBase, verifiedBundleCommand } from "./release-download.ts";
 import { installerCommand, validExecutionUser } from "./setup.ts";
 
 export { slotOf } from "./grants.ts";
@@ -69,12 +70,12 @@ async function createInvitation(dir: string, machine: string, options?: PairingO
 		const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8"))
 			.trim()
 			.split(/\s+/);
+		const release = base && parseReleaseBase(base);
 		if (
 			extra !== undefined ||
 			!address ||
 			!validRoute(address) ||
-			!base ||
-			!/^https?:\/\/[a-zA-Z0-9.:_/-]+$/.test(base) ||
+			!release ||
 			![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
 		)
 			throw new Error("Invalid Hydra distribution settings.");
@@ -97,7 +98,7 @@ async function createInvitation(dir: string, machine: string, options?: PairingO
 		} finally {
 			await rm(pending, { force: true });
 		}
-		return { base, x64, arm64, executionUser, record: `${peer} ${route} ${slot} ${ticket}` };
+		return { release, x64, arm64, executionUser, record: `${peer} ${route} ${slot} ${ticket}` };
 	});
 }
 
@@ -106,7 +107,7 @@ export async function inviteRecord(dir: string, machine: string, options: Pairin
 }
 
 export async function invite(dir: string, machine: string, options?: PairingOptions) {
-	const { base, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options);
+	const { release, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options);
 	return [
 		`(`,
 		`  set +x +v; set -eu; umask 077`,
@@ -117,11 +118,8 @@ export async function invite(dir: string, machine: string, options?: PairingOpti
 		`  esac`,
 		`  d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT`,
 		`  cd "$d"`,
-		`  url="${base}/pi-roam-hydra-linux-$a.tar.gz"`,
-		`  if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle`,
-		`  else wget -qO bundle "$url"; fi`,
-		`  printf '%s  bundle\\n' "$h" | sha256sum -c -`,
-		`  tar --no-same-owner --no-same-permissions -xzf bundle`,
+		`  base='${release.base}'`,
+		...verifiedBundleCommand(release.protocol),
 		`  ${installerCommand(executionUser)} <<'HYDRA_PAIRING'`,
 		record,
 		`HYDRA_PAIRING`,
