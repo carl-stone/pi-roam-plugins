@@ -12,6 +12,8 @@ Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shell
 
 Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
 
+Ghostty keeps the 12 most recently ended windows per session, including their buffered output. When another window ends, Ghostty removes the oldest ended window. Running windows are unaffected.
+
 ## Watch a terminal or take control
 
 If you can read the session but have only **Read** access to the machine, the pane shows **Watching only**. You can search and export output, but you cannot type, resize the terminal or upload files.
