@@ -24,7 +24,7 @@ With any relay option Iroh can bootstrap over HTTPS, try IPv4 and IPv6 direct pa
 
 ## Set up the parent once
 
-For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. The corresponding tag for plugin 0.2.0 is `pi-roam-hydra-v0.2.0`. If the release is unavailable, wait for it or use a verified build and distribution mirror you operate. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
+For a first installation, use the [GitHub release](https://github.com/rcarmo/pi-roam-plugins/releases) matching the plugin version. Release tags use `pi-roam-hydra-v` followed by the plugin version. If the release is unavailable, wait for it or use a verified build and distribution mirror you operate. The release workflow builds both Linux archives on native runners. Each includes the link executable and that architecture’s unmodified `pi-env` from the repository lockfile. The two archives share one `SHA256SUMS` file. No archive contains an identity or an invitation.
 
 Do not overwrite a running installation. Download both archives, both `.spdx.json` files and `SHA256SUMS` from the official release. Run the following in that directory on a Linux parent with GNU coreutils and util-linux (`/usr/bin/flock`). Set `route` to override the `public` default. Persist the directory if Pi runs in a container. Give Pi and the parent the same local directory inode, owned by the unprivileged Pi account, mode 0700, with Linux file locking. Do not mount it into remote machines.
 

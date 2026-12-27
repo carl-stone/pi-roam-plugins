@@ -38,7 +38,7 @@ import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra, LinkPath } from "./contract.ts";
 import { forgetSlot, makeSlot, pinVersion, revokePairing } from "./grants.ts";
-import { directory, invite, setupMode, slotOf } from "./invite.ts";
+import { directory, invite, inviteRecord, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { emptyReport, followReports } from "./metrics.server.ts";
 import { LinkMetrics, type Report } from "./metrics.ts";
@@ -209,6 +209,10 @@ export default defineFacet((host, self) => {
 				inviteWith: async (options, ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
 					return invite(parent.path.value, thing, options);
+				},
+				inviteRecord: async (options, ctx) => {
+					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
+					return inviteRecord(parent.path.value, thing, options);
 				},
 				invite: async (ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);

@@ -107,6 +107,7 @@ for (const width of [375, 1280])
 						pairingRevision: constant(0),
 						invite: async () => assert.fail("Opening settings must not issue an invitation"),
 						inviteWith: async () => assert.fail("Opening settings must not issue an invitation"),
+						inviteRecord: async () => assert.fail("Opening settings must not issue an invitation"),
 						revoke: async () => assert.fail("Opening settings must not revoke pairing"),
 					})),
 				],

@@ -1,6 +1,7 @@
 [Unit]
 Description=Hydra pi-env channel
 [Service]
+# Hydra execution account v1
 # A kept pi-env terminal lives beyond the serving daemon. Keep its unit until the holder exits.
 ExitType=cgroup
 Environment=SHELL=/bin/sh

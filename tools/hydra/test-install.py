@@ -8,12 +8,15 @@ path. No test-mode environment variables are accepted by the shipped installer.
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
 import unittest
 
 SOURCES = Path(__file__).resolve().parent
@@ -37,7 +40,7 @@ def save(event):
     db.write_text(json.dumps(d))
 
 def entry(kind, name, info):
-    if kind == 'group':
+    if kind == 'group' and not info.get('no_group'):
         return f'{name}:x:{info["gid"]}:'
     if kind == 'passwd' and 'uid' in info:
         return f'{name}:x:{info["uid"]}:{info["gid"]}:{info["comment"]}:{info["home"]}:{info["shell"]}'
@@ -52,10 +55,14 @@ elif op == 'id':
     else:
         print(d['accounts'][args[1]]['gid'])
 elif op == 'getent':
-    if args[:2] == ['-s', 'files']:
+    files = args[:2] == ['-s', 'files']
+    if files:
         args = args[2:]
     kind = args[0]
-    rows = [entry(kind, name, i) for name, i in d['accounts'].items()]
+    accounts = d['accounts']
+    if not files:
+        accounts = accounts | d.get('nss', {})
+    rows = [entry(kind, name, i) for name, i in accounts.items()]
     rows = [r for r in rows if r]
     if len(args) > 1:
         rows = [r for r in rows if args[1] in (r.split(':')[0], r.split(':')[2])]
@@ -98,6 +105,10 @@ elif op == 'stat':
         if file == directory or directory in file.parents:
             u = d['accounts'][name]['uid']
             g = d['accounts'][name]['gid']
+    for i in d['accounts'].values():
+        if 'uid' in i and str(file) == i['home']:
+            u = i['uid']
+            g = i['gid']
     values = {'%u': str(u), '%g': str(g), '%a': format(stat.S_IMODE(s.st_mode), 'o'),
               '%h': str(s.st_nlink), '%s': str(s.st_size)}
     print(' '.join(values[x] for x in args[1].split()))
@@ -236,11 +247,12 @@ exec "$@"
         return json.loads(self.db.read_text())
 
     def run_installer(self, *args, route="public", token="d" * 64, code=0, peer="a" * 64, slot="b" * 32):
-        record = f"{peer} {route} {slot} {token}\n" if not args else ""
+        record = f"{peer} {route} {slot} {token}\n" if not args or args[0] == "--user" else ""
         p = subprocess.run(["/bin/sh", "install.sh", *args], input=record, cwd=self.bundle,
                            text=True, capture_output=True, timeout=90)
-        self.assertNotIn("d" * 64, p.stdout + p.stderr)
-        self.assertNotIn("e" * 64, p.stdout + p.stderr)
+        for field in (peer, slot, token):
+            if len(field) >= 32:
+                self.assertNotIn(field, p.stdout + p.stderr)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
@@ -279,6 +291,31 @@ exec "$@"
         self.config(elf_override=62)
         self.fake_binary("pi-env", "0.0.0")
         self.assertIn("pi-env 1.12.0", self.run_installer(code=1))
+        self.no_mutation()
+
+    def test_terminal_prompt_does_not_echo_pairing_record(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        initial = termios.tcgetattr(slave)
+        self.assertTrue(initial[3] & termios.ECHO)
+        record = f"{'a'*64} invalid-route {'b'*32} {'d'*64}\n".encode()
+        with subprocess.Popen(["/bin/sh", "install.sh"], stdin=slave, cwd=self.bundle,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                self.assertTrue(select.select([process.stderr], [], [], 20)[0], "No pairing prompt")
+                self.assertEqual(process.stderr.readline(), b"Enter pairing record:\n")
+                self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                os.write(master, record)
+                stdout, stderr = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 1, stderr)
+                self.assertIn(b"Invalid Hydra route", stderr)
+                self.assertNotIn(record.strip(), stdout + stderr)
+                self.assertFalse(select.select([master], [], [], 0)[0], "Unexpected terminal echo")
+                self.assertEqual(termios.tcgetattr(slave), initial)
+            finally:
+                if process.poll() is None:
+                    process.kill()
         self.no_mutation()
 
     def test_reserved_group_legacy_and_conflicting_unit_refused(self):
@@ -320,6 +357,169 @@ exec "$@"
         self.assertFalse((self.home / "invite").exists())
         self.assertIn("fresh invitation", self.run_installer(route="auto", token="e"*64, code=1))
         self.assertEqual((self.home / "key").read_bytes(), b"k" * 32)
+
+    def existing_account(self):
+        # Spaces and systemd specifiers in passwd must not be copied into a unit.
+        external = self.root / "remote work %x"
+        external.mkdir()
+        (external / "keep").write_bytes(b"not managed by Hydra\n")
+        return external, {"work-user": {"uid": 7010, "gid": 7020, "home": str(external),
+                                        "comment": "Existing user", "shell": "/bin/bash", "no_group": True},
+                          "work-group": {"gid": 7020}}
+
+    def assert_custom_deployment(self, release):
+        self.assert_deployment(release)
+        self.assertFalse(self.work.exists())
+        unit = (self.units / "pi-hydra-env@.service").read_text().splitlines()
+        self.assertIn("User=work-user", unit)
+        self.assertIn("Group=7020", unit)
+        self.assertIn("WorkingDirectory=~", unit)
+        self.assertIn("ExecStart=/usr/local/lib/pi-hydra/current/run-env 7010 7020", unit)
+        self.assertIn("UMask=0077", unit)
+        self.assertIn("NoNewPrivileges=yes", unit)
+        self.assertIn("CapabilityBoundingSet=", unit)
+        self.assertIn("StandardInput=socket", unit)
+        self.assertFalse(any(line.startswith(("Environment=HOME=", "Environment=SHELL=")) for line in unit))
+        self.assertEqual((self.units / "pi-hydra.service").read_bytes(), (SOURCES / "pi-hydra.service").read_bytes())
+        self.assertEqual((self.units / "pi-hydra-env.socket").read_bytes(), (SOURCES / "pi-hydra-env.socket").read_bytes())
+
+    def test_existing_account_rerun_upgrade_rollback_and_uninstall(self):
+        external, accounts = self.existing_account()
+        before = (external.stat(), (external / "keep").stat())
+        self.config(accounts=accounts)
+        self.run_installer("--user", "work-user")
+        old = os.readlink(self.bin / "current")
+        self.assert_custom_deployment(old)
+        binding = self.bin / ".run-account"
+        self.assertEqual(binding.read_text(), f"work-user 7010 7020 work-group\n{external}\n")
+        self.assertEqual(stat.S_IMODE(binding.stat().st_mode), 0o600)
+        events = self.state()["events"]
+        self.assertIn("already used", self.run_installer("--user", "work-user"))
+        self.assertIn("already used", self.run_installer())
+        self.assertIn("different execution account", self.run_installer("--user", "other", code=1))
+        self.assertEqual(self.state()["events"], events)
+
+        self.fake_binary("pi-roam-hydra", "0.2.0")
+        self.config(fail_start="pi-hydra.service")
+        self.assertIn("restoring", self.run_installer("upgrade", code=1))
+        self.assert_custom_deployment(old)
+        self.config(kill_start="pi-hydra.service")
+        self.run_installer("upgrade", code=-9)
+        self.assertIn("recovering", self.run_installer("upgrade"))
+        new = os.readlink(self.bin / "current")
+        self.assertNotEqual(new, old)
+        self.assert_custom_deployment(new)
+        self.assertEqual(os.readlink(self.bin / "previous"), old)
+        self.run_installer("rollback")
+        self.assert_custom_deployment(old)
+        self.assertEqual(os.readlink(self.bin / "previous"), new)
+        self.run_installer("uninstall")
+        self.assertFalse(list(self.bin.glob("release.*")))
+        self.assertFalse(list(self.units.rglob("pi-hydra*")))
+        self.assertTrue(binding.is_file())
+        self.assertIn("different execution account", self.run_installer("--user", "other", code=1))
+        self.run_installer()
+        self.assert_custom_deployment(os.readlink(self.bin / "current"))
+        installed = self.state()["accounts"]
+        self.assertEqual(installed, accounts | {"pi-hydra-link": installed["pi-hydra-link"]})
+        self.assertEqual(["keep"], [p.name for p in external.iterdir()])
+        self.assertEqual((external / "keep").read_bytes(), b"not managed by Hydra\n")
+        for prior, path in zip(before, (external, external / "keep")):
+            current = path.stat()
+            self.assertEqual((prior.st_ino, prior.st_mtime_ns, prior.st_ctime_ns, prior.st_mode),
+                             (current.st_ino, current.st_mtime_ns, current.st_ctime_ns, current.st_mode))
+
+    def test_custom_preflight_refuses_invalid_or_ambiguous_account(self):
+        for name in ("", "-o", "a b", "a%b", "a\nUser=root", "User", "a" * 33):
+            with self.subTest(name=name):
+                self.assertIn("Invalid execution account name", self.run_installer("--user", name, code=1))
+        for name in ("root", "pi-hydra-link", "pi-hydra"):
+            with self.subTest(name=name):
+                self.run_installer("--user", name, code=1)
+        self.assertIn("unique, local", self.run_installer("--user", "missing", code=1))
+        external, accounts = self.existing_account()
+        user = accounts["work-user"]
+        group = accounts["work-group"]
+        alias = external.with_name("alias")
+        alias.symlink_to(external, target_is_directory=True)
+        variants = [
+            {"work-user": user | {"uid": 0}},
+            {"work-user": user | {"gid": 0}, "work-group": {"gid": 0}},
+            {"same-uid": user},
+            {"same-gid": group},
+            {"work-user": user | {"home": str(alias)}},
+            {"work-user": user | {"home": str(external / "missing")}},
+        ]
+        for invalid in variants:
+            with self.subTest(invalid=invalid):
+                self.config(accounts=accounts | invalid)
+                self.assertIn("unique, local", self.run_installer("--user", "work-user", code=1))
+        self.config(accounts={}, nss=accounts)
+        self.assertIn("unique, local", self.run_installer("--user", "work-user", code=1))
+        self.config(accounts=accounts, nss={"work-user": user | {"uid": 8010}})
+        self.assertIn("unique, local", self.run_installer("--user", "work-user", code=1))
+        self.no_mutation()
+
+    def test_custom_binding_change_or_loss_is_refused_before_maintenance(self):
+        _, accounts = self.existing_account()
+        self.config(accounts=accounts)
+        self.run_installer("--user", "work-user")
+        release = os.readlink(self.bin / "current")
+        events = self.state()["events"]
+        actual = self.state()["accounts"]
+        for changed in ({"work-user": accounts["work-user"] | {"uid": 8010}},
+                        {"work-user": accounts["work-user"] | {"gid": 8020}, "work-group": {"gid": 8020}}):
+            with self.subTest(changed=changed):
+                self.config(accounts=actual | changed)
+                self.assertIn("changed", self.run_installer("upgrade", code=1))
+        self.config(accounts=actual)
+        binding = self.bin / ".run-account"
+        original = binding.read_bytes()
+        binding.unlink()
+        self.assertIn("Missing or invalid execution account record", self.run_installer("uninstall", code=1))
+        binding.write_bytes(original)
+        binding.chmod(0o600)
+        self.assert_custom_deployment(release)
+        self.assertEqual(self.state()["events"], events)
+
+    def test_legacy_managed_bundle_can_upgrade_and_roll_back_but_not_adopt(self):
+        service = self.bundle / "pi-hydra-env@.service"
+        template = service.read_text()
+        service.write_text(template.replace("# Hydra execution account v1\n", ""))
+        _, accounts = self.existing_account()
+        self.config(accounts=accounts)
+        self.assertIn("matching newer Hydra archive", self.run_installer("--user", "work-user", code=1))
+        self.no_mutation()
+        self.run_installer()
+        old = os.readlink(self.bin / "current")
+        self.assertFalse((self.bin / ".run-account").exists())
+        self.assertEqual((self.bin / ".managed").read_text(), "hydra-install-v1\n")
+        self.assertTrue(self.work.is_dir())
+        unit = (self.units / service.name).read_text()
+        for line in ("User=pi-hydra", "Group=pi-hydra", "WorkingDirectory=/var/lib/pi-hydra",
+                     "Environment=HOME=/var/lib/pi-hydra", "Environment=SHELL=/bin/sh"):
+            self.assertIn(line, unit.splitlines())
+        self.assertIn("Omit --user", self.run_installer("--user", "work-user", code=1))
+        service.write_text(template)
+        self.run_installer("upgrade")
+        self.run_installer("rollback")
+        self.assert_deployment(old)
+        self.assertEqual((self.units / service.name).read_text(), unit)
+
+    def test_run_env_requires_nonzero_and_bound_ids_before_exec(self):
+        wrapper = self.bundle / "run-env"
+        pi_env = self.bundle / "pi-env"
+        pi_env.write_text("#!/bin/sh\ntest \"$*\" = 'serve --token 0123456789abcdef0123456789abcdef'\n")
+        token = "0123456789abcdef0123456789abcdef\n"
+        args = (str(os.geteuid()), str(os.getegid()))
+        for ids, code in (((), 0), (args, 0), (("0", args[1]), 1), ((args[0], "-1"), 1), ((args[0],), 1)):
+            with self.subTest(ids=ids):
+                result = subprocess.run(["/bin/sh", wrapper, *ids], input=token, text=True, capture_output=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout, "")
+        wrapper.write_text(wrapper.read_text().replace("$(PATH=/usr/bin:/bin id -u)", "0"))
+        result = subprocess.run(["/bin/sh", wrapper], input=token, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_change_route_for_same_parent_and_slot(self):
         old = "public,https://bad.example"

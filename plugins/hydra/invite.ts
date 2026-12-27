@@ -3,8 +3,10 @@ import { constants } from "node:fs";
 import { lstat, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
+import type { PairingOptions } from "./contract.ts";
 import { locked, slotOf } from "./grants.ts";
 import { validOrigin } from "./relay.ts";
+import { installerCommand, validExecutionUser } from "./setup.ts";
 
 export { slotOf } from "./grants.ts";
 export function directory(dataDir?: string) {
@@ -41,12 +43,7 @@ export async function setupMode(dir: string) {
 		await file.close();
 	}
 }
-interface Options {
-	mode: string;
-	rendezvous: boolean;
-	relay: string;
-}
-function clientRoute(parent: string, options?: Options) {
+function clientRoute(parent: string, options?: PairingOptions) {
 	if (!options) return parent;
 	const current = mode(parent);
 	if (current !== options.mode || current === "unavailable")
@@ -62,7 +59,9 @@ function clientRoute(parent: string, options?: Options) {
 
 // The sidecar and Pi run under the same trusted account. Never derive paths or
 // shell syntax from machine names. No invitation travels to the download site.
-export async function invite(dir: string, machine: string, options?: Options) {
+async function createInvitation(dir: string, machine: string, options?: PairingOptions) {
+	const executionUser = options?.executionUser ?? "";
+	if (!validExecutionUser(executionUser)) throw new Error("Invalid Hydra execution account.");
 	return locked(dir, async () => {
 		const slot = slotOf(machine);
 		const folder = join(dir, slot);
@@ -98,18 +97,34 @@ export async function invite(dir: string, machine: string, options?: Options) {
 		} finally {
 			await rm(pending, { force: true });
 		}
-		return [
-			`(set -eu`,
-			`umask 077`,
-			`d=$(mktemp -d)`,
-			`trap 'rm -rf "$d"' EXIT`,
-			`cd "$d"`,
-			`case $(uname -m) in x86_64) a=x64 h=${x64};; aarch64|arm64) a=arm64 h=${arm64};; *) echo 'Unsupported architecture' >&2; exit 1;; esac`,
-			`url=${base}/pi-roam-hydra-linux-$a.tar.gz`,
-			`if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle; else wget -qO bundle "$url"; fi`,
-			`echo "$h  bundle" | sha256sum -c -`,
-			`tar --no-same-owner --no-same-permissions -xzf bundle`,
-			`printf '%s\\n' '${peer} ${route} ${slot} ${ticket}' | sh install.sh)`,
-		].join("; ");
+		return { base, x64, arm64, executionUser, record: `${peer} ${route} ${slot} ${ticket}` };
 	});
+}
+
+export async function inviteRecord(dir: string, machine: string, options: PairingOptions) {
+	return (await createInvitation(dir, machine, options)).record;
+}
+
+export async function invite(dir: string, machine: string, options?: PairingOptions) {
+	const { base, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options);
+	return [
+		`(`,
+		`  set +x +v; set -eu; umask 077`,
+		`  case $(uname -m) in`,
+		`    x86_64) a=x64 h=${x64} ;;`,
+		`    aarch64|arm64) a=arm64 h=${arm64} ;;`,
+		`    *) echo 'Unsupported architecture' >&2; exit 1 ;;`,
+		`  esac`,
+		`  d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT`,
+		`  cd "$d"`,
+		`  url="${base}/pi-roam-hydra-linux-$a.tar.gz"`,
+		`  if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle`,
+		`  else wget -qO bundle "$url"; fi`,
+		`  printf '%s  bundle\\n' "$h" | sha256sum -c -`,
+		`  tar --no-same-owner --no-same-permissions -xzf bundle`,
+		`  ${installerCommand(executionUser)} <<'HYDRA_PAIRING'`,
+		record,
+		`HYDRA_PAIRING`,
+		`)`,
+	].join("\n");
 }

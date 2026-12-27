@@ -1,9 +1,24 @@
-import { bool, editor, type IdOf, int, method, nul, obj, oneOf, type Static, str } from "@earendil-works/pi-roam/v1";
+import {
+	bool,
+	editor,
+	type IdOf,
+	int,
+	method,
+	nul,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { messages } from "./messages.ts";
 import { hydraPlugin } from "./plugin.ts";
 export const LinkPath = oneOf("loading", "unavailable", "unpaired", "offline", "connecting", "direct", "relay");
 export type LinkPath = Static<typeof LinkPath>;
+
+const PairingOptions = obj({ mode: str(), rendezvous: bool(), relay: str(), executionUser: opt(str()) });
+export type PairingOptions = Static<typeof PairingOptions>;
 
 export const Hydra = hydraPlugin.thing("machine", {
 	implements: Machine,
@@ -13,13 +28,14 @@ export const Hydra = hydraPlugin.thing("machine", {
 	methods: {
 		invite: method(undefined, str()),
 		revoke: method(int(), nul()),
-		inviteWith: method(obj({ mode: str(), rendezvous: bool(), relay: str() }), str()),
+		inviteWith: method(PairingOptions, str()),
+		inviteRecord: method(PairingOptions, str()),
 	},
 	ticks: {
 		pair: {
 			label: messages.message("edit"),
 			for: "people",
-			gives: ["invite", "inviteWith", "revoke"],
+			gives: ["invite", "inviteWith", "inviteRecord", "revoke"],
 			atLeast: editor,
 		},
 	},

@@ -1,4 +1,4 @@
-import { Button, CopyButton, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, CopyButton, Link, Stack, Text } from "@earendil-works/elanor-react";
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import {
 	CheckRow,
@@ -22,6 +22,9 @@ import { HydraIcon } from "./icon.tsx";
 import { messages } from "./messages.ts";
 import { contributeHydraPane } from "./pane-web.tsx";
 import { validOrigin } from "./relay.ts";
+import { installerCommand, validExecutionUser } from "./setup.ts";
+
+const RELEASES = "https://github.com/rcarmo/pi-roam-plugins/releases";
 
 function Status({ held }: ThingSettingsProps<typeof Hydra, readonly ["linkPath"]>) {
 	const { t } = useMessages(messages);
@@ -75,24 +78,28 @@ function Pairing({ mode, pair }: { mode: string; pair: NonNullable<SetupProps["h
 	const [choice, choose] = useState<"default" | "custom">("default");
 	const [relay, setRelay] = useState("");
 	const selected = choice === "custom" ? relay.trim() : "";
-	const invalid = choice === "custom" && (!selected.startsWith("https://") || !validOrigin(selected));
+	const invalidRelay = choice === "custom" && (!selected.startsWith("https://") || !validOrigin(selected));
+	const [method, setMethod] = useState<"automatic" | "manual">("automatic");
+	const [executionUser, setExecutionUser] = useState("");
+	const invalidAccount = !validExecutionUser(executionUser);
+	const manual = method === "manual";
 	const copy = useRef<HTMLButtonElement>(null);
 	const moveFocus = useRef(false);
-	const [command, set] = useState<string>();
+	const [secret, setSecret] = useState<string>();
 	useEffect(() => {
-		if (!command) return;
+		if (!secret) return;
 		if (moveFocus.current) {
 			copy.current?.focus();
 			moveFocus.current = false;
 		}
-		const timer = setTimeout(() => set(undefined), 600000);
+		const timer = setTimeout(() => setSecret(undefined), 600000);
 		return () => clearTimeout(timer);
-	}, [command]);
+	}, [secret]);
 	if (mode === "unavailable") return <RowNote>{t("unconfigured")}</RowNote>;
 	const inherited = mode.startsWith("private") ? t("parentRelay") : t("publicRelay");
 	return (
 		<Stack gap="small">
-			{mode !== "direct" && !command ? (
+			{mode !== "direct" && !secret ? (
 				<div>
 					<RowHeading>{t("connection")}</RowHeading>
 					<RowList>
@@ -124,28 +131,76 @@ function Pairing({ mode, pair }: { mode: string; pair: NonNullable<SetupProps["h
 						/>
 					</RowList>
 					{choice === "custom" ? <RowNote>{t("customHint")}</RowNote> : null}
-					{invalid && selected ? <ErrorLine text={t("invalidOrigin")} /> : null}
+					{invalidRelay && selected ? <ErrorLine text={t("invalidOrigin")} /> : null}
 				</div>
 			) : null}
-			<RowNote>{t("instructions")}</RowNote>
-			{command ? (
-				<CopyButton ref={copy} copiedLabel={t("copied")} value={() => command}>
-					{t("copy")}
+			{!secret ? (
+				<div>
+					<RowHeading>{t("installation")}</RowHeading>
+					<RowList>
+						<PickRow<"automatic" | "manual">
+							label={t("installationMethod")}
+							value={method}
+							options={[
+								{ value: "automatic", label: t("automatic") },
+								{ value: "manual", label: t("manual") },
+							]}
+							presentation="dropdown"
+							pending={action.pending}
+							onPick={setMethod}
+						/>
+						<InputRow
+							label={t("executionUser")}
+							value={executionUser}
+							onChange={(user) => {
+								if (!action.pending) setExecutionUser(user);
+							}}
+						/>
+					</RowList>
+					<RowNote>{t("accountNote")}</RowNote>
+					{invalidAccount ? <ErrorLine text={t("invalidAccount")} /> : null}
+				</div>
+			) : null}
+			{manual ? (
+				<>
+					<RowNote>
+						{t("manualInstructions")}{" "}
+						<Link href={RELEASES} target="_blank" rel="noreferrer" variant="inherit">
+							{t("releaseDownloads")}
+						</Link>
+					</RowNote>
+					{invalidAccount ? null : (
+						<>
+							<RowNote>
+								<code>{installerCommand(executionUser)}</code>
+							</RowNote>
+							<RowNote>{t("manualPrompt")}</RowNote>
+						</>
+					)}
+				</>
+			) : (
+				<RowNote>{t("instructions")}</RowNote>
+			)}
+			<RowNote>{t("grantNote")}</RowNote>
+			{secret ? (
+				<CopyButton ref={copy} copiedLabel={t("copied")} value={() => secret}>
+					{t(manual ? "copyRecord" : "copy")}
 				</CopyButton>
 			) : (
 				<Button
-					disabled={invalid}
+					disabled={invalidRelay || invalidAccount}
 					pending={action.pending}
 					onClick={(event) => {
 						const trigger = event.currentTarget;
 						void action.run(async (ctx) => {
-							const line = await pair.inviteWith({ mode, rendezvous: discover, relay: selected }, ctx);
+							const options = { mode, rendezvous: discover, relay: selected, executionUser };
+							const value = manual ? await pair.inviteRecord(options, ctx) : await pair.inviteWith(options, ctx);
 							moveFocus.current = document.activeElement === trigger;
-							set(line);
+							setSecret(value);
 						});
 					}}
 				>
-					{t("issue")}
+					{t(manual ? "issueRecord" : "issue")}
 				</Button>
 			)}
 			<ErrorLine text={action.error} />

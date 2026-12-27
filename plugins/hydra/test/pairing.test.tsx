@@ -12,18 +12,25 @@ import web from "../web.tsx";
 function Page() {
 	return <PageView current page={usePageView()} />;
 }
-for (const [width, owner] of [
-	[375, true],
-	[1280, true],
-	[375, false],
+for (const [width, setup] of [
+	[375, "automatic"],
+	[1280, "automatic"],
+	[375, "manual"],
+	[1280, "manual"],
+	[375, "non-owner"],
+	[1280, "read-only"],
 ] as const)
-	it(`machine settings for ${owner ? "an owner" : "a non-owner"} at ${width}px`, async () => {
+	it(`${setup} machine settings at ${width}px`, async () => {
+		const owner = setup !== "non-owner";
+		const readOnly = setup === "read-only";
+		const manual = setup === "manual";
+		const content = manual ? "private record fixture" : "private command fixture";
 		const pi = ids.workspace("pi");
 		const thing = ids.thing("hydra", Hydra);
 		const paired = standInValue<boolean>(false);
 		const issued: unknown[] = [];
 		const revoked: number[] = [];
-		const path = standInValue<LinkPath>(owner ? "unpaired" : "direct");
+		const path = standInValue<LinkPath>("unpaired");
 		const mode = standInValue<string>("auto");
 		const viewport = { phone: width < 600, width, height: 800 };
 		const page = await fixturePage(
@@ -34,7 +41,7 @@ for (const [width, owner] of [
 					workspace: pi,
 					kind: ids.kind("pi.things.pi"),
 					name: "Root",
-					things: [{ thing, kind: Hydra.name, name: "Lab", ticks: ["read", "use", "pair"] }],
+					things: [{ thing, kind: Hydra.name, name: "Lab", ticks: readOnly ? ["read"] : ["read", "use", "pair"] }],
 				},
 				serve: [
 					standIn(Hydra, ({ self }) => ({
@@ -55,8 +62,12 @@ for (const [width, owner] of [
 							throw new Error("expected explicit options");
 						},
 						inviteWith: async (options) => {
-							issued.push(options);
-							return "stand-in only";
+							issued.push({ method: "automatic", options });
+							return content;
+						},
+						inviteRecord: async (options) => {
+							issued.push({ method: "manual", options });
+							return content;
 						},
 					})),
 				],
@@ -68,30 +79,77 @@ for (const [width, owner] of [
 		);
 		try {
 			page.render(<Page />);
-			if (!owner) {
-				paired.set(true);
+			if (!owner || readOnly) {
 				const status = await page.screen.findByRole("status", { name: "Link status" });
-				assert.equal(status.textContent, "Connected · Direct");
-				assert.ok(page.screen.queryByRole("button", { name: "Revoke pairing" }) === null);
+				assert.equal(status.textContent, "Waiting for pairing");
+				await page.loaded();
+				assert.ok(page.screen.queryByRole("combobox", { name: /Installation method/ }) === null);
+				assert.ok(page.screen.queryByRole("textbox", { name: "Linux execution account" }) === null);
+				assert.ok(page.screen.queryByRole("button", { name: "Create pairing record" }) === null);
 				assert.ok(page.screen.queryByRole("button", { name: "Create installation command" }) === null);
+				assert.deepEqual(issued, []);
+				paired.set(true);
+				path.set("direct");
+				await waitFor(() => assert.equal(status.textContent, "Connected · Direct"));
+				assert.ok(page.screen.queryByRole("button", { name: "Revoke pairing" }) === null);
 				return;
 			}
-			const issue = await page.screen.findByRole("button", { name: "Create installation command" });
 			const discovery = await page.screen.findByRole("checkbox", { name: "Rendezvous discovery" });
 			discovery.focus();
 			await page.user.keyboard(" ");
-			await page.behavior.setViewport(viewport, "dark");
-			await waitFor(() => assert.ok(document.activeElement === discovery));
 			assert.ok(page.screen.queryByText("Iroh public"));
 			assert.equal(page.screen.queryByRole("textbox", { name: "Relay URL" }) === null, true);
+			const method = await page.screen.findByRole("combobox", {
+				name: "Installation method Automatic installation",
+			});
+			if (manual) {
+				method.focus();
+				await page.user.keyboard("{Enter}");
+				const option = await page.screen.findByRole("option", { name: "Manual installation" });
+				await page.user.click(option);
+				await waitFor(() => assert.ok(document.activeElement === method));
+				assert.ok(page.screen.getByRole("link", { name: "Hydra releases" }));
+				assert.ok(page.screen.getByText("sh ./install.sh"));
+				assert.ok(page.screen.getByText(/Enter pairing record: prompt/));
+			}
+			const issue = (await page.screen.findByRole("button", {
+				name: manual ? "Create pairing record" : "Create installation command",
+			})) as HTMLButtonElement;
+			const field = (await page.screen.findByRole("textbox", {
+				name: "Linux execution account",
+			})) as HTMLInputElement;
+			await page.user.type(field, "root");
+			assert.ok(issue.disabled);
+			if (manual) assert.equal(page.screen.queryByText("sh ./install.sh"), null);
+			issue.click();
+			assert.deepEqual(issued, []);
+			await page.user.clear(field);
+			const executionUser = manual || width > 600 ? "_lab_user2" : "";
+			if (executionUser) await page.user.type(field, executionUser);
+			await page.behavior.setViewport(viewport, "dark");
+			await waitFor(() => assert.ok(document.activeElement === field));
+			assert.equal(field.value, executionUser);
+			assert.ok(!issue.disabled);
+			if (manual) assert.ok(page.screen.getByText(`sh ./install.sh --user ${executionUser}`));
+			for (const control of [method, field, issue]) {
+				const rect = control.getBoundingClientRect();
+				assert.ok(rect.left >= 0 && rect.right <= width && rect.width > 0);
+			}
 			issue.focus();
 			await page.user.keyboard("{Enter}");
-			const copy = await page.screen.findByRole("button", { name: "Copy installation command" });
-			assert.deepEqual(issued, [{ mode: "auto", rendezvous: false, relay: "" }]);
+			const copy = await page.screen.findByRole("button", {
+				name: manual ? "Copy pairing record" : "Copy installation command",
+			});
+			assert.deepEqual(issued, [
+				{ method: setup, options: { mode: "auto", rendezvous: false, relay: "", executionUser } },
+			]);
 			await waitFor(() => assert.ok(document.activeElement === copy));
 			await page.behavior.setViewport(viewport, "light");
 			await waitFor(() => assert.ok(document.activeElement === copy));
-			assert.ok(!document.body.textContent?.includes("stand-in only"));
+			assert.ok(!document.body.textContent?.includes(content));
+			assert.ok(!document.body.innerHTML.includes(content));
+			await page.user.keyboard("{Enter}");
+			await waitFor(async () => assert.equal((await navigator.clipboard.readText()) === content, true));
 			paired.set(true);
 			path.set("connecting");
 			await waitFor(() => assert.ok(!copy.isConnected));

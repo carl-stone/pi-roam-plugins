@@ -17,6 +17,7 @@ import server from "../server.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const distribution = `127.0.0.1:41234 https://example.invalid/release ${"a".repeat(64)} ${"b".repeat(64)}`;
+const pairingOptions = { mode: "direct", relay: "", rendezvous: false };
 it("only owners pair or revoke; live path is redacted and deletion retires the slot", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "hydra-test-"));
 	const prev = process.env.PI_HYDRA_DIR;
@@ -70,6 +71,10 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		await k.role(k.pi, thing, { kind: "agent", session }, "editor");
 		await assert.rejects(diagnostics(principal));
 		await assert.rejects(grantForWorker());
+		await k.holding(principal, k.pi, thing, async (ref) => {
+			assert.equal(typeof ref.inviteRecord, "undefined");
+			assert.equal(typeof ref.inviteWith, "undefined");
+		});
 		const initialPin = join(dir, slotOf(thing), "peer");
 		await writeFile(initialPin, "temporary pairing", { mode: 0o600 });
 		await k.host.root(
@@ -95,20 +100,39 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		);
 		await rm(initialPin);
 		await k.holding(editor, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.invite);
+			assert.ok(ref.invite && ref.inviteWith && ref.inviteRecord);
 			await assert.rejects(ref.invite(c));
+			await assert.rejects(ref.inviteWith(pairingOptions, c));
+			await assert.rejects(ref.inviteRecord(pairingOptions, c));
 		});
 		await rm(join(dir, "distribution"));
+		const folder = join(dir, slotOf(thing));
+		const grant = join(folder, "invite");
+		await assert.rejects(stat(grant), { code: "ENOENT" });
 		await k.holding(admin, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.invite && ref.setupMode);
+			assert.ok(ref.invite && ref.inviteWith && ref.inviteRecord && ref.setupMode);
 			await until(ref.setupMode, (value) => value === "unavailable", within("missing distribution", c));
 			await writeFile(join(dir, "distribution"), distribution);
 			await until(ref.setupMode, (value) => value === "direct", within("configured while held", c));
 			const command = await ref.invite(c);
-			assert.ok(command.includes("x86_64") && command.includes("aarch64"));
+			assert.ok(command.includes("x86_64") && command.includes("aarch64") && !command.includes("--user"));
+			const legacy = await ref.inviteWith(pairingOptions, c);
+			assert.ok(legacy.includes("sh ./install.sh <<") && !legacy.includes("--user"));
+			const firstTicket = await readFile(grant, "utf8");
+			for (const executionUser of ["root", "pi-hydra-link", "A", "-x", "x;id", "x\n", "x ", "x".repeat(33)]) {
+				const options = { ...pairingOptions, executionUser };
+				await assert.rejects(ref.inviteWith(options, c));
+				await assert.rejects(ref.inviteRecord(options, c));
+				assert.equal((await readFile(grant, "utf8")) === firstTicket, true);
+			}
+			const manual = await ref.inviteRecord({ ...pairingOptions, executionUser: "_test-2" }, c);
+			const secondTicket = await readFile(grant, "utf8");
+			assert.notEqual(firstTicket, secondTicket);
+			assert.equal(manual === `${"0".repeat(64)} 127.0.0.1:41234 ${slotOf(thing)} ${secondTicket}`, true);
+			const fresh = await ref.inviteWith({ ...pairingOptions, executionUser: "_test-2" }, c);
+			assert.ok(fresh.includes("sh ./install.sh --user _test-2"));
+			assert.equal(fresh.includes(secondTicket), false);
 		});
-		const folder = join(dir, slotOf(thing));
-		const grant = join(folder, "invite");
 		const pin = join(folder, "peer");
 		const history = join(folder, "history.v1");
 		let path = "relay\n";
