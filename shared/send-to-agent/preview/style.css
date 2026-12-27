@@ -1,8 +1,9 @@
+@import "../send-to-agent.module.css";
 #review-sample {
-	margin-top: 0.65rem;
-}
-#review-sample p {
-	padding: 0.6rem;
-	background: var(--surface);
-	border-radius: 6px;
+	justify-self: end;
+	max-inline-size: 100%;
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+	box-shadow: var(--semantic-shadow-popup);
 }
