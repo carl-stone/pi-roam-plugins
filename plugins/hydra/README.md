@@ -4,7 +4,7 @@ Add a Linux host to Pi Roam’s machine picker. Use it for sessions, agent work,
 
 ## Before you pair the first machine
 
-Installing the plugin adds the machine type and dashboard. **The Pi operator sets up one parent per Pi.** After that, pair each remote host from its machine settings.
+Installing the plugin adds the machine type and dashboard. **The Pi operator sets up one parent per Pi.** After that, pair each remote host in machine settings or request installation through a trusted native Machine connection.
 
 1. Find the [release](https://github.com/rcarmo/pi-roam-plugins/releases) matching this plugin. In the source at its `pi-roam-hydra-v<VERSION>` tag, follow **Set up the parent** in `tools/hydra/README.md` on the Linux server that runs Pi. If the matching release is not available, wait for it or use your own verified build, instructions and distribution mirror.
 2. Choose who runs the parent. Pi can supervise a locally installed, checksum-pinned executable, including in a container without systemd. Alternatively, run it under your service manager. Use one supervisor, not both. Keep the parent’s private state on persistent storage.
@@ -32,11 +32,11 @@ The folder picker offers the execution account’s home. Terminals start in the 
 
 ## Provision with an agent
 
-Give the agent the unpaired Hydra machine and the existing remote machine for installation. The transport must already have root access to the intended Linux systemd host through a trusted native Pi Roam Machine connection, such as SSH. Check both machines and the transport’s current destination before approving in the Pi owner’s **Inbox**. The installation relies on the transport’s existing authentication and trust, including its handling of private stdin.
+Give the agent the unpaired Hydra machine and the existing remote machine for installation. The transport must already have root access to the intended Linux systemd host through a trusted native Pi Roam Machine connection, such as SSH. Pi can open the existing transport while preparing the review. Before approving in the Pi owner’s **Inbox**, check both machines, the transport’s current destination and the selected Linux execution account. A changed connection needs a new review. The installation relies on the transport’s existing authentication, root access and handling of private stdin.
 
-This path uses the same verified HTTPS archive and download limits as the installation command in settings. Rendezvous lookup stays off. The installer uses `pi-hydra` on a fresh install or the retained account. The Inbox tool requires the native Machine connection; it does not accept a Proxmox or Portainer ID.
+This path uses the same verified HTTPS archive and download limits as the installation command in settings. Rendezvous lookup stays off. The agent can request an existing non-root Linux account. If it leaves the account unspecified, the installer uses `pi-hydra` on a fresh install or keeps the retained binding. The Inbox tool requires the native Machine connection; it does not accept a Proxmox or Portainer ID.
 
-For a different execution account on a fresh install, or to run the generated command through cloud-init, Proxmox QEMU or LXC, Portainer Docker exec, or ordinary SSH, use the machine settings above. Read `rcarmo.hydra:hydra-provision` in Pi Docs for the owner handoff and steps for each method.
+Without a suitable native root connection, use the machine settings above to generate a command for cloud-init, Proxmox QEMU or LXC, Portainer Docker exec, or ordinary SSH. A non-root SSH login can use existing sudo in a private owner session; the Inbox tool does not elevate it. Read `rcarmo.hydra:hydra-provision` in Pi Docs for the owner handoff and steps for each method.
 
 For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 

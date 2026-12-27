@@ -52,14 +52,30 @@ export default defineFacet((host, self) => {
 									processId = id;
 									record = "";
 									appendFileSync(join(dir, "trace"), `${JSON.stringify(req)}\n`);
-									if (readFileSync(join(dir, "mode"), "utf8") === "paused") {
+									const mode = readFileSync(join(dir, "mode"), "utf8");
+									send(4, id, { kind: "started", pid: 7 });
+									const stdout = (text: string) =>
+										send(4, id, { kind: "output", stream: "stdout" }, Buffer.from(text));
+									const ready = () => {
+										// Simulate checksum output on stderr and a split readiness line on stdout.
+										send(4, id, { kind: "output", stream: "stderr" }, Buffer.from("bundle: OK\n"));
+										stdout("hydra-inst");
+										stdout("aller-ready-v1\n");
+									};
+									if (mode === "paused") {
 										wait = setInterval(() => {
 											if (!existsSync(join(dir, "resume"))) return;
 											clearInterval(wait);
-											send(4, id, { kind: "started", pid: 7 });
+											ready();
 										}, 10);
 										wait.unref();
-									} else send(4, id, { kind: "started", pid: 7 });
+									} else if (mode === "nonroot" || mode === "no-ready") {
+										send(2, id, { exitCode: mode === "no-ready" ? 0 : 1 });
+									} else if (mode === "unexpected") {
+										stdout("unexpected output\n");
+										ready();
+										send(2, id, { exitCode: 0 });
+									} else ready();
 								} else if (req.op === "processWrite") {
 									appendFileSync(join(dir, "writes"), "write\n");
 									record += frame.subarray(13 + len).toString();
