@@ -2,8 +2,8 @@
 // capability URL. Loopback HTTP is reserved for the offline relay fixture.
 export function validOrigin(route: string) {
 	if (
-		!/^(?:https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})$/.test(route) ||
-		route.length > 267
+		route.length > 267 ||
+		!/^(?:https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?|http:\/\/127\.0\.0\.1:[0-9]{1,5})$/.test(route)
 	)
 		return false;
 	try {

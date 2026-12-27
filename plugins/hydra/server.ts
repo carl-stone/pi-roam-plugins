@@ -36,7 +36,7 @@ import {
 	reconnectMachine,
 } from "@earendil-works/pi-roam/v1/server/environments";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
-import { broker } from "./broker.ts";
+import { broker, brokerBudgets } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra, type HydraId, LinkPath } from "./contract.ts";
 import {
@@ -50,7 +50,7 @@ import {
 } from "./grants.ts";
 import { directory, invite, inviteRecord, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
-import { emptyReport, followReports } from "./metrics.server.ts";
+import { emptyReport, reportFollowers } from "./metrics.server.ts";
 import { LinkMetrics, type Report } from "./metrics.ts";
 import { Targets } from "./own.ts";
 import { HydraPanePreference, HydraTimeframePreference } from "./pane-contract.ts";
@@ -106,6 +106,8 @@ export default defineFacet((host, self) => {
 	// Close local streams under the same lock as owner revocation. Work can
 	// remain granted, and the Rust parent's periodic sweep may be delayed.
 	const brokers = new Map<string, Set<() => Promise<void>>>();
+	const budgets = brokerBudgets();
+	const followReports = reportFollowers();
 	async function closeBrokers(machine: string) {
 		const closed = await Promise.allSettled([...(brokers.get(machine) ?? [])].map((close) => close()));
 		if (closed.some((result) => result.status === "rejected")) throw new Error("Hydra broker cleanup failed");
@@ -291,7 +293,8 @@ export default defineFacet((host, self) => {
 			const parent = self.get(Parent, {});
 			const report = self.writable<Report>(emptyReport("loading"));
 			const reports = self.open(
-				async () => followReports(parent.path.value, machine, scale, (next) => report.set(next)),
+				async (ctx) =>
+					followReports(parent.path.value, machine, scale, (next) => report.set(next), ctx.abortSignal),
 				(follower) => follower.stop(),
 			);
 			return { report: self.derive([report], ([value]) => value), refresh: () => reports.value.refresh() };
@@ -314,6 +317,7 @@ export default defineFacet((host, self) => {
 		({ workspace, machine }, principal, _admitted, self) => {
 			const parent = self.get(Parent, {});
 			const work = targetWork(self, workspace, machine, principal);
+			const reserve = budgets(callerKey(principal), workspace, machine);
 			// A fresh worker pool entry gets a distinct reference, never a new pin
 			// on an old environment's reconnect. The binding is not authority.
 			let boundPin: string | undefined;
@@ -327,7 +331,8 @@ export default defineFacet((host, self) => {
 			const channels = self.open(
 				async (ctx) => {
 					const dir = parent.path.value;
-					const opened = await broker(join(dir, "connect"), machine, current, ctx.abortSignal, () =>
+					if (!work.value) throw new Error("Hydra access denied");
+					const opened = await broker(join(dir, "connect"), machine, current, reserve, ctx.abortSignal, () =>
 						pinVersion(dir, machine),
 					);
 					const group = brokers.get(machine) ?? new Set<() => Promise<void>>();

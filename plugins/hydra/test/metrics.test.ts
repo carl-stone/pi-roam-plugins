@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { slotOf } from "../grants.ts";
-import { followReports, parseReport, readReport } from "../metrics.server.ts";
+import { parseReport, readReport, reportFollowers } from "../metrics.server.ts";
 import { buckets, windows } from "../metrics.ts";
 
 const sample = "direct 1234 3000 125000 3000 2500 1000 0 65536000";
@@ -79,19 +79,95 @@ it("coalesces a manual refresh with the current poll and stops publishing on rel
 	await writeFile(join(dir, slot, "peer"), "fixture");
 	server.listen(join(dir, "connect"));
 	await once(server, "listening");
-	const follower = followReports(dir, "machine", "week", (report) => paths.push(report.path));
+	const follow = reportFollowers();
+	const follower = follow(dir, "machine", "week", (report) => paths.push(report.path));
+	const otherPaths: string[] = [];
+	const other = follow(dir, "machine", "week", (report) => otherPaths.push(report.path));
 	try {
-		await Promise.all([follower.refresh(), follower.refresh()]);
+		await Promise.all([follower.refresh(), other.refresh()]);
 		assert.deepEqual(queries, [`W${slot}`]);
 		assert.deepEqual(paths, ["relay"]);
+		assert.deepEqual(otherPaths, ["relay"]);
 		const request = follower.refresh();
-		await outstanding.promise;
+		assert.equal(other.refresh(), request);
+		assert.equal(queries.length, 1); // cooldown: one trailing refresh, not an immediate read
 		follower.stop();
-		await request;
+		other.stop();
+		await request; // stop cancels the queued refresh, but retains the cooldown across reopens
+		assert.equal(queries.length, 1);
+		const lifetime = new AbortController();
+		const reopened = follow(dir, "machine", "week", () => assert.fail("published after release"), lifetime.signal);
+		try {
+			const second = reopened.refresh();
+			assert.equal(queries.length, 1);
+			await outstanding.promise;
+			lifetime.abort();
+			await second;
+		} finally {
+			reopened.stop();
+		}
 		await follower.refresh();
 		assert.deepEqual(queries, [`W${slot}`, `W${slot}`]);
 		assert.deepEqual(paths, ["relay"]);
 	} finally {
+		other.stop();
 		follower.stop();
+	}
+});
+
+it("does not share cached or late history across pin replacement", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "hydra-history-"));
+	const folder = join(dir, slotOf("machine"));
+	const received = Promise.withResolvers<Socket>();
+	let reads = 0;
+	const server = createServer((socket) =>
+		socket.once("data", () => {
+			reads++;
+			if (reads === 1) socket.end(`relay\n3600 3601 ${sample}\n`);
+			else if (reads === 2) received.resolve(socket);
+			else socket.end("direct\n");
+		}),
+	);
+	t.after(async () => {
+		await new Promise<void>((done) => server.close(() => done()));
+		await rm(dir, { recursive: true, force: true });
+	});
+	await mkdir(folder);
+	async function pin() {
+		await writeFile(join(folder, ".pin"), "same fixture");
+		await rename(join(folder, ".pin"), join(folder, "peer"));
+	}
+	await pin();
+	server.listen(join(dir, "connect"));
+	await once(server, "listening");
+	const follow = reportFollowers();
+	const oldHistory: number[] = [];
+	const old = follow(dir, "machine", "week", (report) => oldHistory.push(report.samples.length));
+	try {
+		await old.refresh();
+		assert.deepEqual(oldHistory, [1]);
+		await pin();
+		const paths: string[] = [];
+		const reader = follow(dir, "machine", "week", (report) => {
+			assert.equal(report.samples.length, 0);
+			paths.push(report.path);
+		});
+		try {
+			assert.deepEqual(paths, ["loading"]);
+			assert.deepEqual(oldHistory, [1, 0]);
+			const refresh = reader.refresh();
+			const late = await received.promise;
+			await pin();
+			late.end(`relay\n3600 3601 ${sample}\n`);
+			await refresh;
+			assert.deepEqual(paths, ["loading", "loading"]);
+			await reader.refresh();
+			assert.deepEqual(paths, ["loading", "loading", "direct"]);
+			assert.equal(reads, 3);
+		} finally {
+			reader.stop();
+		}
+	} finally {
+		old.stop();
 	}
 });

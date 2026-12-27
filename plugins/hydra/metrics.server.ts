@@ -1,8 +1,9 @@
+import { addAbortListener } from "node:events";
 import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import type { RefreshScale } from "../../shared/resource-dashboard/refresh.ts";
-import { slotOf } from "./grants.ts";
+import { pinVersion, slotOf } from "./grants.ts";
 import { type Report, type Sample, windows } from "./metrics.ts";
 
 function integer(text: string | undefined) {
@@ -78,35 +79,130 @@ export async function readReport(
 	}
 }
 
-export function followReports(dir: string, machine: string, scale: RefreshScale, publish: (report: Report) => void) {
-	const life = new AbortController();
+const REFRESH_COOLDOWN_MS = 1_000;
+const POLL_MS = 15_000;
+const MAX_REPORT_KEYS = 512;
+
+type Publish = (report: Report) => void;
+
+// Read access is checked by Chord for every subscriber. Once admitted, readers of
+// the same machine and window share the query, even across sessions and pane reopens.
+export function reportFollowers() {
+	const entries = new Map<string, ReturnType<typeof reportEntry>>();
+	return (dir: string, machine: string, scale: RefreshScale, publish: Publish, lifetime?: AbortSignal) => {
+		lifetime?.throwIfAborted();
+		const key = JSON.stringify([dir, machine, scale]);
+		let entry = entries.get(key);
+		if (!entry) {
+			for (const [oldKey, old] of entries) if (old.expired()) entries.delete(oldKey);
+			if (entries.size >= MAX_REPORT_KEYS) throw new Error("Too many Hydra reports");
+			entry = reportEntry(dir, machine, scale);
+			entries.set(key, entry);
+		}
+		return entry.follow(publish, lifetime);
+	};
+}
+
+function reportEntry(dir: string, machine: string, scale: RefreshScale) {
+	const readers = new Set<Publish>();
+	let latest: { generation: ReturnType<typeof generation>; report: Report } | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	let pending: Promise<null> | undefined;
-	// Manual refresh shares an in-flight poll for this exact hold, then resumes the normal cadence.
-	async function refresh(): Promise<null> {
-		if (life.signal.aborted) return null;
-		if (pending) return pending;
+	let inFlight: { life: AbortController; done: Promise<null> } | undefined;
+	let queued: PromiseWithResolvers<null> | undefined;
+	let nextAt = 0;
+
+	function generation() {
+		try {
+			return pinVersion(dir, machine);
+		} catch {
+			return null;
+		}
+	}
+
+	function publishAll(report: Report) {
+		for (const publish of readers) publish(report);
+	}
+
+	function discard(next: ReturnType<typeof generation>) {
+		latest = undefined;
+		publishAll(emptyReport(next === null ? "unavailable" : next === undefined ? "unpaired" : "loading"));
+	}
+
+	function schedule(delay: number, run: () => void) {
 		clearTimeout(timer);
-		pending = readReport(dir, machine, scale, life.signal)
-			.catch(() => emptyReport("unavailable"))
+		timer = setTimeout(run, Math.ceil(delay));
+		timer.unref();
+	}
+
+	function refresh(): Promise<null> {
+		if (inFlight) return inFlight.done;
+		if (queued) return queued.promise;
+		const delay = nextAt - performance.now();
+		if (delay > 0) {
+			// One trailing refresh at most. Older requests neither reset the deadline nor queue more queries.
+			const waiting = Promise.withResolvers<null>();
+			queued = waiting;
+			schedule(delay, () => {
+				queued = undefined;
+				waiting.resolve(refresh());
+			});
+			return waiting.promise;
+		}
+		clearTimeout(timer);
+		const life = new AbortController();
+		const current = generation();
+		let changed = false;
+		const reading = current
+			? readReport(dir, machine, scale, life.signal).catch(() => emptyReport("unavailable"))
+			: Promise.resolve(emptyReport(current === null ? "unavailable" : "unpaired"));
+		const done = reading
 			.then((next) => {
 				if (!life.signal.aborted) {
-					publish(next);
-					timer = setTimeout(() => void refresh(), 15000);
+					const observed = generation();
+					changed = observed !== current;
+					if (changed) discard(observed);
+					else {
+						latest = { generation: current, report: next };
+						publishAll(next);
+					}
 				}
 				return null;
 			})
 			.finally(() => {
-				pending = undefined;
+				inFlight = undefined;
+				nextAt = performance.now() + REFRESH_COOLDOWN_MS;
+				// A replacement or a reader that arrived during abort still needs a first report.
+				if (readers.size)
+					schedule(changed || life.signal.aborted ? REFRESH_COOLDOWN_MS : POLL_MS, () => void refresh());
 			});
-		return pending;
+		inFlight = { life, done };
+		if (latest && latest.generation !== current) discard(current);
+		return done;
 	}
-	void refresh();
 	return {
-		refresh,
-		stop() {
-			life.abort();
-			clearTimeout(timer);
+		expired: () => !readers.size && !inFlight && performance.now() >= nextAt,
+		follow(publish: Publish, lifetime?: AbortSignal) {
+			// A separate subscription even if two callers pass the same function.
+			const reader: Publish = (next) => publish(next);
+			const end = lifetime && addAbortListener(lifetime, stop);
+			function stop() {
+				end?.[Symbol.dispose]();
+				if (!readers.delete(reader) || readers.size) return;
+				clearTimeout(timer);
+				queued?.resolve(null);
+				queued = undefined;
+				latest = undefined;
+				inFlight?.life.abort();
+			}
+			readers.add(reader);
+			// A retained machine ID is not a retained pairing. Never hand a new reader old history.
+			if (latest) {
+				const current = generation();
+				if (latest.generation === current) publish(latest.report);
+				else discard(current);
+			}
+			if (!latest) void refresh();
+			return { refresh: () => (readers.has(reader) ? refresh() : Promise.resolve(null)), stop };
 		},
 	};
 }

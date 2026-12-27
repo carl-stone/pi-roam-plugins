@@ -6,14 +6,14 @@ When a person wants to work on a paired Linux host, check the machine and worksp
 
 Inspect `api("pi__things__workspace")` in Code Mode. Use `pi__things__workspace__things({ kind: "rcarmo__hydra__machine" })` to match the machine’s name, ID, home and permissions. You need Work on that machine. If it is hidden, disconnected or inaccessible, stop and ask the owner. Never substitute This device.
 
-Check the selected machine and working folder in the tool you intend to use. Commands run as `pi-hydra` by default, or as the selected existing Linux account bound at installation. Confirm the host and scope before making changes.
+Check the selected machine and working folder in the tool you intend to use. Commands run as `pi-hydra` by default, or as the selected existing Linux account bound at installation. Confirm the host and scope before making changes. If Hydra reports too many targets or channels, let existing work finish before retrying.
 
 ## Inspect the link in this session
 
 - `rcarmo__hydra__pane__open({})` opens the Hydra dashboard beside this conversation and returns `{ "opened": true }`.
 - `rcarmo__hydra__pane__close({})` requests closure of matching dashboard tabs in this session and returns `{ "requested": true }`. It does not confirm that a viewer closed a tab.
 
-The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
+The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. Hydra paces repeat requests for the same pane action in the session. If a repeat request is refused, wait before retrying. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
 
 ## Request owner-approved provisioning
 

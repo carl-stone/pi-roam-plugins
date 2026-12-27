@@ -10,7 +10,7 @@ import {
 	type Static,
 	str,
 	union,
-	WorkspaceId,
+	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { REFRESH_SCALES, type RefreshScale } from "../../shared/resource-dashboard/refresh.ts";
 import type { HydraId } from "./contract.ts";
@@ -38,8 +38,12 @@ const Report = obj({
 });
 export type Report = Static<typeof Report>;
 export const LinkMetrics = hydraPlugin.remote("metrics", {
-	version: 1,
-	params: { workspace: WorkspaceId, machine: str<HydraId>(), scale: oneOf(...REFRESH_SCALES) },
+	version: 2,
+	params: {
+		workspace: str<WorkspaceId>({ min: 1, max: 128 }),
+		machine: str<HydraId>({ min: 1, max: 128 }),
+		scale: oneOf(...REFRESH_SCALES),
+	},
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: { report: Report },

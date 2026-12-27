@@ -54,9 +54,9 @@ Choose **Hour**, **Day** or **Week** for one-minute, 15-minute or hourly average
 
 The charts show round-trip time, streams, traffic and datagrams in each direction, packets declared lost per second and the congestion window. They measure the Iroh link, not the host’s CPU or RAM. The parent samples every 15 seconds even with the pane closed. Hydra keeps up to one hour of one-minute averages, one day of 15-minute averages and seven days of hourly averages. A fixed 36,288-byte file per machine keeps those windows across reconnects and restarts.
 
-Use a card’s **Refresh link** button to reread that machine’s status and the selected history window. This uses the parent’s local diagnostics and starts no remote process. The **Open machine settings** button appears when you have edit access for that machine; pairing still requires a Pi owner.
+Use a card’s **Refresh link** button to reread that machine’s status and the selected history window. Views of the same machine and window share the read, with a one-second pause between reads. This uses the parent’s local diagnostics and starts no remote process. The **Open machine settings** button appears when you have edit access for that machine; pairing still requires a Pi owner.
 
-Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure with `rcarmo__hydra__pane__close({})`. Neither tool returns chart data or grants access.
+Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure with `rcarmo__hydra__pane__close({})`. Each action is paced separately in the session. Neither tool returns chart data or grants access.
 
 ## Revoke or replace a machine
 
