@@ -2,17 +2,12 @@
 
 import {
 	type Api,
-	arr,
 	BACKGROUND_CONTEXT,
-	bool,
 	type Host,
-	int,
 	type KindName,
 	lit,
 	method,
-	num,
 	obj,
-	opt,
 	type PiRoamPrincipal,
 	PluginError,
 	plugin,
@@ -49,51 +44,13 @@ import {
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
 import type { ModelDefinitionSource } from "@earendil-works/pi-roam/v1/server/providers";
+import { SessionUsageFeed } from "../../shared/usage-contract.ts";
 import { DEFAULT_DREAM_PROMPT } from "./contract.ts";
 
 const DREAM_TIMEOUT_MS = 45_000;
 const MAX_DREAM_TOKENS = 2_048;
 const FAUX_SCRIPT_ENV = "FAUX_SCRIPT";
 const NEEDS_MODEL_CODE = "pi.providers.needs-model";
-
-const NonNegative = num({ min: 0 });
-const UsageTokenSchema = obj({
-	cache_complete: opt(bool()),
-	input: NonNegative,
-	output: NonNegative,
-	cache_read: NonNegative,
-	cache_write: NonNegative,
-	reasoning: opt(NonNegative),
-	cache_write_1h: opt(NonNegative),
-	total: NonNegative,
-	cost: opt(NonNegative),
-});
-
-const UsageCounterSchema = obj({
-	id: str({ min: 1, max: 512 }),
-	providerRef: str({ min: 1, max: 256 }),
-	providerKind: opt(str({ min: 1, max: 256 })),
-	providerName: opt(str({ min: 1, max: 256 })),
-	model: str({ min: 1, max: 256 }),
-	latestAt: opt(int({ min: 0 })),
-	usage: UsageTokenSchema,
-});
-
-const SessionUsageFeed = plugin("rcarmo.usage").remote("session-feed", {
-	version: 1,
-	params: {},
-	hostAddress: () => Server({}),
-	admission: obj({ session: str() }),
-	state: { epoch: int({ min: 0 }) },
-	methods: {
-		report: method(
-			obj({
-				baseline: opt(bool()),
-				counters: arr(UsageCounterSchema, { max: 512 }),
-			}),
-		),
-	},
-});
 
 const WorkerDefinitions = plugin("pi.providers").remote("worker-definitions", {
 	version: 1,

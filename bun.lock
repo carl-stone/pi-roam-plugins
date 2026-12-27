@@ -248,7 +248,7 @@
     },
     "plugins/usage": {
       "name": "@rcarmo/pi-roam-plugin-usage",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "devDependencies": {
         "@earendil-works/pi-roam": "^1.11.0",
       },

@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.10] - 2026-12-27
+
+- Share the Usage feed contract with Dream so it can report consolidation tokens. Existing Usage worker messages are unchanged.
+
 ## [0.1.9] - 2026-12-26
 
 - Add an agent guide for `rcarmo.usage:agent-guide` in Pi Roam’s built-in Docs.

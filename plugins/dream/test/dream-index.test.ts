@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { SessionUsageFeed } from "../../../shared/usage-contract.ts";
 import { UsageAdmin } from "../../usage/contract.ts";
 import { DEFAULT_DREAM_PROMPT, DreamService } from "../contract.ts";
 import { chunkMarkdownDocument, DreamIndexStore, SourceStaleError } from "../index-store.ts";
@@ -202,23 +203,47 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 				{ principal: { kind: "worker", session: harness.session } },
 			);
 
-			// Consolidation is owner-only: run via the service as the owner, agents only query.
-			await server.host.root(
-				async (ctx) => {
-					const svc = await ctx.get(DreamService, {});
-					try {
-						const ran = await svc.runDream({ days: 1, force: true, trigger: "scheduled" }, ctx);
-						assert.equal(ran.run.trigger, "manual", "only Scheduler can initiate a scheduled run");
-						assert.equal(ran.run.status, "consolidated");
-						assert.equal(ran.run.synthesized, true);
-						assert.equal(ran.status.synthesizerUsage.calls, 1);
-					} finally {
-						svc.release();
-					}
-				},
-				context,
-				{ principal: user },
-			);
+			// Bring the optional Usage service live as the server, before Dream's best-effort report.
+			const feed = await server.host.root((ctx) => ctx.get(SessionUsageFeed, {}), context);
+			try {
+				const dreamTokens = await server.host.root(
+					async (ctx) => {
+						const svc = await ctx.get(DreamService, {});
+						try {
+							const ran = await svc.runDream({ days: 1, force: true, trigger: "scheduled" }, ctx);
+							assert.equal(ran.run.trigger, "manual", "only Scheduler can initiate a scheduled run");
+							assert.equal(ran.run.status, "consolidated");
+							assert.equal(ran.run.synthesized, true);
+							assert.equal(ran.status.synthesizerUsage.calls, 1);
+							const tokens = ran.run.dreamTokens;
+							assert.ok(tokens !== undefined && tokens > 0);
+							return tokens;
+						} finally {
+							svc.release();
+						}
+					},
+					context,
+					{ principal: user },
+				);
+
+				// Don't let usage from the subsequent recall turn satisfy Dream's ledger assertion.
+				const usageReport = await server.host.root(
+					async (ctx) => {
+						const usageAdmin = await ctx.get(UsageAdmin, {});
+						try {
+							return await usageAdmin.queryUsage({ scope: "instance", windowDays: 7 }, ctx);
+						} finally {
+							usageAdmin.release();
+						}
+					},
+					context,
+					{ principal: user },
+				);
+				const fauxSeries = usageReport.series.find((s) => s.model === "faux-1");
+				assert.equal(fauxSeries?.total, dreamTokens, "expected the consolidation's tokens in Usage ledger");
+			} finally {
+				feed.release();
+			}
 
 			let toolOutput = "";
 			harness.respond([
@@ -250,23 +275,6 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 			const turn = await harness.ask("Run Dream and query notes", context);
 			assert.equal(turn.status, "done");
 			assert.match(toolOutput, /\\"hits\\":1/);
-
-			// Confirm Dream synthesis token spend was recorded in `rcarmo.usage`!
-			const usageReport = await server.host.root(
-				async (ctx) => {
-					const usageAdmin = await ctx.get(UsageAdmin, {});
-					try {
-						return await usageAdmin.queryUsage({ scope: "instance", windowDays: 7 }, ctx);
-					} finally {
-						usageAdmin.release();
-					}
-				},
-				context,
-				{ principal: user },
-			);
-			const fauxSeries = usageReport.series.find((s) => s.model === "faux-1");
-			assert.ok(fauxSeries !== undefined, "expected faux-1 Dream synthesis series in Usage ledger");
-			assert.ok(fauxSeries.total > 0, "expected positive token count tracked in Usage ledger");
 		} finally {
 			await harness.close(context);
 		}
