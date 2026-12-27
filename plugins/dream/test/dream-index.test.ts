@@ -20,7 +20,7 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { UsageAdmin } from "../../usage/contract.ts";
 import { DEFAULT_DREAM_PROMPT, DreamService } from "../contract.ts";
-import { DreamIndexStore, SourceStaleError } from "../index-store.ts";
+import { chunkMarkdownDocument, DreamIndexStore, SourceStaleError } from "../index-store.ts";
 
 it("indexes Markdown with exact 1-based line ranges, fails closed on source_stale, skips synthesis on idle runs, and tracks model tokens", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "dream-store-"));
@@ -389,3 +389,58 @@ it("skips linked notes instead of indexing them and budgets failed synthesis att
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+it("uses a valid saved directory without opening the default, and lets the owner recover a paused default", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "dream-default-"));
+	const notes = join(dir, "notes");
+	const db = join(dir, "index.sqlite");
+	try {
+		await writeFile(notes, "The default path is unavailable.");
+		const paused = new DreamIndexStore(db, notes, { notesRoot: dir });
+		const active = join(dir, "owner-confirmed");
+		try {
+			assert.equal(paused.status().storageNeedsReview, true);
+			assert.equal(paused.configure({ notesDir: active }).storageNeedsReview, undefined);
+		} finally {
+			paused.close();
+		}
+		const restarted = new DreamIndexStore(db, notes, { notesRoot: dir });
+		try {
+			assert.equal(restarted.notesDir, active);
+		} finally {
+			restarted.close();
+		}
+		assert.equal(await readFile(notes, "utf8"), "The default path is unavailable.");
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it(
+	"indexes paths exactly as stored by the filesystem and limits chunking at emission",
+	{ skip: process.platform === "win32" },
+	async () => {
+		const dir = await mkdtemp(join(tmpdir(), "dream-names-"));
+		const notes = join(dir, "notes");
+		const store = new DreamIndexStore(join(dir, "index.sqlite"), notes);
+		try {
+			const subdir = join(notes, "space ");
+			await mkdir(subdir);
+			const name = "literal\\name.md";
+			await writeFile(join(subdir, name), "# Stand-in\nA literal path.\n");
+			assert.equal(store.rebuildIndex().filesIndexed, 1);
+			const [hit] = store.queryNotes("literal path");
+			assert.equal(hit?.path, `space /${name}`);
+			assert.equal(hit && store.getNoteChunk(hit.chunkId).text, "# Stand-in\nA literal path.");
+			const body = `# First\nvalue\n${"# Later\nsuppressed\n".repeat(5000)}`;
+			assert.deepEqual(
+				chunkMarkdownDocument("test.md", body, 1).map(({ text, endLine }) => [text, endLine]),
+				[["# First\nvalue", 2]],
+			);
+			assert.deepEqual(chunkMarkdownDocument("test.md", body, 0), []);
+		} finally {
+			store.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+);

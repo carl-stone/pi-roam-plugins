@@ -47,7 +47,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 		const queryTool = defineTool({
 			name: "rcarmo__dream__notes__query",
 			description:
-				"Search the derived SQLite FTS5 Markdown memory index and return revision-cited line spans (`{ chunkId, sourceRevision, path, startLine, endLine, text }`). Fails closed (`source_stale`) if a matched file changed on disk since indexing.",
+				"Search the derived SQLite FTS5 Markdown memory index and return revision-cited line spans (`{ chunkId, sourceRevision, path, startLine, endLine, text }`). Omits matches whose source revision no longer agrees with the file on disk.",
 			parameters: obj({
 				query: str({ min: 1, max: 400 }),
 				limit: opt(int({ min: 1, max: 50 })),

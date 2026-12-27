@@ -90,8 +90,9 @@ export interface DreamStoreHooks {
  * Splits a Markdown document into deterministic heading / paragraph-bounded chunks
  * preserving exact 1-based `startLine` and `endLine` numbers.
  */
-export function chunkMarkdownDocument(relPath: string, content: string): MarkdownChunkSlice[] {
-	const normalizedRel = relPath.replaceAll("\\", "/");
+export function chunkMarkdownDocument(relPath: string, content: string, maxChunks = Infinity): MarkdownChunkSlice[] {
+	if (maxChunks <= 0) return [];
+	const normalizedRel = relPath.split(sep).join("/");
 	const sourceRevision = computeSha256Hex(content);
 	const rawLines = content.split(/\r?\n/);
 	// Drop a single trailing empty line produced by final newline without shifting line numbers.
@@ -131,6 +132,7 @@ export function chunkMarkdownDocument(relPath: string, content: string): Markdow
 		const isBlankBoundary = spanLen >= MAX_CHUNK_LINES && line.trim() === "";
 		if (isHeading || isBlankBoundary) {
 			emitSlice(startIdx, i - 1);
+			if (chunks.length >= maxChunks) return chunks;
 			startIdx = i;
 		}
 	}
@@ -160,7 +162,7 @@ function walkMarkdownFiles(rootDir: string, directoryIsSafe: (path: string) => v
 					const full = join(path, entry.name);
 					if (entry.isDirectory()) walk(full, depth + 1);
 					else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
-						files.push(relative(rootDir, full).replaceAll("\\", "/"));
+						files.push(relative(rootDir, full).split(sep).join("/"));
 					}
 				}
 			} finally {
@@ -308,8 +310,7 @@ export class DreamIndexStore {
 		this.#hooks = hooks;
 		this.#notesRoot = resolve(hooks.notesRoot ?? dirname(resolve(initialNotesDir)));
 		mkdirSync(this.#notesRoot, { recursive: true });
-		this.#notesDir = this.#confineNotesDir(initialNotesDir);
-		mkdirSync(this.#notesDir, { recursive: true });
+		this.#notesDir = resolve(initialNotesDir);
 		this.#db = new DatabaseSync(dbPath);
 		this.#db.exec("PRAGMA journal_mode = WAL;");
 		this.#db.exec("PRAGMA busy_timeout = 5000;");
@@ -395,16 +396,14 @@ export class DreamIndexStore {
 
 		// Ensure persisted notesDir / autoDream defaults exist.
 		const savedNotes = this.#getMeta("notes_dir");
-		if (savedNotes) {
-			try {
-				this.#notesDir = this.#confineNotesDir(savedNotes);
-			} catch {
-				// Preserve the old setting and do not resume writes until the owner confirms a safe directory.
-				this.#storageNeedsReview = true;
-			}
-			mkdirSync(this.#notesDir, { recursive: true });
-		} else {
-			this.#setMeta("notes_dir", this.#notesDir);
+		try {
+			const active = this.#confineNotesDir(savedNotes ?? this.#notesDir);
+			mkdirSync(active, { recursive: true });
+			this.#notesDir = this.#confineNotesDir(active);
+			if (!savedNotes) this.#setMeta("notes_dir", active);
+		} catch {
+			// Preserve the old setting and do not resume writes until the owner confirms a safe directory.
+			this.#storageNeedsReview = true;
 		}
 		if (this.#getMeta("auto_dream_enabled") === null) {
 			this.#setMeta("auto_dream_enabled", "true");
@@ -440,7 +439,7 @@ export class DreamIndexStore {
 
 	/** Resolves `candidate` inside the confinement root, refusing escapes and symlinked components. */
 	#confineNotesDir(candidate: string): string {
-		const resolved = resolve(candidate.trim());
+		const resolved = resolve(candidate);
 		if (resolved !== this.#notesRoot && !resolved.startsWith(this.#notesRoot + sep)) {
 			throw new Error(`notesDir must stay inside ${this.#notesRoot}`);
 		}
@@ -580,7 +579,7 @@ export class DreamIndexStore {
 	}): DreamStatus {
 		if (opts.notesDir?.trim()) {
 			if (this.#runInFlight) throw new Error("Wait for the current Dream consolidation before changing storage");
-			const next = this.#confineNotesDir(opts.notesDir);
+			const next = this.#confineNotesDir(opts.notesDir.trim());
 			mkdirSync(next, { recursive: true });
 			this.#confineNotesDir(next);
 			this.#notesDir = next;
@@ -615,7 +614,7 @@ export class DreamIndexStore {
 				this.#confineNotesDir(dirname(full));
 				const { text, bytes } = readNote(full, Math.min(MAX_INDEX_FILE_BYTES, MAX_INDEX_TOTAL_BYTES - totalBytes));
 				totalBytes += bytes;
-				const slices = chunkMarkdownDocument(rel, text).slice(0, MAX_INDEX_CHUNKS - chunks);
+				const slices = chunkMarkdownDocument(rel, text, MAX_INDEX_CHUNKS - chunks);
 				chunks += slices.length;
 				slicesByFile.push(slices);
 			} catch {
@@ -1011,7 +1010,7 @@ export class DreamIndexStore {
 			filesIndexed: this.#storageNeedsReview ? 0 : filesIndexed,
 			chunksIndexed: this.#storageNeedsReview ? 0 : chunksIndexed,
 			pendingSignals: Number(pendingRow?.cnt ?? 0),
-			lastIndexedAtMs,
+			lastIndexedAtMs: this.#storageNeedsReview ? null : lastIndexedAtMs,
 			lastDreamAtMs,
 			recentRuns: runRows.map((r) => ({
 				runId: r.run_id,
