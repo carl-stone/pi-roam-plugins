@@ -7,6 +7,7 @@ export type Rule =
 	| { type: "string"; maxLength: number; minLength?: number; enum?: readonly string[]; pattern?: string }
 	| { type: "boolean" }
 	| { type: "null" }
+	| { oneOf: readonly Rule[] }
 	| { type: "array"; items: Rule; minItems: number; maxItems: number }
 	| {
 			type: "object";
@@ -19,6 +20,7 @@ export const integer = (minimum: number, maximum: number): Rule => ({ type: "int
 export const number = (minimum: number, maximum: number): Rule => ({ type: "number", minimum, maximum });
 export const boolean = { type: "boolean" } as const;
 export const nil = { type: "null" } as const;
+export const union = (...oneOf: Rule[]): Rule => ({ oneOf });
 export const choice = (...values: string[]): Rule => ({
 	type: "string",
 	enum: values,
@@ -69,6 +71,19 @@ export function validate(rule: Rule, value: unknown, field = "args"): void {
 	const bad = () => {
 		throw Error(`Invalid image primitive field ${field}`);
 	};
+	if ("oneOf" in rule) {
+		let matches = 0;
+		for (const variant of rule.oneOf) {
+			try {
+				validate(variant, value, field);
+				matches++;
+			} catch {
+				/* Try the next reviewed variant. */
+			}
+		}
+		if (matches !== 1) bad();
+		return;
+	}
 	switch (rule.type) {
 		case "integer":
 		case "number":

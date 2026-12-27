@@ -6,6 +6,8 @@ export type PrimitiveContext = {
 	image: () => IMagickImage;
 	collection: () => IMagickImageCollection;
 	source: (id: string) => IMagickImage;
+	/** Register the bundled Inter file inside the WASM filesystem on demand. */
+	interFont: (weight?: "regular" | "bold") => string;
 	/** Copy callback-owned results now, before returning to the binding. */
 	replaceImage: (image: IMagickImage) => void;
 	replaceCollection: (images: Iterable<IMagickImage>) => void;
