@@ -103,6 +103,29 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(()=>validateExample("sparkline",{...sample,entry:"[Gone](gone.ts)"})).toThrow("Broken entry point");
 	});
 
+	test("ships styled pane content before the gallery script runs", () => {
+		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
+		const { window } = new JSDOM(html);
+		try {
+			const doc = window.document;
+			const href = doc.querySelector('link[href*="examples-"]')!.getAttribute("href")!;
+			const css = readFileSync(join(DOCS, "components", href), "utf8");
+			expect(css).toContain("--semantic-typography-ui-primary:");
+			expect(css).toContain("prefers-color-scheme");
+			// Bun resolves the declarations and bundles CSS modules in separate steps.
+			for (const selector of ["#metric-grid dl", "#send-to-agent button", "#sparkline path"]) {
+				const name = doc.querySelector(selector)!.classList[0];
+				expect(name).toBeTruthy();
+				expect(css).toContain(`.${name}`);
+			}
+			const ids = [...doc.querySelectorAll(".demo [id]")].map(node => node.id);
+			expect(new Set(ids).size).toBe(ids.length);
+			expect(doc.querySelectorAll("#workspace-finder button:not([hidden]) mark").length).toBe(2);
+			expect(doc.querySelector("#loading-status output")?.textContent).toBe("Loading usage ledger…");
+			expect(doc.querySelector("#loading-status .demo svg")).toBeNull();
+		} finally { window.close(); }
+	});
+
 	test("mounts the local gallery bundle without host plugins, network or analytics", () => {
 		const html=readFileSync(join(DOCS,"components/index.html"),"utf8");
 		const {window}=new JSDOM(html,{runScripts:"outside-only"});
@@ -117,6 +140,33 @@ describe("static catalog site layout & copy hygiene", () => {
 			expect(doc.querySelector<HTMLElement>("#compact-markdown")!.hidden).toBe(true);
 			doc.querySelector<HTMLButtonElement>("#reset-filter")!.click();
 			expect(doc.activeElement===search).toBe(true);
+			const type = (selector: string, value: string) => {
+				const input = doc.querySelector<HTMLInputElement>(selector)!;
+				input.value = value;
+				input.dispatchEvent(new window.Event("input", { bubbles: true }));
+				return input;
+			};
+			const path = type("#finder-query", "srmp");
+			path.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+			expect(path.value).toBe("src/map.ts");
+			expect(doc.activeElement === path).toBe(true);
+			type("#repos-Available", "web");
+			const [add, remove] = doc.querySelectorAll<HTMLButtonElement>("#transfer-picker button");
+			add!.click(); // gateway stays selected even when the filter hides it
+			const tracked = doc.querySelectorAll("#transfer-picker section")[1]!;
+			expect(tracked.querySelector("output")!.value).toBe("3");
+			tracked.querySelector<HTMLInputElement>('label:last-of-type input')!.click();
+			expect(remove!.disabled).toBe(false);
+			remove!.click();
+			expect(tracked.querySelector("output")!.value).toBe("2");
+			const nodes = type("#node-filter", "unlisted");
+			expect(doc.querySelector("#node-cards ul + small")!.hasAttribute("hidden")).toBe(false);
+			doc.querySelector<HTMLButtonElement>("[data-search] button")!.click();
+			expect(nodes.value).toBe("");
+			expect(doc.activeElement === nodes).toBe(true);
+			const range = type("#sparkline input", "6");
+			expect(range.getAttribute("aria-valuetext")).toBe("12:06 · No sample");
+			expect(doc.querySelector("[data-crosshair] span")!.hasAttribute("hidden")).toBe(true);
 			const open=doc.querySelector<HTMLButtonElement>("#send-to-agent button")!;
 			open.click();
 			expect(doc.activeElement?.tagName).toBe("TEXTAREA");

@@ -21,7 +21,7 @@
 .gallery .example-row [hidden] {
 	display: none;
 }
-.gallery :focus-visible,
+.gallery :focus-visible:not(:where(.demo *)),
 .design-guide :focus-visible,
 .topic-nav :focus-visible {
 	outline: 2px solid var(--link-hover);
@@ -89,7 +89,7 @@
 }
 .example-row {
 	display: grid;
-	grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr);
+	grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
 	gap: clamp(2rem, 6vw, 5rem);
 	align-items: start;
 	padding-block: 1.8rem;
@@ -130,47 +130,7 @@
 	margin-top: 0.55rem;
 	font-size: 0.85rem;
 }
-.demo {
-	background: var(--card);
-	padding: 1.1rem;
-	border: 1px solid var(--border-strong);
-	border-radius: 10px;
-	font-size: 0.925rem;
-	line-height: 1.45;
-	font-variant-numeric: tabular-nums;
-}
-.demo > * {
-	min-width: 0;
-}
-.demo-row,
-.demo-line {
-	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-	justify-content: space-between;
-	flex-wrap: wrap;
-}
-.demo-line {
-	padding: 0.55rem 0;
-	border-bottom: 1px solid var(--border);
-}
-.demo-line:last-child {
-	padding-bottom: 0;
-	border: 0;
-}
-.demo-line:first-child {
-	padding-top: 0;
-}
-.demo small,
-.demo output {
-	color: var(--muted);
-	font-size: 0.88rem;
-}
-.demo > output {
-	display: block;
-	margin-top: 0.7rem;
-}
-.gallery :is(input[type="search"], textarea, button, select) {
+.example-filter :is(input, button) {
 	font: inherit;
 	line-height: 1.35;
 	color: var(--fg);
@@ -182,34 +142,16 @@
 	max-width: 100%;
 	min-width: 0;
 }
-.gallery :is(button, select, input[type="checkbox"], input[type="range"]) {
+.example-filter button {
 	cursor: pointer;
 	accent-color: var(--link-hover);
 }
-.gallery :is(button, select):hover:not(:disabled) {
+.example-filter button:hover {
 	border-color: var(--link-hover);
 }
-.gallery button:disabled {
-	color: var(--muted);
-	cursor: not-allowed;
-	background: var(--card);
-}
-.gallery input::placeholder {
+.example-filter input::placeholder {
 	color: var(--muted);
 	opacity: 1;
-}
-.demo :is(input[type="search"], input[type="range"], textarea) {
-	display: block;
-	width: 100%;
-	margin: 0.5rem 0;
-	resize: vertical;
-}
-.demo select {
-	margin-inline-start: 0.6rem;
-	max-width: calc(100% - 0.6rem);
-}
-.demo .demo-row select {
-	margin: 0;
 }
 @media (max-width: 52rem) {
 	.example-row {
@@ -222,9 +164,6 @@
 	}
 }
 @media (max-width: 28rem) {
-	.demo {
-		padding: 0.8rem;
-	}
 	.example-filter input {
 		flex-basis: 8rem;
 	}

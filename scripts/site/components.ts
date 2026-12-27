@@ -90,7 +90,7 @@ export async function collectComponents(plugins: Catalog["plugins"]) {
 					.filter((plugin) => usage.get(name)?.has(plugin.slug))
 					.map(({ slug, title }) => ({ slug, title })),
 				interactive: existsSync(join(dir, "client.ts")),
-				css: existsSync(join(dir, "style.css")) ? readFileSync(join(dir, "style.css"), "utf8") : "",
+				css: existsSync(join(dir, "style.css")) ? `@import "./shared/${name}/preview/style.css";` : "",
 			};
 		}),
 	);
@@ -139,4 +139,33 @@ export async function publishExamples(gallery: Gallery, out: string) {
 	);
 	writeFileSync(join(out, "components/index.json"), `${JSON.stringify(index, null, 2)}\n`);
 	return basename(bundle.outputs[0]!.path);
+}
+
+// Bundle the same CSS modules Bun resolves when rendering the examples at build time.
+// Keep React, Base UI and the host out of the browser bundle.
+export async function exampleStyles(gallery: Gallery) {
+	const entry = join(root, "examples.css");
+	const css = [
+		'@import "@earendil-works/design-tokens/pi.css";',
+		'@import "@earendil-works/elanor-react/elanor.min.css";',
+		...gallery.entries.map((item) => item.css),
+		'@import "./scripts/site/pane.css";',
+	].join("\n");
+	const bundle = await Bun.build({
+		entrypoints: [entry],
+		files: { [entry]: css },
+		target: "browser",
+		minify: { whitespace: true },
+	});
+	if (!bundle.success) throw new AggregateError(bundle.logs, "Could not build component styles");
+	const notices = [
+		"design-tokens/LICENSE",
+		"elanor-react/LICENSE",
+		"elanor-markdown/LICENSE",
+		"elanor-icons-react/dist/NOTICE",
+		"elanor-icons-react/dist/LICENSE",
+	]
+		.map((file) => readFileSync(join(root, "node_modules/@earendil-works", file), "utf8"))
+		.join("\n");
+	return `/*! ${notices} */\n${await bundle.outputs[0]!.text()}`;
 }

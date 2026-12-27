@@ -1,9 +1,2 @@
-.history {
-	display: block;
-	width: 100%;
-	height: auto;
-	color: var(--link-hover);
-	overflow: visible;
-	border-block: 1px solid var(--border);
-	margin-block: 0.6rem;
-}
+@import "../sparkline.module.css";
+@import "../inspector.module.css";
