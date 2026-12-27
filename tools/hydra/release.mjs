@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { chmodSync, copyFileSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const src = import.meta.dirname;
 const root = resolve(src, "../..");
@@ -141,8 +141,22 @@ export function productionPackages(packages, tree) {
 	return result;
 }
 
-function cargoNotice(pkg) {
-	const dir = dirname(pkg.manifest_path);
+function noticePath(dir, file) {
+	const inside = (path) => {
+		const name = relative(dir, path);
+		assert.ok(name && !isAbsolute(name) && name !== ".." && !name.startsWith(`..${sep}`), "notice outside crate");
+		return name;
+	};
+	const path = resolve(dir, file);
+	const name = inside(path);
+	const found = realpathSync(path);
+	inside(found);
+	assert.ok(statSync(found).isFile(), "crate notice is not a regular file");
+	return { name, found };
+}
+
+export function cargoNotice(pkg) {
+	const dir = realpathSync(dirname(pkg.manifest_path));
 	const files = readdirSync(dir, { recursive: true, withFileTypes: true })
 		.filter(
 			(f) =>
@@ -154,7 +168,11 @@ function cargoNotice(pkg) {
 		.map((f) => relative(dir, join(f.parentPath, f.name)));
 	if (pkg.license_file) files.push(pkg.license_file);
 	const id = `${pkg.name}@${pkg.version}`;
-	let notices = [...new Set(files)].sort().map((file) => `${file}:\n\n${text(join(dir, file)).trimEnd()}`);
+	const paths = new Map(files.map((file) => {
+		const { name, found } = noticePath(dir, file);
+		return [name, found];
+	}));
+	let notices = [...paths.keys()].sort().map((name) => `${name}:\n\n${text(paths.get(name)).trimEnd()}`);
 	// An ancillary notice in a subdirectory does not replace the crate's license.
 	if (!pkg.license_file && !files.some((file) => /^(licen[cs]e|copying|unlicense)[^/]*$/i.test(file))) {
 		const fallback = licenseFallbacks[id];

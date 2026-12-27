@@ -1,7 +1,10 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+	cargoNotice,
 	daemonPin,
 	nativeDependencies,
 	productionPackages,
@@ -131,6 +134,26 @@ test("notices follow native normal and build dependencies without dev-only packa
 		() => nativeDependencies({ packages: packages.filter(({ id }) => id !== "normal"), resolve: graph }),
 		/incomplete Cargo dependency graph/,
 	);
+});
+
+test("declared notices must resolve to regular files inside the crate", () => {
+	const root = mkdtempSync(join(tmpdir(), "hydra-notices-"));
+	try {
+		const dir = join(root, "crate");
+		mkdirSync(dir);
+		mkdirSync(join(dir, "docs"));
+		writeFileSync(join(dir, "docs", "COPYING.txt"), "Example licence\n");
+		writeFileSync(join(root, "outside.txt"), "Not a dependency notice\n");
+		symlinkSync(join(root, "outside.txt"), join(dir, "out"));
+		const manifest = { name: "crate", version: "1.0.0", manifest_path: join(dir, "Cargo.toml"), source: "fixture" };
+		assert.match(cargoNotice({ ...manifest, license_file: "docs/COPYING.txt" }), /Example licence/);
+		for (const license_file of ["../outside.txt", join(root, "outside.txt"), "out"]) {
+			assert.throws(() => cargoNotice({ ...manifest, license_file }), /notice outside crate/);
+		}
+		assert.throws(() => cargoNotice({ ...manifest, license_file: "docs" }), /not a regular file/);
+	} finally {
+		rmSync(root, { force: true, recursive: true });
+	}
 });
 
 test("exclude features enabled only by the fixture server, never omit a production package", () => {
