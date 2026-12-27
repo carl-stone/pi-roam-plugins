@@ -13,12 +13,14 @@ export const ProvisionReview = hydraPlugin.request("provision-review", {
 	version: 1,
 	input: obj({ machine: str(), transport: MachineId, machineName: str(), transportName: str(), transportKind: str() }),
 	answer: obj({ allow: bool() }),
+	// The native request is addressed only to the Pi owner. The server checks
+	// the answering person's owner flag again before starting the install.
 	answeredBy: { atLeast: admin },
 	raisedBy: "agents",
 	title: "Install Hydra on a machine",
 	lasts: reviewMs,
 	describe: ({ machineName, machine, transportName, transportKind, transport }) =>
-		`Pair ${machineName} (${machine}) by installing Hydra as root on ${transportName} (${transportKind}, ${transport}). This installation keeps rendezvous lookup off.`,
+		`Pair ${machineName} (${machine}) by installing Hydra as root on ${transportName} (${transportKind}, ${transport}). The installer uses the managed or retained Linux execution account and keeps rendezvous lookup off.`,
 });
 
 // Worker-only. A caller never supplies its session or a person's approval.

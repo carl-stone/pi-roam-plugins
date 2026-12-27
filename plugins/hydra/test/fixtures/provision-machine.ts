@@ -1,6 +1,6 @@
 // This native Machine connector implements just the pi-env pipe operations used by provisioning.
 // It never starts a shell or contacts the network.
-import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { constant, defineFacet, type FolderPath, obj, plugin } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
@@ -20,6 +20,7 @@ export default defineFacet((host, self) => {
 				transport: async (token, events) => {
 					let processId = 0;
 					let record = "";
+					let wait: ReturnType<typeof setInterval> | undefined;
 					const send = (type: number, id: number, json: object, payload = Buffer.alloc(0)) => {
 						const body = Buffer.from(JSON.stringify(json));
 						const frame = Buffer.alloc(13);
@@ -41,7 +42,7 @@ export default defineFacet((host, self) => {
 								if (req.op === "hello") {
 									send(2, id, {
 										protocol: 1,
-										os: "linux",
+										os: readFileSync(join(dir, "mode"), "utf8") === "nonlinux" ? "macos" : "linux",
 										arch: "x86_64",
 										home: dir,
 										separator: "/",
@@ -50,9 +51,17 @@ export default defineFacet((host, self) => {
 								} else if (req.op === "process") {
 									processId = id;
 									record = "";
-									appendFileSync(join(dir, "trace"), `${JSON.stringify(req.argv)}\n`);
-									send(4, id, { kind: "started", pid: 7 });
+									appendFileSync(join(dir, "trace"), `${JSON.stringify(req)}\n`);
+									if (readFileSync(join(dir, "mode"), "utf8") === "paused") {
+										wait = setInterval(() => {
+											if (!existsSync(join(dir, "resume"))) return;
+											clearInterval(wait);
+											send(4, id, { kind: "started", pid: 7 });
+										}, 10);
+										wait.unref();
+									} else send(4, id, { kind: "started", pid: 7 });
 								} else if (req.op === "processWrite") {
+									appendFileSync(join(dir, "writes"), "write\n");
 									record += frame.subarray(13 + len).toString();
 									send(2, id, {});
 								} else if (req.op === "processCloseStdin") {
@@ -74,11 +83,13 @@ export default defineFacet((host, self) => {
 									// An untrusted remote could echo the invitation. It must not reach results or logs.
 									send(4, processId, { kind: "output", stream: "stderr" }, Buffer.from(record));
 									send(2, id, {});
-									send(2, processId, { exitCode: valid && mode === "ok" ? 0 : 1 });
+									send(2, processId, { exitCode: valid && ["ok", "unconfirmed"].includes(mode) ? 0 : 1 });
 								}
 							});
 						},
-						close() {},
+						close() {
+							clearInterval(wait);
+						},
 					};
 				},
 			});

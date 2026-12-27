@@ -3,8 +3,10 @@ import { constants } from "node:fs";
 import { lstat, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
+import type { PairingOptions } from "./contract.ts";
 import { locked, slotOf } from "./grants.ts";
 import { validOrigin } from "./relay.ts";
+import { archivePreparation, installerCommand, validExecutionUser } from "./setup.ts";
 
 export { slotOf } from "./grants.ts";
 export function directory(dataDir?: string) {
@@ -41,12 +43,7 @@ export async function setupMode(dir: string) {
 		await file.close();
 	}
 }
-interface Options {
-	mode: string;
-	rendezvous: boolean;
-	relay: string;
-}
-function clientRoute(parent: string, options?: Options) {
+function clientRoute(parent: string, options?: PairingOptions) {
 	if (!options) return parent;
 	const current = mode(parent);
 	if (current !== options.mode || current === "unavailable")
@@ -60,7 +57,7 @@ function clientRoute(parent: string, options?: Options) {
 	return relay ? `${route},${relay}` : route;
 }
 
-async function distribution(dir: string, options?: Options) {
+async function distribution(dir: string, options?: PairingOptions | "no-lookup") {
 	const peer = await readFile(join(dir, "public"), "utf8");
 	const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8")).trim().split(/\s+/);
 	if (
@@ -74,7 +71,11 @@ async function distribution(dir: string, options?: Options) {
 		![peer, x64, arm64].every((v) => /^[a-f0-9]{64}$/.test(v))
 	)
 		throw new Error("Invalid Hydra distribution settings.");
-	return { peer, route: clientRoute(address, options), base, x64, arm64 };
+	const route = clientRoute(
+		address,
+		options === "no-lookup" ? { mode: mode(address), rendezvous: false, relay: "" } : options,
+	);
+	return { peer, route, base, x64, arm64 };
 }
 
 async function unpairedSlot(dir: string, machine: string) {
@@ -92,6 +93,10 @@ async function unpairedSlot(dir: string, machine: string) {
 }
 
 const TTL_MS = 600_000;
+
+function pairingRecord(machine: string, peer: string, route: string, ticket: string) {
+	return `${peer} ${route} ${slotOf(machine)} ${ticket}`;
+}
 
 async function fresh(path: string) {
 	try {
@@ -120,40 +125,44 @@ async function writeTicket(folder: string, publish: "exclusive" | "replace") {
 
 // The sidecar and Pi run under the same trusted account. Never derive paths or
 // shell syntax from machine names. No invitation travels to the download site.
-export async function invite(dir: string, machine: string, options?: Options) {
+async function createInvitation(dir: string, machine: string, options?: PairingOptions) {
+	const executionUser = options?.executionUser ?? "";
+	if (!validExecutionUser(executionUser)) throw new Error("Invalid Hydra execution account.");
 	return locked(dir, async () => {
-		const { peer, route, base, x64, arm64 } = await distribution(dir, options);
+		const { base, x64, arm64, peer, route } = await distribution(dir, options);
 		const folder = await unpairedSlot(dir, machine);
 		const ticket = await writeTicket(folder, "replace");
-		return [
-			`(set -eu`,
-			`umask 077`,
-			`d=$(mktemp -d)`,
-			`trap 'rm -rf "$d"' EXIT`,
-			`cd "$d"`,
-			`case $(uname -m) in x86_64) a=x64 h=${x64};; aarch64|arm64) a=arm64 h=${arm64};; *) echo 'Unsupported architecture' >&2; exit 1;; esac`,
-			`url=${base}/pi-roam-hydra-linux-$a.tar.gz`,
-			`if command -v curl >/dev/null; then curl -fsSL "$url" -o bundle; else wget -qO bundle "$url"; fi`,
-			`echo "$h  bundle" | sha256sum -c -`,
-			`tar --no-same-owner --no-same-permissions -xzf bundle`,
-			`printf '%s\\n' '${peer} ${route} ${slotOf(machine)} ${ticket}' | sh install.sh)`,
-		].join("; ");
+		return { base, x64, arm64, executionUser, record: pairingRecord(machine, peer, route, ticket) };
 	});
+}
+
+export async function inviteRecord(dir: string, machine: string, options: PairingOptions) {
+	return (await createInvitation(dir, machine, options)).record;
+}
+
+export async function invite(dir: string, machine: string, options?: PairingOptions) {
+	const { base, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options);
+	return [
+		`(`,
+		`  set +x +v; set -eu; umask 077`,
+		...archivePreparation({ base, x64, arm64 }).map((line) => `  ${line}`),
+		`  ${installerCommand(executionUser)} <<'HYDRA_PAIRING'`,
+		record,
+		`HYDRA_PAIRING`,
+		`)`,
+	].join("\n");
 }
 
 export async function provisionDistribution(dir: string, machine: string) {
 	await unpairedSlot(dir, machine);
 	if (!(await lstat(join(dir, "connect"))).isSocket()) throw new Error("The Hydra parent needs to be running.");
-	const setup = await distribution(dir, { mode: await setupMode(dir), rendezvous: false, relay: "" });
-	if (!setup.base.startsWith("https://")) throw new Error("Automated provisioning requires an HTTPS release URL.");
-	return setup;
+	return distribution(dir, "no-lookup");
 }
 export type ProvisionDistribution = Awaited<ReturnType<typeof provisionDistribution>>;
 
 export async function provisionInvitation(dir: string, machine: string, expected: ProvisionDistribution) {
 	return locked(dir, async () => {
-		if (JSON.stringify(await provisionDistribution(dir, machine)) !== JSON.stringify(expected))
-			throw new Error("The Hydra parent distribution changed after review.");
+		await checkProvisionDistribution(dir, machine, expected);
 		const folder = await unpairedSlot(dir, machine);
 		const lease = join(folder, ".provisioning");
 		if (await fresh(lease)) throw new Error("An approved Hydra installation is in progress.");
@@ -165,15 +174,22 @@ export async function provisionInvitation(dir: string, machine: string, expected
 			throw error;
 		});
 		return {
-			record: `${expected.peer} ${expected.route} ${slotOf(machine)} ${ticket}\n`,
+			record: `${pairingRecord(machine, expected.peer, expected.route, ticket)}\n`,
 			retire: () =>
 				locked(dir, async () => {
 					const file = join(folder, "invite");
+					// If retiring the invite fails, leave the lease to expire with it.
 					await removeIfEqual(file, ticket);
 					await removeIfEqual(lease, attempt);
 				}),
 		};
 	});
+}
+
+export async function checkProvisionDistribution(dir: string, machine: string, expected: ProvisionDistribution) {
+	const current = await provisionDistribution(dir, machine);
+	if ((["peer", "route", "base", "x64", "arm64"] as const).some((key) => current[key] !== expected[key]))
+		throw new Error("The Hydra parent distribution changed after review.");
 }
 
 async function removeIfEqual(file: string, expected: string) {

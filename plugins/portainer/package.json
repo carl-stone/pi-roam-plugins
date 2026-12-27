@@ -4,6 +4,9 @@
 	"description": "Workspace-inheritable Portainer endpoint things with pi.secrets API keys, live container and stack inspection, and safe upgrade, image, network, and volume workflows.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/portainer/",
 	"exports": {
 		"./contract": "./contract.ts",

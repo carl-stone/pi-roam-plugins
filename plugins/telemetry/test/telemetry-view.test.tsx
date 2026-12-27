@@ -1,5 +1,8 @@
+// Telemetry settings, action states and responsive discard confirmation with a local service fixture.
+// roam-test: server shared/test/scheme.node.ts
+
 import assert from "node:assert/strict";
-import { afterEach, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import {
 	allow,
 	constant,
@@ -12,10 +15,10 @@ import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ControlPlugins } from "@earendil-works/pi-roam/v1/control";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { DESKTOP, ids, PHONE } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { waitFor, within } from "@testing-library/dom";
+import { type FixturePage, fixturePage, type StandIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	DEFAULT_CARBON_PORT,
 	DEFAULT_INTERVAL_MINUTES,
@@ -71,20 +74,12 @@ function Root() {
 	return Page === undefined ? null : <Page />;
 }
 
-let page: PageStandIns | undefined;
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 async function openSettings(
+	t: TestContext,
 	service: StandIn,
 	{ owner = true, holdError }: { owner?: boolean; holdError?: string } = {},
 ) {
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			as: { person: ids.person(owner ? "owner" : "viewer"), name: owner ? "Owner" : "Viewer", owner },
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
@@ -105,7 +100,8 @@ async function openSettings(
 		},
 		context,
 	);
-	if (holdError !== undefined) page.behavior.failHolds(TelemetryAdmin, holdError);
+	t.after(() => page.close(context));
+	if (holdError !== undefined) page.calls.refuseHolds(TelemetryAdmin, holdError);
 	page.render(<Root />);
 	return page;
 }
@@ -178,15 +174,18 @@ function settings(state: "loading" | "ready" | "failed" | "readonly") {
 	return section;
 }
 
-it("shows loading, then Telemetry preview, diagnostics, and action feedback", async () => {
+it("shows loading, then Telemetry preview, diagnostics, and action feedback", async (t) => {
 	const load = Promise.withResolvers<void>();
 	const { service, calls } = telemetryFixture({ beforeRead: load.promise });
-	const activePage = await openSettings(service);
-	const loading = await waitFor(() => settings("loading"));
-	assert.equal(loading.querySelector("output")?.textContent, "Loading telemetry settings…");
-	assert.match(loading.textContent ?? "", /Ship token and cost metrics/);
-	assert.equal(loading.querySelectorAll("input, button").length, 0);
-	load.resolve();
+	const activePage = await openSettings(t, service);
+	try {
+		const loading = await waitFor(() => settings("loading"));
+		assert.equal(loading.querySelector("output")?.textContent, "Loading telemetry settings…");
+		assert.match(loading.textContent ?? "", /Ship token and cost metrics/);
+		assert.equal(loading.querySelectorAll("input, button").length, 0);
+	} finally {
+		load.resolve();
+	}
 	const section = await waitFor(() => settings("ready"));
 	const ui = within(section);
 
@@ -227,9 +226,9 @@ it("shows loading, then Telemetry preview, diagnostics, and action feedback", as
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("shows a failed status hold without mounting the form", async () => {
+it("shows a failed status hold without mounting the form", async (t) => {
 	const { service } = telemetryFixture();
-	const activePage = await openSettings(service, { holdError: "Fixture could not read delivery status." });
+	const activePage = await openSettings(t, service, { holdError: "Fixture could not read delivery status." });
 	const section = await waitFor(() => settings("failed"));
 	assert.match(within(section).getByRole("alert").textContent ?? "", /Fixture could not read delivery status/);
 	assert.equal(section.querySelectorAll("input, button").length, 0);
@@ -237,9 +236,10 @@ it("shows a failed status hold without mounting the form", async () => {
 });
 
 for (const owner of [false, true]) {
-	it(`shows a read-only owner notice ${owner ? "when the owner hold is denied" : "to a non-owner"}`, async () => {
+	it(`shows a read-only owner notice ${owner ? "when the owner hold is denied" : "to a non-owner"}`, async (t) => {
 		let admissionChecks = 0;
 		const activePage = await openSettings(
+			t,
 			{
 				serve: (host) => {
 					host.serve(
@@ -279,7 +279,7 @@ function fields(section: HTMLElement) {
 	};
 }
 
-async function replaceValue(activePage: PageStandIns, input: HTMLInputElement, value: string) {
+async function replaceValue(activePage: FixturePage, input: HTMLInputElement, value: string) {
 	await activePage.user.clear(input);
 	if (value !== "") await activePage.user.type(input, value);
 }
@@ -288,10 +288,10 @@ const discardDialog = { name: "Discard pending exports?" };
 
 for (const viewport of [DESKTOP, PHONE]) {
 	const back = viewport === DESKTOP;
-	it(`cancels discard via ${back ? "Back" : "Cancel"} and restores focus without saving the draft`, async () => {
+	it(`cancels discard via ${back ? "Back" : "Cancel"} and restores focus without saving the draft`, async (t) => {
 		const { service, calls } = telemetryFixture();
-		const activePage = await openSettings(service);
-		activePage.behavior.setViewport(viewport, "light");
+		const activePage = await openSettings(t, service);
+		await activePage.behavior.setViewport(viewport, "light");
 		const section = await waitFor(() => settings("ready"));
 		const { instance } = fields(section);
 		await replaceValue(activePage, instance, "draft");
@@ -302,9 +302,9 @@ for (const viewport of [DESKTOP, PHONE]) {
 		assert.match(dialog.textContent ?? "", /permanently deletes pending telemetry series and queued Carbon batches/);
 		const cancel = within(dialog).getByRole("button", { name: "Cancel" });
 		cancel.focus();
-		activePage.behavior.setViewport(viewport, "dark");
+		await activePage.behavior.setViewport(viewport, "dark");
 		assert.ok(document.activeElement === cancel);
-		if (back) activePage.back();
+		if (back) history.back();
 		else await activePage.user.click(cancel);
 		await waitFor(() => {
 			assert.ok(!activePage.screen.queryByRole("dialog", discardDialog));
@@ -317,7 +317,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 	});
 }
 
-it("retries a refused discard once, keeps the unsaved draft and focuses status when the queue empties", async () => {
+it("retries a refused discard once, keeps the unsaved draft and focuses status when the queue empties", async (t) => {
 	const finishDiscard = Promise.withResolvers<void>();
 	const { service, calls } = telemetryFixture({
 		beforeDiscard: async (attempt) => {
@@ -325,7 +325,7 @@ it("retries a refused discard once, keeps the unsaved draft and focuses status w
 			await finishDiscard.promise;
 		},
 	});
-	const activePage = await openSettings(service);
+	const activePage = await openSettings(t, service);
 	const section = await waitFor(() => settings("ready"));
 	const ui = within(section);
 	const { prefix } = fields(section);
@@ -344,7 +344,10 @@ it("retries a refused discard once, keeps the unsaved draft and focuses status w
 	assert.deepEqual(calls.discard, [true]);
 
 	try {
-		await activePage.user.dblClick(confirm);
+		await activePage.user.click(confirm);
+		// Press again at the same point: once disabled, the button no longer receives the pointer event.
+		await activePage.user.mouse.down();
+		await activePage.user.mouse.up();
 		await waitFor(() => assert.deepEqual(calls.discard, [true, true]));
 		assert.equal(trigger.disabled, true);
 		assert.equal(confirm.disabled, true);
@@ -366,9 +369,9 @@ it("retries a refused discard once, keeps the unsaved draft and focuses status w
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("retains the text limits and blocks empty, non-integral and out-of-range numbers from saving", async () => {
+it("retains the text limits and blocks empty, non-integral and out-of-range numbers from saving", async (t) => {
 	const { service, calls } = telemetryFixture();
-	const activePage = await openSettings(service);
+	const activePage = await openSettings(t, service);
 	const section = await waitFor(() => settings("ready"));
 	const ui = within(section);
 	const { host, port, queryPort, interval, prefix, instance } = fields(section);
@@ -424,7 +427,7 @@ it("retains the text limits and blocks empty, non-integral and out-of-range numb
 	assert.deepEqual(activePage.errors, []);
 });
 
-it("previews an unsaved draft, keeps it through a refused batch save, and writes it on retry", async () => {
+it("previews an unsaved draft, keeps it through a refused batch save, and writes it on retry", async (t) => {
 	const finishSave = Promise.withResolvers<void>();
 	const { service, status, calls } = telemetryFixture({
 		beforeSave: async (attempt) => {
@@ -433,7 +436,7 @@ it("previews an unsaved draft, keeps it through a refused batch save, and writes
 			throw invalid("args", "Fixture could not save Telemetry settings.");
 		},
 	});
-	const activePage = await openSettings(service);
+	const activePage = await openSettings(t, service);
 	const section = await waitFor(() => settings("ready"));
 	const ui = within(section);
 	const { host, port, queryPort, interval, prefix, instance } = fields(section);

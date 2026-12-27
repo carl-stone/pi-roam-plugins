@@ -1,6 +1,6 @@
 # Install and maintain a Hydra machine
 
-Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. Run the pairing command from Pi Roam as root on the remote Linux host. It checks the archive against the hash in the command, extracts it into a temporary directory, and passes the invitation to `install.sh` on stdin. Treat the command as a secret. Keep it out of shell history, shell traces and support logs.
+Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. For automatic installation, use **Create installation command** and **Copy installation command** in the machine’s settings. The command checks the archive against the hash pinned by your Pi operator, extracts it into a private temporary directory and passes the pairing record to `install.sh` on stdin. Run it in a private root shell on the remote Linux host with history, verbose input and tracing disabled before you paste. Keep the command out of transcripts and logs.
 
 ## Host requirements
 
@@ -9,13 +9,34 @@ Use the native archive for the plugin version and the remote architecture. Wait 
 - Root-owned system directories at `/usr/local/lib`, `/var/lib`, `/etc/systemd/system` and `/run`. The installer rejects symlinks or group- or world-writable ancestors at these destinations. It does not install missing dependencies or change the firewall.
 - Outbound connectivity for the selected route. The agent uses an ephemeral UDP port. The installer does not require opening an inbound firewall port on the remote.
 
-The bundle installer checks the native executable headers, runs version probes, and requires the packaged `pi-env` version 1.11.0. Its input is one line containing the parent key, route, machine slot and invitation. Use `public` or `auto` for public relays, an HTTPS relay origin with or without the `auto+` prefix for private relays, or a reachable IPv4 address and port for direct mode. A relay route can end with a comma and an alternative client HTTPS origin. See [route selection](README.md#choose-how-the-machine-finds-the-parent). Loopback HTTP is for local tests. Relay origins cannot contain credentials, paths, queries or fragments.
+The bundle installer checks the native executable headers, runs version probes, and requires the packaged `pi-env` version 1.12.0. Its input is one line containing the parent key, route, machine slot and invitation. Use `public` or `auto` for public relays, an HTTPS relay origin with or without the `auto+` prefix for private relays, or a reachable IPv4 address and port for direct mode. A relay route can end with a comma and an alternative client HTTPS origin. See [route selection](README.md#choose-how-the-machine-finds-the-parent). Loopback HTTP is for local tests. Relay origins cannot contain credentials, paths, queries or fragments.
 
-The installer creates two locked local system accounts. `pi-hydra-link` holds the link identity and invitation in `/var/lib/pi-hydra-link`. `pi-hydra` owns `/var/lib/pi-hydra` and runs pi-env commands. The pi-env listener is a local Unix socket accessible to the link account. The pi-env account can access resources permitted to that Unix user; enrol only hosts where that access is acceptable.
+## Choose the execution account
+
+Leave **Linux execution account** blank for a new locked `pi-hydra` account, or to reuse a managed installation’s retained account. Enter the name of an existing local non-root account to use it for pi-env commands. Use 1–32 lowercase letters, digits, underscores or hyphens, starting with a letter or underscore. A matching archive with `--user` support is required for a custom account. Older archives still accept `sh ./install.sh` for the default account. Typing `pi-hydra` in Pi uses the same invocation as leaving the field blank.
+
+The installer keeps the bound account on enrolment retries and during maintenance. It rejects attempts to change the binding and leaves the existing account and its home unchanged. Hydra offers that account’s home in Pi’s folder picker. Terminals use its configured login shell and start in the selected folder. Use an account with a working login shell if you need interactive terminals. Agent work can access resources that account already has permission to use; check its access before you choose it.
+
+The separate locked `pi-hydra-link` account holds the link identity and invitation in `/var/lib/pi-hydra-link`. The pi-env listener is a local Unix socket accessible to the link account.
+
+## Manual installation
+
+1. Download `pi-roam-hydra-linux-x64.tar.gz` or `pi-roam-hydra-linux-arm64.tar.gz` and `SHA256SUMS` from the exact [release](https://github.com/rcarmo/pi-roam-plugins/releases) configured by your Pi operator. For a build mirror, get the expected archive hash from the operator over a trusted channel. On the remote host, put the downloads in a new private root-owned directory. Verify the selected archive before extraction. For example, from that directory for x64:
+
+   ```sh
+   archive=pi-roam-hydra-linux-x64.tar.gz
+   awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum -c - &&
+     tar --no-same-owner --no-same-permissions -xzf "$archive"
+   ```
+
+2. In the Hydra machine’s settings, select **Manual installation** under **Installation method**. Set the account and connection options. As a Pi owner with edit access, choose **Create pairing record**, then **Copy pairing record**. The record is single-use, expires after ten minutes and replaces any unused installation command or record.
+3. In a private root terminal, run the invocation shown in the settings from the extracted bundle: `sh ./install.sh` for the default or `sh ./install.sh --user USER` with the selected account. Wait for `Enter pairing record:`. The installer turns terminal echo off and reads the record from stdin. Paste at that prompt and press Enter. If preflight fails, or if you do not see the prompt, do not paste. Use automatic installation for an older archive without the interactive prompt.
+
+Keep the record out of terminal input logs, command arguments, chat and agent tools. An agent can help prepare and check the archive but the owner supplies the record directly. Remove the extracted temporary directory when finished and check **Link status** back in Pi.
 
 ## Retry enrolment
 
-If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Run a fresh command from Pi Roam for the same parent and slot if the invitation has expired or been replaced, or after the owner revokes the pairing. A new invitation restarts the link and requires a new acknowledgement. Rerunning an acknowledged command does not test the current link. The installer refuses a different parent or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
+If the installer says pairing was not confirmed, inspect `journalctl -u pi-hydra.service` and check the route. An activated service stays installed and retries. Use a fresh pairing invitation from Pi Roam for the same parent and slot if the invitation has expired or been replaced, or after the owner revokes the pairing. A new invitation restarts the link and requires a new acknowledgement. Rerunning an acknowledged command does not test the current link. The installer refuses a different parent or slot and will not replace a retained key it finds missing or inconsistent after enrolment.
 
 ## Change the route
 
@@ -35,9 +56,9 @@ sh install.sh uninstall
 
 - `upgrade` replaces the selected release and retains the former release. A separate pairing command never replaces an installed release. `rollback` swaps the current and previous releases. Both preserve the boot enablement and running state of the link and socket. The link reconnects, and in-flight channels may fail. Neither command stops accepted pi-env service instances.
 - If activation fails, the installer tries to restore the previous release and unit state. If interrupted, the next invocation with a verified installer tries to restore that state before continuing. Activation checks local systemd state; a running service does not establish that the parent is reachable. Check the machine in Pi Roam after maintenance.
-- `uninstall` removes the managed units and binaries. Close active pi-env sessions and kept terminals first. It retains both accounts, both homes, and the ownership and enrolment records under `/usr/local/lib/pi-hydra`. A later install for the same parent and slot uses the retained key. To revoke access, remove the machine pairing at the parent as a separate step.
+- `uninstall` removes the managed units and binaries. Close active pi-env sessions and kept terminals first. It retains the execution and link accounts, their homes, and the ownership and enrolment records under `/usr/local/lib/pi-hydra`. A later install for the same parent and slot uses the retained key. To revoke access, remove the machine pairing at the parent as a separate step.
 
-The installer refuses pre-existing Hydra services or accounts it cannot identify as managed, including installs from the earlier preview. It does not adopt them. Back up `/var/lib/pi-hydra-link` and `/var/lib/pi-hydra` with their owners and modes, then arrange a manual migration or enrol a clean host. Do not remove the accounts or homes in response to a conflict message. Restrict access to backups of the link home: it contains the private machine key and may contain a current invitation.
+The installer refuses pre-existing Hydra services or managed accounts it cannot identify as its own, including installs from the earlier preview. It does not adopt them. Back up `/var/lib/pi-hydra-link` and `/var/lib/pi-hydra` with their owners and modes, then arrange a manual migration or enrol a clean host. Do not remove the accounts or homes in response to a conflict message. Restrict access to backups of the link home: it contains the private machine key and may contain a current invitation.
 
 ## Validate installer changes
 

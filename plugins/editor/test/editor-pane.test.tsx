@@ -1,12 +1,12 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FilePane, FileViewers, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
@@ -16,6 +16,7 @@ import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { assertSourceStyle } from "../../../shared/markdown-source/test/source-style.ts";
 import { sidePaneId, TestSessionTabsProvider, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage } from "../../../shared/test/component.ts";
 import {
 	EditorFontSizePreference,
 	EditorPaneClose,
@@ -99,25 +100,12 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 it("registers FileViewer, toggles Wrap & Vim inline in the toolbar, detects concurrent disk conflicts, and overwrites cleanly", async () => {
 	let diskContent = "const port = 3000;\nexport default port;\n";
 	let diskSha = "sha256_initial_0001";
 	let lastStatus: ViewerStatus = { kind: "loading" };
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -163,7 +151,7 @@ it("registers FileViewer, toggles Wrap & Vim inline in the toolbar, detects conc
 									path,
 									mime: "image/svg+xml",
 									size: 24,
-									base64: Buffer.from('<svg viewBox="0 0 10 10"/>').toString("base64"),
+									base64: btoa('<svg viewBox="0 0 10 10"/>'),
 								}),
 								saveFile: async ({ path, content, expectedSha256 }) => {
 									if (expectedSha256 !== diskSha) {
@@ -305,7 +293,7 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 	const { tabs, closed } = tabArea(bare, [another]);
 	let emit: ((value: { id: number }) => void) | undefined;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -500,7 +488,7 @@ it("debounces workspace file typeahead, caches LRU queries, opens selected files
 it("falls back to Read-only mode when machine Use tick is absent and renders Editor preferences", async () => {
 	let status: ViewerStatus = { kind: "loading" };
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -602,7 +590,7 @@ function openEditorPreferences() {
 	const unexpectedFileOperation = async () => {
 		throw new Error("This test should not make file requests");
 	};
-	return pageStandIns(
+	return fixturePage(
 		{
 			builtIns: ["things", "preferences", "transcript", "mentions", "files"],
 			facets: [{ name: "rcarmo.editor", facet: editorWeb }],
@@ -629,7 +617,7 @@ function openEditorPreferences() {
 }
 
 it("selects and persists the rendered typeface without repeating a pending write", async () => {
-	page = await openEditorPreferences();
+	const page = await openEditorPreferences();
 	const { screen, user, frames, log } = page;
 	page.render(<EditorSettings />);
 	const writes = () => log.calls.filter(({ contract }) => contract === MyPreferences.name);
@@ -662,7 +650,10 @@ it("selects and persists the rendered typeface without repeating a pending write
 		await user.keyboard("{Enter}{ArrowDown}{Enter}");
 		await waitFor(() => assert.ok(screen.queryByRole("listbox") === null, "picker is closed"));
 		assert.equal(frames.held().filter(({ kind }) => kind === "call").length, 1);
-		assert.deepEqual(writes(), []);
+		assert.deepEqual(await page.readPreference(EditorProseFontPreference), {
+			version: EditorProseFontPreference.version,
+			value: "sans",
+		});
 	} finally {
 		frames.release();
 	}
@@ -681,6 +672,10 @@ it("selects and persists the rendered typeface without repeating a pending write
 			},
 		],
 	);
+	assert.deepEqual(await page.readPreference(EditorProseFontPreference), {
+		version: EditorProseFontPreference.version,
+		value: "serif",
+	});
 	await waitFor(() => assert.equal(document.documentElement.dataset.editorProseFont, "serif"));
 	page.render(<EditorSettings key="reopened" />);
 	await waitFor(() =>
@@ -693,8 +688,8 @@ it("selects and persists the rendered typeface without repeating a pending write
 });
 
 it("keeps the previous typeface and reports a failed save when preferences are unavailable", async () => {
-	page = await openEditorPreferences();
-	page.behavior.failHolds(MyPreferences, "Preferences unavailable");
+	const page = await openEditorPreferences();
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
 	page.render(<EditorSettings />);
 	const { screen, user } = page;
 	const trigger = await screen.findByRole("combobox", { name: "Rendered typeface Sans-serif" });
@@ -738,7 +733,7 @@ it("switches one buffer between Source and Live preview, with editable propertie
 		"> Callout body.",
 	].join("\n");
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -777,7 +772,7 @@ it("switches one buffer between Source and Live preview, with editable propertie
 									path,
 									mime: "image/svg+xml",
 									size: 28,
-									base64: Buffer.from('<svg viewBox="0 0 20 20"/>').toString("base64"),
+									base64: btoa('<svg viewBox="0 0 20 20"/>'),
 								}),
 								saveFile: async () => {
 									throw new Error("unused");
@@ -806,7 +801,7 @@ it("switches one buffer between Source and Live preview, with editable propertie
 		context,
 	);
 	const render = (hidden = false) =>
-		page!.render(
+		page.render(
 			<>
 				<ViewerTestHarness
 					hidden={hidden}
@@ -935,7 +930,7 @@ it("resolves relative workspace links, #anchor headings, and relative embedded i
 	const requestedAssets: string[] = [];
 	const resolvedTargets: string[] = [];
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -986,9 +981,7 @@ it("resolves relative workspace links, #anchor headings, and relative embedded i
 										path,
 										mime: "image/svg+xml",
 										size: 48,
-										base64: Buffer.from(
-											'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"></svg>',
-										).toString("base64"),
+										base64: btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"></svg>'),
 									};
 								},
 								saveFile: async () => {
@@ -1029,12 +1022,16 @@ it("resolves relative workspace links, #anchor headings, and relative embedded i
 		/>,
 	);
 
-	await waitFor(() => {
+	const { shadow, view } = await waitFor(() => {
 		assert.equal(status.kind, "shown");
+		const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")?.shadowRoot;
+		const content = shadow?.querySelector<HTMLElement>(".cm-content");
+		assert.ok(shadow && content);
+		const view = EditorView.findFromDOM(content);
+		assert.ok(view);
+		return { shadow, view };
 	});
 
-	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
-	const view = EditorView.findFromDOM(shadow.querySelector<HTMLElement>(".cm-content")!)!;
 	const link = (href: string) => shadow.querySelector<HTMLAnchorElement>(`[data-editor-local-href="${href}"]`);
 	await waitFor(() => {
 		assert.ok(link("./SPEC.md#L12"));
@@ -1075,7 +1072,7 @@ it("closes exact Editor paths once per area for each event ID and timestamp", as
 	const right = tabArea(bare, [rightId]);
 
 	let emit: ((value: { id: number; target?: string }) => void) | undefined;
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -1174,7 +1171,7 @@ async function openMarkdownEditor(initial: string, writable = true, filesNavigat
 	let diskContent = initial;
 	let diskSha = "sha256_frontmatter_1000";
 	let status: ViewerStatus = { kind: "loading" };
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -1288,6 +1285,7 @@ async function openMarkdownEditor(initial: string, writable = true, filesNavigat
 	});
 	await waitFor(() => assert.ok(document.querySelector("[data-editor-live-properties]") !== null));
 	return {
+		page,
 		disk: () => diskContent,
 		saves: () => saves,
 		resolutions,
@@ -1339,8 +1337,8 @@ it("applies explicit property edits, preserves list and scalar tokens, then save
 		"# Heading",
 		"",
 	].join("\r\n");
-	const { disk } = await openMarkdownEditor(initial);
-	const { screen, user } = page!;
+	const { page, disk } = await openMarkdownEditor(initial);
+	const { screen, user } = page;
 	const apply = () => user.click(within(propertyForm()).getByRole("button", { name: "Apply" }));
 
 	await user.click(propertyAction("done"));
@@ -1363,11 +1361,13 @@ it("applies explicit property edits, preserves list and scalar tokens, then save
 	await user.click(screen.getByRole("link", { name: "https://example.com/note" }));
 	const url = propertyInput('[data-editor-frontmatter-input="scalar"]');
 	assert.equal(url.value, "https://example.com/note");
-	await user.type(url, "s{Enter}");
+	assert.ok(document.activeElement === url);
+	await user.keyboard("{End}s{Enter}");
 	await user.click(propertyAction("title", "rename"));
 	const rename = propertyInput('[data-editor-frontmatter-input="rename"]');
 	await user.clear(rename);
-	await user.type(rename, "headline{Enter}");
+	await user.type(rename, "headline");
+	await user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(Boolean(propertyAction("headline", "rename")), true));
 
 	await user.click(propertyAction("updated"));
@@ -1417,13 +1417,13 @@ it("applies explicit property edits, preserves list and scalar tokens, then save
 			.replace("10, true, ]", '10, true, "true", new, ]')
 			.replace("# keep\r\n---", "# keep\r\naliases:\r\n  - one\r\n  - two\r\n---"),
 	);
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("protects unfinished edits in a background pane; Save, keyboard Save and Source refuse without losing input", async () => {
 	const initial = "---\ntitle: Note\n---\n\nBody\n";
-	const { disk, requestClose, saves, pauseSaveUntil } = await openMarkdownEditor(initial);
-	const { screen, user } = page!;
+	const { page, disk, requestClose, saves, pauseSaveUntil } = await openMarkdownEditor(initial);
+	const { screen, user } = page;
 	await user.click(propertyAction("title"));
 	const input = propertyInput('[data-editor-frontmatter-input="scalar"]');
 	await user.clear(input);
@@ -1465,31 +1465,43 @@ it("protects unfinished edits in a background pane; Save, keyboard Save and Sour
 	await waitFor(() => assert.equal(editorStatus(), "clean"));
 	assert.equal(disk(), initial.replace("title: Note", "title: New note"));
 	await requestClose(true);
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("does not replace a Files tab on relative-link navigation while a property, draft, or save is unfinished", async () => {
 	const initial = "---\ntitle: Note\n---\n\nRead the [guide](./guide.md).\n";
-	const { disk, saves, resolutions, opened, pauseResolutionUntil, pauseSaveUntil } = await openMarkdownEditor(
+	const { page, disk, saves, resolutions, opened, pauseResolutionUntil, pauseSaveUntil } = await openMarkdownEditor(
 		initial,
 		true,
 		true,
 	);
-	const { user, screen } = page!;
+	const { user, screen } = page;
 	const path = "/workspace/guide.md";
 	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
 	const guide = () => shadow.querySelector<HTMLAnchorElement>('[data-editor-local-href="./guide.md"]')!;
 	await waitFor(() => assert.ok(guide()));
+	const clickGuide = async () => {
+		const link = guide();
+		link.scrollIntoView({ block: "nearest", inline: "nearest" });
+		const { left, top, width, height } = link.getBoundingClientRect();
+		const point = { x: left + width / 2, y: top + height / 2 };
+		// The document's hit test returns the shadow host. Check the actual target inside it.
+		assert.ok(link.contains(shadow.elementFromPoint(point.x, point.y)));
+		await user.mouse.move(point);
+		await user.mouse.down();
+		await user.mouse.up();
+	};
 
 	const resolve = Promise.withResolvers<void>();
 	pauseResolutionUntil(resolve.promise);
 	let input: HTMLInputElement;
 	try {
-		await user.click(guide());
+		await clickGuide();
 		await waitFor(() => assert.deepEqual(resolutions, [path]));
 		await user.click(propertyAction("title"));
 		input = propertyInput('[data-editor-frontmatter-input="scalar"]');
-		await user.type(input, " draft");
+		assert.ok(document.activeElement === input);
+		await user.keyboard("{End} draft");
 	} finally {
 		resolve.resolve();
 	}
@@ -1498,14 +1510,14 @@ it("does not replace a Files tab on relative-link navigation while a property, d
 	assert.equal(document.activeElement === input, true);
 	assert.deepEqual(opened, []);
 
-	await user.click(guide());
+	await clickGuide();
 	assert.equal(input.value, "Note draft");
 	assert.equal(document.activeElement === input, true);
 	assert.deepEqual(resolutions, [path]);
 	await user.keyboard("{Enter}");
 	await waitFor(() => assert.equal(editorStatus(), "dirty"));
-	await user.click(guide());
-	assert.match(screen.getByRole("alert").textContent ?? "", /Save or revert your changes/);
+	await clickGuide();
+	await waitFor(() => assert.match(screen.getByRole("alert").textContent ?? "", /Save or revert your changes/));
 	assert.deepEqual(resolutions, [path]);
 	assert.deepEqual(opened, []);
 	assert.equal(disk(), initial);
@@ -1515,29 +1527,30 @@ it("does not replace a Files tab on relative-link navigation while a property, d
 	try {
 		await user.click(saveButton());
 		await waitFor(() => assert.equal(saves(), 1));
-		await user.click(guide());
-		assert.match(screen.getByRole("alert").textContent ?? "", /Wait for the save to finish/);
+		await clickGuide();
+		await waitFor(() => assert.match(screen.getByRole("alert").textContent ?? "", /Wait for the save to finish/));
 		assert.deepEqual(resolutions, [path]);
 		assert.deepEqual(opened, []);
 	} finally {
 		save.resolve();
 	}
 	await waitFor(() => assert.equal(editorStatus(), "clean"));
-	await user.click(guide());
+	await clickGuide();
 	await waitFor(() => assert.equal(opened.length, 1));
 	assert.deepEqual(opened, [[FilePane.part, { machine: testMachine, path }, { pending: true }]]);
 	assert.deepEqual(resolutions, [path, path]);
 	assert.deepEqual(resolutions, [path, path]);
 	assert.equal(disk(), initial.replace("title: Note", "title: Note draft"));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("refuses invalid native input, protects it from conflict actions, and removes an emptied number only on submission", async () => {
 	const initial = "---\ntitle: Note\nrating: +4.50 # score\n---\n";
-	const { disk, remote, saves, requestClose } = await openMarkdownEditor(initial);
-	const { user, screen } = page!;
+	const { page, disk, remote, saves, requestClose } = await openMarkdownEditor(initial);
+	const { user, screen } = page;
 	await user.click(propertyAction("title"));
-	await user.type(propertyInput('[data-editor-frontmatter-input="scalar"]'), " two{Enter}");
+	assert.ok(document.activeElement === propertyInput('[data-editor-frontmatter-input="scalar"]'));
+	await user.keyboard("{End} two{Enter}");
 	const newer = initial.replace("title: Note", "title: Remote");
 	remote(newer);
 	await user.click(saveButton());
@@ -1571,29 +1584,29 @@ it("refuses invalid native input, protects it from conflict actions, and removes
 	await user.click(saveButton());
 	await waitFor(() => assert.equal(editorStatus(), "clean"));
 	assert.equal(disk(), newer.replace("rating: +4.50 # score\n", ""));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("keeps properties readable without write access", async () => {
-	const { saves } = await openMarkdownEditor("---\ndone: true\nlink: https://example.com/note\n---\n", false);
+	const { page, saves } = await openMarkdownEditor("---\ndone: true\nlink: https://example.com/note\n---\n", false);
 	assert.equal(editorStatus(), "readonly");
 	assert.equal(Boolean(saveButton()), false);
 	assert.equal(Boolean(propertyAction("done")), false);
-	assert.equal(page!.screen.getByRole("checkbox", { name: "done" }).getAttribute("aria-checked"), "true");
-	assert.equal(Boolean(page!.screen.getByRole("link", { name: "https://example.com/note" })), true);
+	assert.equal(page.screen.getByRole("checkbox", { name: "done" }).getAttribute("aria-checked"), "true");
+	assert.equal(Boolean(page.screen.getByRole("link", { name: "https://example.com/note" })), true);
 	assert.equal(saves(), 0);
 });
 
 it("adds a property to a Markdown file without frontmatter and refuses complex frontmatter", async () => {
-	const { disk } = await openMarkdownEditor("# Heading\n\nBody\n");
-	const activePage = page!;
+	const { page: activePage, disk } = await openMarkdownEditor("# Heading\n\nBody\n");
 	await activePage.user.click(activePage.screen.getByRole("button", { name: "Add property" }));
 	const nameInput = await waitFor(() => {
 		const input = document.querySelector<HTMLInputElement>("[data-editor-frontmatter-add-name]");
 		assert.ok(input !== null);
 		return input;
 	});
-	await activePage.user.type(nameInput, "status{Enter}");
+	await activePage.user.type(nameInput, "status");
+	await activePage.user.keyboard("{Enter}");
 	const valueInput = document.querySelector<HTMLInputElement>(
 		'[data-editor-frontmatter-add-form] [data-editor-frontmatter-input="add"]',
 	)!;
@@ -1609,8 +1622,7 @@ it("adds a property to a Markdown file without frontmatter and refuses complex f
 });
 
 it("shows a notice instead of property editing for complex frontmatter", async () => {
-	await openMarkdownEditor("---\nauthor:\n  name: Ada\n---\n\n# Heading\n");
-	const activePage = page!;
+	const { page: activePage } = await openMarkdownEditor("---\nauthor:\n  name: Ada\n---\n\n# Heading\n");
 	await waitFor(() => {
 		const notice = document.querySelector("[data-editor-frontmatter-notice]");
 		assert.ok(notice !== null);
@@ -1623,8 +1635,8 @@ it("shows a notice instead of property editing for complex frontmatter", async (
 
 it("edits properties and body in Live preview without losing source, selection or history", async () => {
 	const source = "---\r\ntitle: Note\r\ndue: 2026-12-26\r\n---\r\n\r\nBody\r\n";
-	const { disk } = await openMarkdownEditor(source);
-	const { user, screen } = page!;
+	const { page, disk } = await openMarkdownEditor(source);
+	const { user, screen } = page;
 	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
 	const view = EditorView.findFromDOM(shadow.querySelector<HTMLElement>(".cm-content")!)!;
 	const mode = (name: string) => screen.getByRole("button", { name });
@@ -1660,28 +1672,29 @@ it("edits properties and body in Live preview without losing source, selection o
 	assert.equal(redo(view), true);
 	await user.click(saveButton());
 	await waitFor(() => assert.equal(disk(), next));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("edits a tag directly and removes empty fields only on submission", async () => {
 	const initial = "---\ntitle: Note\ndue: 2026-12-26\ndone: false\ntags: [one, two]\nempty: ''\n---\n\nBody";
-	const { disk } = await openMarkdownEditor(initial);
-	const { user, screen } = page!;
+	const { page, disk } = await openMarkdownEditor(initial);
+	const { user, screen } = page;
 	assert.ok(!document.querySelector("[data-editor-frontmatter-remove], [data-editor-frontmatter-remove-item]"));
 	assert.ok(!screen.queryByText("Edit"));
-	await user.click(screen.getByText("two"));
+	await user.click(screen.getByText("two").closest("button")!);
 	const item = propertyInput('[data-editor-frontmatter-input="item"]');
 	await user.clear(item);
-	await user.type(item, "three{Enter}");
-	await user.click(screen.getByText("one"));
+	await user.type(item, "three");
+	await user.keyboard("{Enter}");
+	await user.click(screen.getByText("one").closest("button")!);
 	await user.clear(propertyInput("input"));
 	await user.keyboard("{Enter}");
 	assert.ok(screen.getByText("three"));
-	await user.click(screen.getByText("three"));
+	await user.click(screen.getByText("three").closest("button")!);
 	await user.clear(propertyInput("input"));
 	await user.keyboard("{Enter}");
 	assert.ok(!propertyAction("tags", "rename"));
-	await user.click(screen.getByText("Note"));
+	await user.click(screen.getByText("Note").closest("button")!);
 	await user.clear(propertyInput("input"));
 	await user.keyboard("{Escape}");
 	assert.ok(screen.getByText("Note"));
@@ -1694,21 +1707,25 @@ it("edits a tag directly and removes empty fields only on submission", async () 
 		["done", "rename"],
 	] as const) {
 		await user.click(propertyAction(key, action));
-		await user.clear(propertyInput("input"));
+		const input = propertyInput("input");
+		// Clearing a date's native segments independently can leave a partial value.
+		if (input.type === "date") fireEvent.input(input, { target: { value: "" } });
+		else await user.clear(input);
+		assert.equal(input.value, "");
 		await user.keyboard("{Enter}");
 		assert.ok(!propertyAction(key, "rename"));
 	}
 	assert.equal(disk(), initial);
 	await user.click(saveButton());
 	await waitFor(() => assert.equal(disk(), "---\nempty: ''\n---\n\nBody"));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 const tableNote =
 	"---\r\ntitle: Note\r\n---\r\n\r\nBefore\r\n\r\n| Name | Qty |\r\n| --- | ---: |\r\n| **Tea** | 2 |\r\n\r\nAfter\r\n";
 it("edits PiClaw tables in Live preview and preserves the source and undo history", async () => {
-	const { disk } = await openMarkdownEditor(tableNote);
-	const { screen, user } = page!;
+	const { page, disk } = await openMarkdownEditor(tableNote);
+	const { screen, user } = page;
 	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
 	const view = EditorView.findFromDOM(shadow.querySelector<HTMLElement>(".cm-content")!)!;
 	const cell = (row: number, col: number) =>
@@ -1723,7 +1740,9 @@ it("edits PiClaw tables in Live preview and preserves the source and undo histor
 	assert.equal(view.state.doc.toString(), tableNote);
 	fireEvent.compositionEnd(input);
 	input.setSelectionRange(1, 1);
-	fireEvent.paste(input, { clipboardData: { getData: () => "|B\nC" } });
+	const clipboardData = new DataTransfer();
+	clipboardData.setData("text/plain", "|B\nC");
+	fireEvent(input, new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData }));
 	assert.equal(input.value, "A|B C");
 	assert.equal(input.selectionStart, 5);
 	fireEvent.input(input, { target: { value: "A|B" } });
@@ -1761,13 +1780,16 @@ it("edits PiClaw tables in Live preview and preserves the source and undo histor
 	cell(1, 1).focus();
 	fireEvent.keyDown(cell(1, 1), { key: "s", ctrlKey: true, composed: true });
 	await waitFor(() => assert.equal(disk(), changed.replace("| 2 |", "| 3 |")));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });
 
 it("keeps tables read-only without Use and ignores fenced examples", async () => {
-	await openMarkdownEditor(`${tableNote}\n\n\`\`\`md\n| X | Y |\n| --- | --- |\n| 1 | 2 |\n\`\`\`\n`, false);
+	const { page } = await openMarkdownEditor(
+		`${tableNote}\n\n\`\`\`md\n| X | Y |\n| --- | --- |\n| 1 | 2 |\n\`\`\`\n`,
+		false,
+	);
 	const shadow = document.querySelector<HTMLElement>("[data-editor-cm]")!.shadowRoot!;
 	assert.equal(shadow.querySelectorAll("[data-table-editor]").length, 1);
 	assert.ok(!shadow.querySelector("[data-table-editor] :is(button,input)"));
-	assert.deepEqual(page!.errors, []);
+	assert.deepEqual(page.errors, []);
 });

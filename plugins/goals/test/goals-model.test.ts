@@ -60,6 +60,7 @@ it("formats a goal model using both provider and model IDs, with a model ID fall
 		model: faux,
 		name: "Faux one",
 		reasoning: false,
+		thinkingLevels: ["off" as const],
 		contextWindow: 80_000,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};

@@ -27,7 +27,7 @@ export function contributeProvisionTools(host: FacetHost<PiRoamPrincipal>): void
 					defineTool({
 						name: "rcarmo__hydra__provision__status",
 						description:
-							"Read the status of an operation requested in this session. Use the operation ID from request. Never retry an unknown outcome without checking the target first.",
+							"Read the status of an operation requested in this session. Use the operation ID from request. Check the target before requesting a fresh approval after a failed, unknown or interrupted operation.",
 						parameters: ProvisionReceipt,
 						structuredOutputSchema: obj({ status: ProvisionStatus }),
 						replay: "safe",

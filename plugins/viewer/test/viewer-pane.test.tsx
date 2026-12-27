@@ -1,11 +1,11 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FilePane, FileViewers, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
@@ -14,6 +14,7 @@ import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { sidePaneId, TabNameReporters, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import type { FindFilesInput, FindFilesResult } from "../../../shared/workspace-finder/schema.ts";
 import {
 	ViewerBackdropPreference,
@@ -113,23 +114,10 @@ function PreferencesProbe() {
 	return Section ? <Section onPiece={() => {}} piece={[]} /> : null;
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 it("registers SVG, CAD, and Scene FileViewers, renders SVG dimensions, and toggles Fit/1:1 & backdrop", async () => {
 	let latestStatus: ViewerStatus = { kind: "loading" };
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -239,7 +227,7 @@ it("registers SVG, CAD, and Scene FileViewers, renders SVG dimensions, and toggl
 	await page.screen.findByRole("option", { name: "Theme", selected: true });
 	await page.user.keyboard("{Escape}");
 	await waitFor(() => {
-		assert.ok(!page?.screen.queryByRole("listbox"), "the backdrop dropdown is closed");
+		assert.ok(!page.screen.queryByRole("listbox"), "the backdrop dropdown is closed");
 		assert.ok(document.activeElement === trigger, "the backdrop trigger has focus");
 	});
 	assert.equal(document.querySelector(".rcarmo-viewer-stage")?.getAttribute("data-backdrop"), "theme");
@@ -258,7 +246,9 @@ it("registers SVG, CAD, and Scene FileViewers, renders SVG dimensions, and toggl
 	);
 });
 
-it("completes files and directories on the slot machine while retaining direct opens and the pinboard", async () => {
+it("completes files and directories on the slot machine while retaining direct opens and the pinboard", async ({
+	mock,
+}) => {
 	let fileReady = false;
 	let polls = 0;
 	const pendingPoll = Promise.withResolvers<void>();
@@ -275,7 +265,7 @@ it("completes files and directories on the slot machine while retaining direct o
 	let slowSignal: AbortSignal | undefined;
 	let scopeSignal: AbortSignal | undefined;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -286,7 +276,7 @@ it("completes files and directories on the slot machine while retaining direct o
 			preferences: [
 				[ViewerPanePreference, true],
 				[ViewerWatchPreference, true],
-				[ViewerWatchIntervalPreference, 1000],
+				[ViewerWatchIntervalPreference, 5000],
 				[ViewerBackdropPreference, "theme"],
 			],
 			serve: [
@@ -404,7 +394,7 @@ it("completes files and directories on the slot machine while retaining direct o
 													? ""
 													: "Plain preview\nSecond line.";
 										return {
-											base64: Buffer.from(body).toString("base64"),
+											base64: btoa(body),
 											mime: svg ? "image/svg+xml" : "text/plain",
 											size: body.length,
 											mtimeMs: 2000,
@@ -442,28 +432,40 @@ it("completes files and directories on the slot machine while retaining direct o
 		context,
 	);
 
+	// Advance Viewer's watch timer by hand; all other browser timers stay real.
+	const schedule = window.setTimeout.bind(window);
+	const watchTicks: Array<() => void> = [];
+	mock.method(window, "setTimeout", (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+		if (delay !== 5000 || typeof handler !== "function") return schedule(handler, delay, ...args);
+		watchTicks.push(() => handler(...args));
+		return -watchTicks.length;
+	});
 	page.render(<SidePaneHarness side={side} />);
 
 	await waitFor(() => assert.ok(document.querySelector("[data-viewer-waiting]")));
 	const sendRole = { name: "Send to Agent" };
-	assert.equal(page.screen.queryByRole("button", sendRole), null, "unwritten paths cannot be shared");
+	assert.ok(page.screen.queryByRole("button", sendRole) === null, "unwritten paths cannot be shared");
 	const showPreview = async (path: string, kind: string) => {
-		await page!.user.click(await page!.screen.findByRole("button", sendRole));
-		await page!.screen.findByRole("dialog", sendRole);
+		await page.user.click(await page.screen.findByRole("button", sendRole));
+		await page.screen.findByRole("dialog", sendRole);
 		assert.equal(
 			document.querySelector("[data-pane-send-preview]")?.textContent,
 			`Path: ${path}\nMachine: ${testMachine}\nPreview type: ${kind}`,
 		);
-		await page!.user.keyboard("{Escape}");
+		await page.user.keyboard("{Escape}");
 	};
 	const reload = page.screen.getByRole("button", { name: "Reload" });
 	reload.focus();
-	await waitFor(() => assert.equal(polls, 1), { timeout: 3000 });
-	await new Promise((resolve) => setTimeout(resolve, 1100));
-	assert.equal(polls, 1, "a pending stat prevents the next poll");
-	fileReady = true;
-	pendingPoll.resolve();
-	await waitFor(() => assert.ok(document.querySelector("[data-viewer-tree]")), { timeout: 3000 });
+	await waitFor(() => assert.equal(watchTicks.length, 1));
+	watchTicks[0]!();
+	try {
+		await waitFor(() => assert.equal(polls, 1));
+		assert.equal(watchTicks.length, 1, "a pending stat prevents scheduling the next poll");
+		fileReady = true;
+	} finally {
+		pendingPoll.resolve();
+	}
+	await waitFor(() => assert.ok(document.querySelector("[data-viewer-tree]")));
 	assert.ok(polls > 0, "watch reloads the waiting target when it appears");
 	assert.ok(document.activeElement === reload, "mounting the directory filter does not steal focus");
 	const watch = page.screen.getByRole("button", { name: "Watch", pressed: true });
@@ -481,7 +483,7 @@ it("completes files and directories on the slot machine while retaining direct o
 	await showPreview("/work/models", "DIRECTORY");
 
 	const target = page.screen.getByRole<HTMLSelectElement>("combobox", { name: "Target pane" });
-	await page.user.selectOptions(target, "files");
+	fireEvent.change(target, { target: { value: "files" } });
 	await page.user.type(filterInput, "README");
 	assert.deepEqual(entries(), ["README.md"]);
 	await page.user.keyboard("{Escape}");
@@ -515,14 +517,14 @@ it("completes files and directories on the slot machine while retaining direct o
 		{ machine: testMachine, path: "/work/models/README.md" },
 		{ focus: false, pending: true },
 	]);
-	await page.user.selectOptions(target, "tab");
+	fireEvent.change(target, { target: { value: "tab" } });
 	await page.user.click(readme);
 	assert.deepEqual(paneOpens.at(-1), [
 		ViewerPane,
 		{ kind: "path", machine: testMachine, path: "/work/models/README.md" },
 		{ focus: false },
 	]);
-	await page.user.selectOptions(target, "preview");
+	fireEvent.change(target, { target: { value: "preview" } });
 	await page.user.click(readme);
 	await waitFor(() =>
 		assert.deepEqual(paneOpens.at(-1), [ViewerPane, { kind: "slot", slot: "preview" }, { focus: false }]),
@@ -531,7 +533,7 @@ it("completes files and directories on the slot machine while retaining direct o
 	try {
 		const input = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
 		const type = (value: string) => fireEvent.change(input, { target: { value } });
-		const key = (name: string) => page!.user.keyboard(name);
+		const key = (name: string) => page.user.keyboard(name);
 		const option = (label: string) =>
 			document.querySelector<HTMLElement>(`[data-workspace-finder-option="${label}"]`);
 		await page.user.click(input);
@@ -622,7 +624,7 @@ it("completes files and directories on the slot machine while retaining direct o
 		);
 		const go = async (path: string) => {
 			const finder = document.querySelector<HTMLInputElement>("[data-workspace-finder-input]")!;
-			await page!.user.click(finder);
+			await page.user.click(finder);
 			fireEvent.change(finder, { target: { value: path } });
 			await key("{Escape}{Enter}");
 		};
@@ -643,7 +645,7 @@ it("completes files and directories on the slot machine while retaining direct o
 			assert.match(document.querySelector("[data-error-line]")?.textContent ?? "", /Fixture text refused/),
 		);
 		assert.equal(selectable().length, 0, "old Markdown is not selectable after a failed navigation");
-		assert.equal(page.screen.queryByRole("button", sendRole), null, "a failed navigation cannot share the old file");
+		assert.ok(page.screen.queryByRole("button", sendRole) === null, "a failed navigation cannot share the old file");
 		await page.user.click(page.screen.getByRole("button", { name: "Reload" }));
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-error-line]").length, 0));
 		assert.equal(selectable().length, 0, "no region is marked while the text read is pending");
@@ -666,7 +668,7 @@ it("completes files and directories on the slot machine while retaining direct o
 });
 
 async function openPreferences() {
-	return pageStandIns(
+	return fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			preferences: [[ViewerBackdropPreference, "theme"]],
@@ -681,7 +683,7 @@ async function openPreferences() {
 }
 
 it("anchors the backdrop preference on a phone, blocks a second pick while saving, and persists the value", async () => {
-	page = await openPreferences();
+	const page = await openPreferences();
 	page.render(<PreferencesProbe />);
 	const row = await waitFor(() => {
 		const element = document.querySelector<HTMLElement>("[data-viewer-backdrop-row]");
@@ -703,11 +705,11 @@ it("anchors the backdrop preference on a phone, blocks a second pick while savin
 		page.screen.getAllByRole("option").map((option) => option.textContent),
 		["Theme", "Light", "Dark", "Checkerboard"],
 	);
-	page.frames.gate("dark");
+	page.frames.gate('"dark"');
 	try {
 		await page.user.click(dark);
 		await waitFor(() => {
-			assert.equal(page?.frames.held().filter((frame) => frame.kind === "call").length, 1);
+			assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1);
 			assert.equal(trigger.getAttribute("aria-expanded"), "false");
 		});
 		assert.match(trigger.textContent ?? "", /Theme/);
@@ -717,10 +719,18 @@ it("anchors the backdrop preference on a phone, blocks a second pick while savin
 		assert.equal(trigger.getAttribute("aria-expanded"), "false");
 		assert.ok(document.activeElement === trigger, "the preference retains keyboard focus while saving");
 		assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1);
+		assert.deepEqual(await page.readPreference(ViewerBackdropPreference), {
+			version: ViewerBackdropPreference.version,
+			value: "theme",
+		});
 	} finally {
 		page.frames.release();
 	}
 	await page.screen.findByRole("combobox", { name: "Default vector and image backdrop Dark" });
+	assert.deepEqual(await page.readPreference(ViewerBackdropPreference), {
+		version: ViewerBackdropPreference.version,
+		value: "dark",
+	});
 	const writes = page.log.calls.filter((call) => call.contract === MyPreferences.name);
 	assert.deepEqual(
 		writes.map((call) => call.args),
@@ -733,8 +743,8 @@ it("anchors the backdrop preference on a phone, blocks a second pick while savin
 });
 
 it("reports a refused backdrop preference without changing the saved selection", async () => {
-	page = await openPreferences();
-	page.behavior.failHolds(MyPreferences, "Preferences unavailable");
+	const page = await openPreferences();
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
 	page.render(<PreferencesProbe />);
 	const trigger = await page.screen.findByRole("combobox", { name: "Default vector and image backdrop Theme" });
 	await page.user.click(trigger);
@@ -750,7 +760,7 @@ it("reports a refused backdrop preference without changing the saved selection",
 	assert.deepEqual(page.errors, []);
 });
 
-it("mounts ViewerCadFileViewer with Canvas2D fallback, triangle summary, and Wire/Spin controls", async () => {
+it("mounts ViewerCadFileViewer with Canvas2D fallback, triangle summary, and Wire/Spin controls", async ({ mock }) => {
 	let cadStatus: ViewerStatus = { kind: "loading" };
 	const stlText = [
 		"solid bracket",
@@ -763,9 +773,9 @@ it("mounts ViewerCadFileViewer with Canvas2D fallback, triangle summary, and Wir
 		"endfacet",
 		"endsolid bracket",
 	].join("\n");
-	const dataUrl = `data:model/stl;base64,${Buffer.from(stlText, "utf8").toString("base64")}`;
+	const dataUrl = `data:model/stl;base64,${btoa(stlText)}`;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -787,6 +797,11 @@ it("mounts ViewerCadFileViewer with Canvas2D fallback, triangle summary, and Wir
 		context,
 	);
 
+	const canvas = HTMLCanvasElement.prototype;
+	const getContext = canvas.getContext;
+	mock.method(canvas, "getContext", function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+		return type === "webgl2" ? null : Reflect.apply(getContext, this, [type, ...args]);
+	});
 	page.render(
 		<div style={{ width: "480px", height: "360px", display: "flex" }}>
 			<ViewerCadFileViewer
@@ -807,7 +822,7 @@ it("mounts ViewerCadFileViewer with Canvas2D fallback, triangle summary, and Wir
 
 	await waitFor(() => {
 		assert.equal(cadStatus.kind, "shown");
-		assert.ok(document.querySelector("[data-viewer-cad]") !== null);
+		assert.ok(document.querySelector('[data-viewer-cad][data-renderer="canvas2d"]') !== null);
 	});
 	assert.match(document.querySelector("[data-viewer-cad-summary]")?.textContent ?? "", /1 tris · 12×18×4/);
 	const wireBtn = document.querySelector<HTMLButtonElement>("[data-viewer-wire]")!;
@@ -828,7 +843,7 @@ it("closes a Viewer slot without closing a file tab for the same string", async 
 	const { tabs, closed } = tabArea(sidePaneId(part, path), [selectedId, sidePaneId(part, similar)]);
 
 	let emit: ((value: { id: number; target: string }) => void) | undefined;
-	const closePage = await pageStandIns(
+	const closePage = await fixturePage(
 		{
 			tree: {
 				workspace: pi,

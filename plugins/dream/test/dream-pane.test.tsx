@@ -1,15 +1,16 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHeld, useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePage, fixturePage } from "../../../shared/test/component.ts";
 import {
 	DEFAULT_DREAM_PROMPT,
 	DEFAULT_DREAM_SYNTHESIZER,
@@ -44,7 +45,7 @@ const BUILT_INS = [
 function StandaloneDreamPane() {
 	const route = useHostedRoute(dreamPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "580px" }}>
+		<div style={{ width: "min(460px, 100vw)", height: "580px", display: "flex", flexDirection: "column" }}>
 			<DreamSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -70,19 +71,6 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
 const resultText = (query: string) =>
 	`# Raft\n## Raft Quorum\n### الانتخابات\n#### Votes\n##### Terms\n###### Timeouts\n\nMatched **${query}** note.\nSecond line.\n\n- Leader\n- Follower`;
 
@@ -105,7 +93,7 @@ async function openViewer({
 	readStatus?: (status: DreamStatus) => DreamStatus | Promise<DreamStatus>;
 	search?: (args: { query: string; limit?: number }) => Promise<DreamChunkCitation[]>;
 	allowSend?: boolean;
-} = {}): Promise<PageStandIns> {
+} = {}): Promise<FixturePage> {
 	const currentStatus: DreamStatus = {
 		piWorkspace: pi,
 		notesDir: "/data/dream/notes",
@@ -137,7 +125,7 @@ async function openViewer({
 		],
 	};
 
-	return pageStandIns(
+	return fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -195,22 +183,24 @@ async function openViewer({
 	);
 }
 
-it("previews only the chosen revision-cited excerpt and clears selection with the search", async () => {
+it("previews only the chosen revision-cited excerpt and clears selection with the search", async (test) => {
 	const selected = matchedChunks("quorum")[0]!;
-	page = await openViewer({
+	const page = await openViewer({
 		allowSend: true,
 		search: async () => [
 			selected,
 			{ ...selected, chunkId: "another", path: "other.md", text: "Unselected private excerpt" },
 		],
 	});
+	test.after(() => page.close(context));
 	page.render(<StandaloneDreamPane />);
 	await page.screen.findByText("3 files · 14 chunks");
-	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	const search = page.screen.getByRole("searchbox", { name: "Search notes" });
-	await page.user.type(search, "quorum{Enter}");
+	await page.user.type(search, "quorum");
+	await page.user.keyboard("{Enter}");
 	const picker = await page.screen.findByRole("combobox", { name: "Note excerpt to send" });
-	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	picker.focus();
 	await page.user.keyboard("{Enter}");
 	await page.user.click(await page.screen.findByRole("option", { name: "daily/2026-12-24.md:L1–L4" }));
@@ -223,22 +213,23 @@ it("previews only the chosen revision-cited excerpt and clears selection with th
 	await page.user.keyboard("{Escape}");
 	await page.user.click(page.screen.getByRole("button", { name: "Clear notes search" }));
 	await waitFor(() => {
-		assert.equal(page!.screen.queryByRole("button", { name: "Send to Agent" }), null);
-		assert.equal(page!.screen.queryByRole("dialog", { name: "Send to Agent" }), null);
+		assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
+		assert.ok(page.screen.queryByRole("dialog", { name: "Send to Agent" }) === null);
 	});
 	assert.deepEqual(page.errors, []);
 });
 
-it("renders DreamSidePane as a pure search & recall viewer with compact Markdown/Plaintext toggle", async () => {
+it("renders DreamSidePane as a pure search & recall viewer with compact Markdown/Plaintext toggle", async (test) => {
 	let statusReads = 0;
-	page = await openViewer({
+	const page = await openViewer({
 		readStatus: (status) => {
 			statusReads++;
 			return status;
 		},
 	});
+	test.after(() => page.close(context));
 	const renderViewer = (key = "initial") => {
-		page!.render(
+		page.render(
 			<>
 				<StandaloneDreamPane key={key} />
 				<SavedFormatProbe />
@@ -297,7 +288,7 @@ it("renders DreamSidePane as a pure search & recall viewer with compact Markdown
 	const markdownButton = selectors.getByRole("button", { name: "Markdown", pressed: true });
 	const plainButton = selectors.getByRole("button", { name: "Plaintext", pressed: false });
 	const writes = () =>
-		page!.log.calls.filter(
+		page.log.calls.filter(
 			(call) => call.contract === MyPreferences.name && call.params.key === DreamLogFormatPreference.name,
 		);
 	const savedFormat = () => document.querySelector("[data-saved-format]")?.getAttribute("data-saved-format");
@@ -311,7 +302,8 @@ it("renders DreamSidePane as a pure search & recall viewer with compact Markdown
 	};
 	await waitFor(() => assert.equal(savedFormat(), "markdown"));
 
-	page.frames.gate("");
+	await page.loaded();
+	page.frames.gate('"value":"plain"');
 	try {
 		markdownButton.focus();
 		await page.user.keyboard("{ArrowRight}");
@@ -321,8 +313,11 @@ it("renders DreamSidePane as a pure search & recall viewer with compact Markdown
 		assertPlain();
 		await page.user.keyboard("{Enter}"); // Activating the pressed item offers an empty selection; ignore it.
 		assertPlain();
-		assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1);
-		assert.equal(writes.length, 0);
+		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1));
+		assert.deepEqual(await page.readPreference(DreamLogFormatPreference), {
+			version: DreamLogFormatPreference.version,
+			value: "markdown",
+		});
 
 		await page.user.keyboard("{ArrowLeft} ");
 		assert.ok(document.activeElement === markdownButton, "Expected focus on the active control");
@@ -333,7 +328,7 @@ it("renders DreamSidePane as a pure search & recall viewer with compact Markdown
 
 		await page.user.keyboard("{ArrowRight}{Enter}");
 		assertPlain();
-		assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 3);
+		await waitFor(() => assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 3));
 		page.frames.release(1);
 		await waitFor(() => assert.equal(savedFormat(), "plain"));
 		page.frames.release(1);
@@ -374,11 +369,11 @@ it("renders DreamSidePane as a pure search & recall viewer with compact Markdown
 	assert.deepEqual(page.errors, []);
 });
 
-it("distinguishes loading and refused status from a successfully loaded empty run history", async () => {
+it("distinguishes loading and refused status from a successfully loaded empty run history", async (test) => {
 	const response = Promise.withResolvers<void>();
 	let statusReads = 0;
 	let refuse = true;
-	page = await openViewer({
+	const page = await openViewer({
 		readStatus: async (status) => {
 			statusReads++;
 			if (refuse) {
@@ -388,6 +383,7 @@ it("distinguishes loading and refused status from a successfully loaded empty ru
 			return { ...status, recentRuns: [] };
 		},
 	});
+	test.after(() => page.close(context));
 	page.render(<StandaloneDreamPane />);
 	const root = await page.screen.findByRole("region", { name: "Dream" });
 	const viewer = within(root);
@@ -414,11 +410,11 @@ it("distinguishes loading and refused status from a successfully loaded empty ru
 	assert.deepEqual(page.errors, []);
 });
 
-it("submits notes searches explicitly, retries a failure, and clears results without a request", async () => {
+it("submits notes searches explicitly, retries a failure, and clears results without a request", async (test) => {
 	let refuse = true;
 	const queries: { query: string; limit?: number }[] = [];
 	const refusedResponse = Promise.withResolvers<void>();
-	page = await openViewer({
+	const page = await openViewer({
 		search: async (args) => {
 			queries.push(args);
 			const { query } = args;
@@ -430,6 +426,7 @@ it("submits notes searches explicitly, retries a failure, and clears results wit
 			return matchedChunks(query);
 		},
 	});
+	test.after(() => page.close(context));
 	page.render(<StandaloneDreamPane />);
 	const root = await page.screen.findByRole("region", { name: "Dream" });
 	const viewer = within(root);
@@ -440,7 +437,8 @@ it("submits notes searches explicitly, retries a failure, and clears results wit
 	const citation = "daily/2026-12-24.md:L1–L4";
 
 	await page.user.click(submit);
-	await page.user.type(query, "   {Enter}");
+	await page.user.type(query, "   ");
+	await page.user.keyboard("{Enter}");
 	assert.equal(queries.length, 0);
 	assert.ok(viewer.queryByText(noHits) === null);
 
@@ -459,7 +457,8 @@ it("submits notes searches explicitly, retries a failure, and clears results wit
 	assert.ok(viewer.queryByText(noHits) === null);
 	assert.equal(queries.length, 1);
 
-	await page.user.type(query, "missing{Enter}");
+	await page.user.type(query, "missing");
+	await page.user.keyboard("{Enter}");
 	await viewer.findByText(noHits);
 	await page.user.clear(query);
 	await page.user.type(query, "failover");
@@ -467,7 +466,9 @@ it("submits notes searches explicitly, retries a failure, and clears results wit
 	try {
 		await page.user.click(submit);
 		await waitFor(() => assert.equal(submit.getAttribute("aria-busy"), "true"));
+		assert.equal(submit.getAttribute("aria-disabled"), "true");
 		assert.ok(viewer.queryByText(noHits) === null);
+		// Elanor's pending button remains focusable but cannot start another search.
 		await page.user.click(submit);
 		assert.equal(queries.length, 3);
 	} finally {
@@ -501,9 +502,10 @@ it("submits notes searches explicitly, retries a failure, and clears results wit
 	assert.deepEqual(page.errors, []);
 });
 
-it("keeps a refused format choice local to the Dream viewer", async () => {
-	page = await openViewer();
-	page.behavior.failHolds(MyPreferences, "Preferences unavailable");
+it("keeps a refused format choice local to the Dream viewer", async (test) => {
+	const page = await openViewer();
+	test.after(() => page.close(context));
+	page.calls.refuseHolds(MyPreferences, "Preferences unavailable");
 	page.render(<StandaloneDreamPane />);
 
 	const group = await page.screen.findByRole("group", { name: "Result text format" });
@@ -517,14 +519,22 @@ it("keeps a refused format choice local to the Dream viewer", async () => {
 	);
 
 	// A refused preference write did not persist; only the mounted viewer kept the user's choice.
-	page.behavior.failHolds(MyPreferences, null);
-	page.render(<StandaloneDreamPane key="remounted" />);
+	page.calls.refuseHolds(MyPreferences, null);
+	page.render(
+		<>
+			<StandaloneDreamPane key="remounted" />
+			<SavedFormatProbe />
+		</>,
+	);
 	await page.screen.findByRole("button", { name: "Markdown", pressed: true });
+	await waitFor(() =>
+		assert.equal(document.querySelector("[data-saved-format]")?.getAttribute("data-saved-format"), "markdown"),
+	);
 	assert.equal(group.isConnected, false);
 	assert.deepEqual(page.errors, []);
 });
 
-it("edits labelled Dream settings, retains refused drafts, and saves through Preferences", async () => {
+it("edits labelled Dream settings, retains refused drafts, and saves through Preferences", async (test) => {
 	let refuseStorage = true;
 	const writes: { notesDir?: string; autoDreamCron?: string }[] = [];
 	const refusedSave = Promise.withResolvers<void>();
@@ -543,7 +553,7 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 		recentRuns: [],
 	};
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -626,6 +636,7 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	await waitFor(() => {
@@ -727,8 +738,8 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 	assert.deepEqual(page.errors, []);
 });
 
-it("displays refusal cleanly when DreamService is denied and toggles DreamPanePreference", async () => {
-	page = await pageStandIns(
+it("displays refusal cleanly when DreamService is denied and toggles DreamPanePreference", async (test) => {
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -761,6 +772,7 @@ it("displays refusal cleanly when DreamService is denied and toggles DreamPanePr
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(
 		<>
 			<StandaloneDreamPane />

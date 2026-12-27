@@ -6,22 +6,24 @@ When a person wants to work on a paired Linux host, check the machine and worksp
 
 Inspect `api("pi__things__workspace")` in Code Mode. Use `pi__things__workspace__things({ kind: "rcarmo__hydra__machine" })` to match the machine’s name, ID, home and permissions. You need Work on that machine. If it is hidden, disconnected or inaccessible, stop and ask the owner. Never substitute This device.
 
-Check the selected machine and working folder in the tool you intend to use. Commands run as `pi-hydra`. Confirm the host and scope before making changes.
+Check the selected machine and working folder in the tool you intend to use. Commands run as `pi-hydra` by default, or as the selected existing Linux account bound at installation. Confirm the host and scope before making changes.
 
 ## Inspect the link in this session
 
 - `rcarmo__hydra__pane__open({})` opens the Hydra dashboard beside this conversation and returns `{ "opened": true }`.
 - `rcarmo__hydra__pane__close({})` requests closure of matching dashboard tabs in this session and returns `{ "requested": true }`. It does not confirm that a viewer closed a tab.
 
-The pane shows link status and Iroh history for machines the viewer can read. The tools do not return chart data, grant access, or start or stop a remote process.
+The pane shows link status and Iroh history for machines the viewer can read. A person can refresh a card’s current window or open its native machine settings with edit access. The pane tools do not return chart data, grant access, navigate to settings, or start or stop a remote process.
 
 ## Request owner-approved provisioning
 
-1. Read `rcarmo.hydra:hydra-provision` in Pi Docs. Find the unpaired Hydra machine and the existing remote machine for installation. Confirm these are the two machines the person wants. The session needs **Work** on both. The owner needs **Pair** on the Hydra machine and **Use** on the transport in this session. Do not grant either permission yourself.
-2. Call `rcarmo__hydra__provision__request({ machine, transport })` with their Thing IDs. The transport must already be a trusted native root connection to a remote Linux systemd host with pi-env process support. An SSH Machine can provide this. Do not use This device, a Proxmox cluster or Portainer endpoint ID. Do not change the root account, install a guest agent, or escalate privileges.
-3. Ask the Pi owner to check the two named machines and approve once in **Inbox**. The server verifies the release and sends the invitation on the installer’s stdin. The request returns only an `operation` ID; it does not install before approval.
-4. Check `rcarmo__hydra__provision__status({ operation })` in the same session. For `paired`, check the link and verify ordinary Work as `pi-hydra`. For `failed` or `unknown`, have the owner inspect the approved host and Hydra link before any new request. An in-flight operation is never replayed after a disconnect or server restart.
+1. Read `rcarmo.hydra:hydra-provision` in Pi Docs. Find the intended unpaired Hydra machine and existing remote machine. The session needs **Work** on both. The owner needs **Pair** on the Hydra machine and **Use** on the transport in this session. Do not grant either permission yourself.
+2. Call `rcarmo__hydra__provision__request({ machine, transport })` with their Thing IDs. The transport must already be a trusted native root connection to a remote Linux systemd host with pi-env process support. An SSH Machine can provide this. Do not use This device, a Proxmox cluster or a Portainer endpoint ID. Do not change the root account, install a guest agent or escalate privileges.
+3. Ask the Pi owner to check the machines and the transport’s current destination, then approve once in **Inbox**. Pi rechecks access and uses the existing native connection. The installer uses the same pinned archives as the installation command in settings and gets the private record on stdin. The request returns only an `operation` ID. It does not start installation before approval.
+4. Check `rcarmo__hydra__provision__status({ operation })` in the same session. For `paired`, check the link and verify ordinary Work under the managed or retained account. For `failed`, `unknown` or an unavailable operation after a restart, have the owner inspect the host and the link before any new request. An in-flight operation is never replayed after a disconnect or server restart.
 
-If no suitable transport is available, a Pi owner can still use **Create installation command** in the machine’s settings and run it privately as root on the intended host. Never request or post that command. It authorises a single claim for ten minutes.
+For a custom account on a fresh install, or without a suitable transport, use machine settings. A Pi owner with edit access creates the invitation. **Automatic installation** gives the owner a private command to run as root. For **Manual installation**, you can help verify and extract the matching archive. The owner copies the pairing record and pastes it in a private root terminal only at the installer’s `Enter pairing record:` prompt, which reads stdin with echo off. A blank **Linux execution account** uses `sh ./install.sh`, which defaults to `pi-hydra` or the retained binding. For an existing local account the owner uses `sh ./install.sh --user USER` with a matching archive that supports the flag.
+
+Never ask for the command or pairing record, pass it to a tool, or put it in chat or logs. Either grants a single claim for ten minutes. An owner-approved installation cannot take over a pending private invitation.
 
 The owner can revoke pairing without removing the machine or changing its workspace permissions. Removing the machine also revokes pairing. Both leave the remote service and files in place.

@@ -38,7 +38,7 @@ import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
 import { Hydra, LinkPath } from "./contract.ts";
 import { forgetSlot, makeSlot, pinVersion, revokePairing } from "./grants.ts";
-import { directory, invite, setupMode, slotOf } from "./invite.ts";
+import { directory, invite, inviteRecord, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { emptyReport, followReports } from "./metrics.server.ts";
 import { LinkMetrics, type Report } from "./metrics.ts";
@@ -212,6 +212,10 @@ export default defineFacet((host, self) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
 					return invite(parent.path.value, thing, options);
 				},
+				inviteRecord: async (options, ctx) => {
+					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
+					return inviteRecord(parent.path.value, thing, options);
+				},
 				invite: async (ctx) => {
 					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
 					return invite(parent.path.value, thing);
@@ -235,11 +239,11 @@ export default defineFacet((host, self) => {
 		({ machine, scale }, _principal, _admitted, self) => {
 			const parent = self.get(Parent, {});
 			const report = self.writable<Report>(emptyReport("loading"));
-			self.open(
+			const reports = self.open(
 				async () => followReports(parent.path.value, machine, scale, (next) => report.set(next)),
-				(stop) => stop(),
+				(follower) => follower.stop(),
 			);
-			return { report: self.derive([report], ([value]) => value) };
+			return { report: self.derive([report], ([value]) => value), refresh: () => reports.value.refresh() };
 		},
 		{
 			admit: ({ machine, workspace }, principal, self) => {

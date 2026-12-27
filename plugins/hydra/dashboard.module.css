@@ -15,6 +15,11 @@
 .head {
 	justify-content: space-between;
 }
+.actions {
+	display: flex;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin-inline-start: auto;
+}
 .head strong {
 	min-inline-size: 0;
 	overflow-wrap: anywhere;

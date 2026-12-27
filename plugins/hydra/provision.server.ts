@@ -28,10 +28,16 @@ import {
 	serveRequestTypes,
 	Things,
 } from "@earendil-works/pi-roam/v1/server";
-import { MachineConnections, type MachineKeep, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
+import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { Hydra } from "./contract.ts";
 import { pinVersion } from "./grants.ts";
-import { directory, type ProvisionDistribution, provisionDistribution, provisionInvitation } from "./invite.ts";
+import {
+	checkProvisionDistribution,
+	directory,
+	type ProvisionDistribution,
+	provisionDistribution,
+	provisionInvitation,
+} from "./invite.ts";
 import { hydraPlugin } from "./plugin.ts";
 import { type Proposal, Provision, ProvisionReview, type ProvisionStatus, reviewMs } from "./provision-contract.ts";
 import { type InstallTransport, machineInstaller } from "./provision-transport.server.ts";
@@ -43,7 +49,8 @@ type Operation = Selection & {
 	status: ProvisionStatus;
 };
 
-// The ticket is minted only once, immediately before the transport writes stdin. A lost dispatch is never retried.
+// Reserve the slot before dispatch, recheck admission before handing over the
+// record, and retire only this attempt's ticket. Never retry a lost dispatch.
 export async function executeInstall(
 	dir: string,
 	machine: Selection["machine"],
@@ -52,29 +59,47 @@ export async function executeInstall(
 	authorise: () => Promise<void>,
 	ctx: Context,
 ): Promise<ProvisionStatus> {
-	let invitation: Awaited<ReturnType<typeof provisionInvitation>> | undefined;
-	let spent = false;
+	let invitation: Awaited<ReturnType<typeof provisionInvitation>>;
 	try {
+		ctx.abortSignal?.throwIfAborted();
+		invitation = await provisionInvitation(dir, machine, setup);
+	} catch {
+		return "refused";
+	}
+	let handedOff = false;
+	let status: ProvisionStatus = "refused";
+	try {
+		await authorise();
+		ctx.abortSignal?.throwIfAborted();
+		status = "failed";
+		const { base, x64, arm64 } = setup;
 		const ok = await install(
-			setup,
+			{ base, x64, arm64 },
 			async () => {
-				if (spent) throw refused();
-				spent = true;
+				await checkProvisionDistribution(dir, machine, setup);
 				await authorise();
 				ctx.abortSignal?.throwIfAborted();
-				invitation = await provisionInvitation(dir, machine, setup);
-				await authorise();
+				if (handedOff) throw refused();
+				handedOff = true;
 				return invitation.record;
 			},
 			ctx,
 		);
-		return invitation && ok && pinVersion(dir, machine) ? "paired" : "failed";
+		// An exit without parent confirmation does not establish a pairing.
+		if (handedOff) {
+			const pinned = Boolean(pinVersion(dir, machine));
+			status = ok && pinned ? "paired" : ok || pinned ? "unknown" : "failed";
+		}
 	} catch {
-		return invitation ? "unknown" : "failed";
-	} finally {
-		// Diagnostics may contain untrusted transport output. No error crosses this boundary.
-		await invitation?.retire().catch(() => {});
+		// Never forward transport errors or output. They can contain the record.
+		if (handedOff) status = "unknown";
 	}
+	try {
+		await invitation.retire();
+	} catch {
+		return "unknown";
+	}
+	return status;
 }
 
 function refused() {
@@ -119,7 +144,9 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		]);
 		if (
 			!ownerAccess.owner.value ||
-			places.some((place) => place.archived) ||
+			things.restoring.value ||
+			places[0]?.workspace !== workspace ||
+			places[0].archived ||
 			slot?.kind !== Hydra.name ||
 			!slot.ticks.includes("pair") ||
 			workerSlot?.kind !== Hydra.name ||
@@ -128,12 +155,13 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			target.kind === ThisDevice.name ||
 			!target.ticks.includes("use") ||
 			workerTarget?.kind !== target.kind ||
+			workerTarget.implements !== Machine.name ||
 			!workerTarget.ticks.includes("work") ||
 			String(machine) === String(transport)
 		)
 			throw refused();
 		ctx.abortSignal?.throwIfAborted();
-		return { things, target, slot };
+		return { target, slot };
 	}
 
 	host.serve(
@@ -209,38 +237,51 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 										operation.status = "refused";
 										return;
 									}
-									const installCtx = withAbortSignal(
-										AbortSignal.any([lifetime, AbortSignal.timeout(180_000)]),
-										run,
+									await runtime().host.root(
+										async (installCtx) => {
+											const check = async () => {
+												const current = await authority(operation, owner, installCtx);
+												if (
+													current.target.kind !== target.kind ||
+													current.target.version !== target.version ||
+													current.target.name !== target.name ||
+													current.slot.name !== slot.name ||
+													parentDir() !== dir
+												)
+													throw refused();
+											};
+											await check();
+											operation.status = "installing";
+											operation.status = await executeInstall(
+												dir,
+												input.machine,
+												setup,
+												async (archive, stdin, ctx) => {
+													const remote = await keep().reach(input.transport, target.kind, ctx);
+													if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv))
+														throw refused();
+													const connection = remote.env.connection;
+													await check();
+													return machineInstaller(connection)(
+														archive,
+														async () => {
+															const current = await keep().reach(input.transport, target.kind, ctx);
+															if (
+																!(current?.env instanceof RemoteExecutionEnv) ||
+																current.env.connection !== connection
+															)
+																throw refused();
+															return stdin();
+														},
+														ctx,
+													);
+												},
+												check,
+												installCtx,
+											);
+										},
+										withAbortSignal(AbortSignal.timeout(180_000), run),
 									);
-									const check = async () => {
-										installCtx.abortSignal?.throwIfAborted();
-										const current = await authority(operation, owner, run);
-										if (current.target.kind !== target.kind || parentDir() !== dir) throw refused();
-										return current;
-									};
-									const current = await check();
-									operation.status = "installing";
-									const remote = await reachMachine(
-										current.things,
-										keep(),
-										session,
-										input.transport,
-										installCtx,
-									);
-									if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv))
-										throw refused();
-									operation.status = await executeInstall(
-										dir,
-										input.machine,
-										setup,
-										machineInstaller(remote.env.connection),
-										checkToVoid,
-										installCtx,
-									);
-									async function checkToVoid() {
-										await check();
-									}
 								},
 								withAbortSignal(
 									AbortSignal.any([lifetime, AbortSignal.timeout(reviewMs + 180_000)]),

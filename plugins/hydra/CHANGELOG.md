@@ -1,3 +1,8 @@
+## [0.3.0] - 2026-12-27
+
+- Choose an existing non-root Linux account for commands, Files and terminals, or keep the managed `pi-hydra` account.
+- Use a shorter automatic setup block, or install a verified archive and paste the pairing record at the installer’s private prompt.
+
 ## [0.2.0] - 2026-12-26
 
 - Connect without publishing a UDP port. Choose public or private relays independently of rendezvous discovery, or keep a direct IPv4 route.

@@ -17,6 +17,7 @@ import server from "../server.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const distribution = `127.0.0.1:41234 https://example.invalid/release ${"a".repeat(64)} ${"b".repeat(64)}`;
+const pairingOptions = { mode: "direct", relay: "", rendezvous: false };
 it("only owners pair or revoke; live path is redacted and deletion retires the slot", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "hydra-test-"));
 	const prev = process.env.PI_HYDRA_DIR;
@@ -70,6 +71,10 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		await k.role(k.pi, thing, { kind: "agent", session }, "editor");
 		await assert.rejects(diagnostics(principal));
 		await assert.rejects(grantForWorker());
+		await k.holding(principal, k.pi, thing, async (ref) => {
+			assert.equal(typeof ref.inviteRecord, "undefined");
+			assert.equal(typeof ref.inviteWith, "undefined");
+		});
 		const initialPin = join(dir, slotOf(thing), "peer");
 		await writeFile(initialPin, "temporary pairing", { mode: 0o600 });
 		await k.host.root(
@@ -95,28 +100,49 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 		);
 		await rm(initialPin);
 		await k.holding(editor, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.invite);
+			assert.ok(ref.invite && ref.inviteWith && ref.inviteRecord);
 			await assert.rejects(ref.invite(c));
+			await assert.rejects(ref.inviteWith(pairingOptions, c));
+			await assert.rejects(ref.inviteRecord(pairingOptions, c));
 		});
 		await rm(join(dir, "distribution"));
+		const folder = join(dir, slotOf(thing));
+		const grant = join(folder, "invite");
+		await assert.rejects(stat(grant), { code: "ENOENT" });
 		await k.holding(admin, k.pi, thing, async (ref, c) => {
-			assert.ok(ref.invite && ref.setupMode);
+			assert.ok(ref.invite && ref.inviteWith && ref.inviteRecord && ref.setupMode);
 			await until(ref.setupMode, (value) => value === "unavailable", within("missing distribution", c));
 			await writeFile(join(dir, "distribution"), distribution);
 			await until(ref.setupMode, (value) => value === "direct", within("configured while held", c));
 			const command = await ref.invite(c);
-			assert.ok(command.includes("x86_64") && command.includes("aarch64"));
+			assert.ok(command.includes("x86_64") && command.includes("aarch64") && !command.includes("--user"));
+			const legacy = await ref.inviteWith(pairingOptions, c);
+			assert.ok(legacy.includes("sh ./install.sh <<") && !legacy.includes("--user"));
+			const firstTicket = await readFile(grant, "utf8");
+			for (const executionUser of ["root", "pi-hydra-link", "A", "-x", "x;id", "x\n", "x ", "x".repeat(33)]) {
+				const options = { ...pairingOptions, executionUser };
+				await assert.rejects(ref.inviteWith(options, c));
+				await assert.rejects(ref.inviteRecord(options, c));
+				assert.equal((await readFile(grant, "utf8")) === firstTicket, true);
+			}
+			const manual = await ref.inviteRecord({ ...pairingOptions, executionUser: "_test-2" }, c);
+			const secondTicket = await readFile(grant, "utf8");
+			assert.notEqual(firstTicket, secondTicket);
+			assert.equal(manual === `${"0".repeat(64)} 127.0.0.1:41234 ${slotOf(thing)} ${secondTicket}`, true);
+			const fresh = await ref.inviteWith({ ...pairingOptions, executionUser: "_test-2" }, c);
+			assert.ok(fresh.includes("sh ./install.sh --user _test-2"));
+			assert.equal(fresh.includes(secondTicket), false);
 		});
-		const folder = join(dir, slotOf(thing));
-		const grant = join(folder, "invite");
 		const pin = join(folder, "peer");
 		const history = join(folder, "history.v1");
 		let path = "relay\n";
+		let report = "relay\n";
 		const probes: string[] = [];
 		const peer = createServer((socket) =>
 			socket.once("data", (frame) => {
-				probes.push(frame.toString());
-				socket.end(path);
+				const request = frame.toString();
+				probes.push(request);
+				socket.end(request.startsWith("?") ? path : report);
 			}),
 		);
 		peer.listen(join(dir, "connect"));
@@ -131,12 +157,48 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			assert.ok(ref.paired && ref.linkPath && ref.pairingRevision && ref.revoke && ref.invite);
 			assert.equal(ref.paired.value, false);
 			await until(ref.linkPath, (value) => value === "unpaired", within("unpaired before claiming", c));
-			assert.deepEqual(probes, []);
+			assert.equal(probes.length, 0);
 			await assert.rejects(ref.revoke(0, c));
 			await writeFile(pin, "paired", { mode: 0o600 });
 			await until(ref.linkPath, (value) => value === "relay", within("the live relay path", c));
 			assert.ok(probes.length > 0);
 			assert.ok(probes.every((frame) => frame === `?${slotOf(thing)}`));
+			await k.role(k.pi, thing, { kind: "person", person: editor.person }, "viewer");
+			await k.host.root(
+				async (reader) => {
+					const hour = await reader.get(LinkMetrics, { workspace: k.pi, machine: thing, scale: "hour" });
+					const week = await reader.get(LinkMetrics, { workspace: k.pi, machine: thing, scale: "week" });
+					await until(hour.report, (value) => value.path === "relay", within("hourly diagnostics", reader));
+					await until(week.report, (value) => value.path === "relay", within("weekly diagnostics", reader));
+					const start = probes.length;
+					report = "direct\n3600 3601 direct 1234 3000 125000 3000 2500 1000 0 65536000\n";
+					try {
+						await week.refresh(reader);
+						const refreshed = await until(
+							week.report,
+							(value) => value.path === "direct",
+							within("refreshed weekly diagnostics", reader),
+						);
+						assert.equal(refreshed.samples[0]?.rtt, 1.234);
+						assert.equal(hour.report.value.path, "relay");
+						assert.deepEqual(
+							probes.slice(start).filter((frame) => !frame.startsWith("?")),
+							[`W${slotOf(thing)}`],
+						);
+						await k.role(k.pi, thing, { kind: "person", person: editor.person }, "none");
+						await until(week.state, (state) => state.kind !== "live", within("revoked read access", reader));
+						await assert.rejects(week.refresh(reader));
+						assert.deepEqual(
+							probes.slice(start).filter((frame) => !frame.startsWith("?")),
+							[`W${slotOf(thing)}`],
+						);
+					} finally {
+						await k.role(k.pi, thing, { kind: "person", person: editor.person }, "editor");
+					}
+				},
+				ctx,
+				{ principal: editor },
+			);
 			const staleRevision = await until(ref.pairingRevision, Boolean, within("owner revision", c));
 			assert.ok(staleRevision);
 			await assert.rejects(invite(dir, thing), /Already paired/);

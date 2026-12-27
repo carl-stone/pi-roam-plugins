@@ -1,9 +1,9 @@
+// catalogue-test: preferences
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -11,6 +11,7 @@ import { fireEvent, getByRole, queryByRole, waitFor, within } from "@testing-lib
 import { CloseReady, closeTabFixture } from "../../../shared/pane-close/test/close-request.tsx";
 import { TabNameReporters, TestSessionTabsProvider } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePage, fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import { modelPageServices } from "../../goals/test/model-page-services.ts";
 import { anthropic, gpt, modelRows, openai, sonnet } from "../../powertoys/test/model-fixtures.ts";
 import {
@@ -26,8 +27,8 @@ import {
 import { SchedulerPane, schedulerPaneRoute } from "../contract.web.ts";
 import { isValidIanaTimezone } from "../cron.ts";
 import { SchedulerPaneClose } from "../pane-close.ts";
-import { SchedulerStore } from "../store.ts";
 import schedulerWeb, { SchedulerIcon, SchedulerSidePane } from "../web.tsx";
+import * as store from "./scheduler-store.node.ts";
 
 const pi = ids.workspace("pi");
 const testSession = ids.session("sched-demo");
@@ -45,7 +46,7 @@ const PI_KEYS: StandIn = {
 function StandaloneSchedulerPane() {
 	const route = useHostedRoute(schedulerPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "480px", height: "620px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "480px", height: "620px" }}>
 			<SchedulerSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -66,23 +67,11 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-let taskStore: SchedulerStore | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-	taskStore?.close();
-	taskStore = undefined;
-});
-
-async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = false, allowSend = false } = {}) {
+async function taskFormFixture(
+	t: TestContext,
+	defaults: SchedulerConfigureInput,
+	{ protect = false, allowSend = false } = {},
+) {
 	const area = closeTabFixture(SchedulerPane.part);
 	let closeRequest: (() => void) | undefined;
 	const serveClose: StandIn = {
@@ -98,12 +87,9 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 				{ admit: () => constant(allow({ granted: ["read"] })) },
 			),
 	};
-	const store = new SchedulerStore(":memory:");
-	taskStore = store;
-	store.updateSettings({ defaultTimezone: "UTC", ...defaults });
 	const runs: ScheduledTaskRun[] = [];
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -126,9 +112,9 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 								return {
 									revision: self.derive([rev], ([r]) => r),
 									settings: async () => store.getSettings(),
-									list: async ({ session }) => ({ tasks: store.listTasks(session), runs }),
+									list: async ({ session }) => ({ tasks: await store.listTasks(session), runs }),
 									make: async (input) => {
-										const task = store.createTask({
+										const task = await store.createTask({
 											...input,
 											session: testSession,
 											conversation: ROOT_CONVERSATION,
@@ -137,7 +123,7 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 										return { task };
 									},
 									update: async (input) => {
-										const task = store.updateTask(input);
+										const task = await store.updateTask(input);
 										rev.set(rev.value + 1);
 										return { task };
 									},
@@ -147,7 +133,7 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 									remove: async () => assert.fail("unexpected remove"),
 									runNow: async ({ id }) => {
 										// Simulate a result without invoking the task command.
-										const t = store.getTask(id);
+										const t = await store.getTask(id);
 										assert.ok(t !== null);
 										const isScript = t.executionKind === "script";
 										const run: ScheduledTaskRun = {
@@ -192,6 +178,14 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 		},
 		context,
 	);
+	t.after(async () => {
+		try {
+			await page.close(context);
+		} finally {
+			await store.removeFixture();
+		}
+	});
+	await store.initialize(defaults);
 	page.render(
 		protect ? (
 			<>
@@ -208,7 +202,7 @@ async function taskFormFixture(defaults: SchedulerConfigureInput, { protect = fa
 
 	await waitFor(() => assert.ok(!button("New task").disabled));
 	if (protect) await waitFor(() => assert.ok(document.querySelector("[data-close-ready]")));
-	return { ...page, store, area, closeRequest };
+	return { ...page, area, closeRequest };
 }
 
 const button = (name: string) => getByRole<HTMLButtonElement>(document.body, "button", { name });
@@ -218,10 +212,10 @@ const spinButton = (name: string) => getByRole<HTMLInputElement>(document.body, 
 const setValue = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
 	fireEvent.change(field, { target: { value } });
 
-it("protects a stale edit draft from agent close and refuses to overwrite a newer schedule", async () => {
-	const { area, closeRequest, user, store, screen } = await taskFormFixture({}, { protect: true });
+it("protects a stale edit draft from agent close and refuses to overwrite a newer schedule", async (t) => {
+	const { area, closeRequest, user, screen } = await taskFormFixture(t, {}, { protect: true });
 	assert.ok(closeRequest);
-	const original = store.createTask({
+	const original = await store.createTask({
 		name: "Original schedule",
 		session: testSession,
 		conversation: ROOT_CONVERSATION,
@@ -239,19 +233,19 @@ it("protects a stale edit draft from agent close and refuses to overwrite a newe
 	await waitFor(() => assert.deepEqual(area.closed, [area.expected.slice(1)]));
 	assert.equal(field.value, "My draft");
 
-	store.updateTask({ id: original.id, name: "Edited by another viewer" });
+	await store.updateTask({ id: original.id, name: "Edited by another viewer" });
 	await user.click(taskForm().getByRole("button", { name: "Save" }));
 	assert.match((await screen.findByRole("alert")).textContent ?? "", /changed while you were editing/);
 	assert.equal(field.value, "My draft");
-	assert.equal(store.getTask(original.id)?.name, "Edited by another viewer");
+	assert.equal((await store.getTask(original.id))?.name, "Edited by another viewer");
 	await user.click(taskForm().getByRole("button", { name: "Cancel" }));
 	closeRequest();
 	await waitFor(() => assert.deepEqual(area.closed, [area.expected.slice(1), area.expected]));
 });
 
-it("previews only selected current-session task or run metadata", async () => {
-	const { user, store, screen, errors } = await taskFormFixture({}, { allowSend: true });
-	const task = store.createTask({
+it("previews only selected current-session task or run metadata", async (t) => {
+	const { user, screen, errors } = await taskFormFixture(t, {}, { allowSend: true });
+	const task = await store.createTask({
 		name: "Nightly backup",
 		session: testSession,
 		conversation: ROOT_CONVERSATION,
@@ -261,7 +255,7 @@ it("previews only selected current-session task or run metadata", async () => {
 		command: "private fixture command",
 		cwd: "/private/fixture",
 	});
-	store.createTask({
+	await store.createTask({
 		name: "Other session backup",
 		session: ids.session("sched-other"),
 		conversation: ROOT_CONVERSATION,
@@ -271,7 +265,7 @@ it("previews only selected current-session task or run metadata", async () => {
 	});
 	await user.click(button("Refresh schedules"));
 	const selectTask = await screen.findByRole("button", { name: "Select task Nightly backup to send" });
-	assert.equal(screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	await user.click(selectTask);
 	assert.equal(selectTask.getAttribute("aria-pressed"), "true");
 	await user.click(await screen.findByRole("button", { name: "Send to Agent" }));
@@ -292,13 +286,13 @@ it("previews only selected current-session task or run metadata", async () => {
 	await user.keyboard("{Escape}");
 	await user.click(document.querySelector<HTMLElement>('[data-scheduler-scope="all"]')!);
 	await screen.findByText("Other session backup");
-	assert.equal(screen.queryByRole("button", { name: "Select task Other session backup to send" }), null);
-	assert.equal(screen.queryByRole("button", { name: "Send to Agent" }), null);
+	assert.ok(screen.queryByRole("button", { name: "Select task Other session backup to send" }) === null);
+	assert.ok(screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	assert.deepEqual(errors, []);
 });
 
-it("creates and edits an agent task, cancels drafts, and clears stored instruction and model overrides", async () => {
-	const { user, store, errors } = await taskFormFixture({
+it("creates and edits an agent task, cancels drafts, and clears stored instruction and model overrides", async (t) => {
+	const { user, errors } = await taskFormFixture(t, {
 		defaultModel: { provider: anthropic, model: sonnet.model, thinking: "low" },
 	});
 	const rows = "[data-scheduler-task-model-rows]";
@@ -320,7 +314,7 @@ it("creates and edits an agent task, cancels drafts, and clears stored instructi
 	setValue(textBox("Prompt"), "Summarise the latest build.");
 	await user.click(button("Schedule"));
 	await waitFor(() => assert.equal(agentBadge(), "default: Claude Sonnet (Anthropic work)"));
-	const agentId = store.listTasks()[0]!.id;
+	const agentId = (await store.listTasks())[0]!.id;
 
 	await edit();
 	assert.equal(textBox("Name").value, "Review build");
@@ -329,7 +323,7 @@ it("creates and edits an agent task, cancels drafts, and clears stored instructi
 	setValue(textBox("Name"), "Discard this edit");
 	await user.click(taskForm().getByRole("button", { name: "Cancel" }));
 	assert.ok(document.querySelector("[data-scheduler-form]") === null);
-	assert.equal(store.getTask(agentId)?.name, "Review build");
+	assert.equal((await store.getTask(agentId))?.name, "Review build");
 
 	await edit();
 	assert.equal(textBox("Name").value, "Review build");
@@ -347,9 +341,9 @@ it("creates and edits an agent task, cancels drafts, and clears stored instructi
 	await user.click(option);
 	await user.click(button("Save"));
 	await waitFor(() => assert.equal(agentBadge(), "model: GPT-5.2 (OpenAI)"));
-	assert.equal(store.getTask(agentId)?.modelOverride?.provider, openai);
-	assert.equal(store.getTask(agentId)?.modelOverride?.model, gpt.model);
-	assert.equal(store.getTask(agentId)?.systemPromptOverride, "Prefer actionable findings.");
+	assert.equal((await store.getTask(agentId))?.modelOverride?.provider, openai);
+	assert.equal((await store.getTask(agentId))?.modelOverride?.model, gpt.model);
+	assert.equal((await store.getTask(agentId))?.systemPromptOverride, "Prefer actionable findings.");
 
 	await edit();
 	const override = textBox("Instructions override (optional)");
@@ -364,13 +358,13 @@ it("creates and edits an agent task, cancels drafts, and clears stored instructi
 	await user.click(none);
 	await user.click(button("Save"));
 	await waitFor(() => assert.equal(agentBadge(), "default: Claude Sonnet (Anthropic work)"));
-	assert.equal(store.getTask(agentId)?.modelOverride, null);
-	assert.equal(store.getTask(agentId)?.systemPromptOverride, null);
+	assert.equal((await store.getTask(agentId))?.modelOverride, null);
+	assert.equal((await store.getTask(agentId))?.systemPromptOverride, null);
 	assert.deepEqual(errors, []);
 });
 
-it("preserves schedule drafts, validates fields, and saves script fields without executing commands", async () => {
-	const { user, store, errors } = await taskFormFixture({
+it("preserves schedule drafts, validates fields, and saves script fields without executing commands", async (t) => {
+	const { user, errors } = await taskFormFixture(t, {
 		defaultExecutionKind: "script",
 		defaultTimeoutSec: 45,
 		defaultTimezone: "Europe/Lisbon",
@@ -400,17 +394,17 @@ it("preserves schedule drafts, validates fields, and saves script fields without
 	await user.clear(cron);
 	assert.ok(cron.validity.valueMissing);
 	await user.click(button("Schedule"));
-	assert.equal(store.listTasks().length, 0);
+	assert.equal((await store.listTasks()).length, 0);
 	setValue(cron, "bad cron");
 	await user.click(button("Schedule"));
 	await waitFor(() => assert.match(document.body.textContent ?? "", /Expected a 5-field cron expression/));
-	assert.equal(store.listTasks().length, 0);
+	assert.equal((await store.listTasks()).length, 0);
 	assert.equal(cron.value, "bad cron");
 	await user.click(button("One-shot"));
 	setValue(textBox("Run at (ISO)"), "bad date");
 	await user.click(button("Schedule"));
 	await waitFor(() => assert.match(document.body.textContent ?? "", /Invalid ISO timestamp/));
-	assert.equal(store.listTasks().length, 0);
+	assert.equal((await store.listTasks()).length, 0);
 	await user.click(button("Cron"));
 	assert.equal(textBox("Cron (5-field)").value, "bad cron");
 	await user.click(button("One-shot"));
@@ -425,14 +419,14 @@ it("preserves schedule drafts, validates fields, and saves script fields without
 		setValue(timeout, value);
 		assert.ok(!timeout.checkValidity());
 		await user.click(button("Schedule"));
-		assert.equal(store.listTasks().length, 0);
+		assert.equal((await store.listTasks()).length, 0);
 	}
 	await user.clear(timeout);
 	await user.clear(textBox("IANA timezone"));
 	setValue(textBox("Quiet start (optional)"), "23:00");
 	await user.click(button("Schedule"));
 	await waitFor(() => assert.ok(document.querySelector("[data-scheduler-form]") === null));
-	const created = store.listTasks()[0]!;
+	const created = (await store.listTasks())[0]!;
 	assert.equal(created.name, "Nightly backup");
 	assert.equal(created.kind, "once");
 	assert.equal(created.runAtMs, Date.parse("2027-01-02T03:04:00Z"));
@@ -451,7 +445,7 @@ it("preserves schedule drafts, validates fields, and saves script fields without
 	setValue(textBox("Quiet end (optional)"), "7:00");
 	await user.click(button("Save"));
 	await waitFor(() => assert.match(document.body.textContent ?? "", /script · 3600s/));
-	const updated = store.getTask(created.id);
+	const updated = await store.getTask(created.id);
 	assert.equal(updated?.cwd, "/fixture/work");
 	assert.deepEqual(updated?.quietHours, { start: "23:00", end: "7:00" });
 	assert.equal(updated?.timeoutSec, 3600);
@@ -493,7 +487,7 @@ function fixtureTask(id: string, name: string): ScheduledTask {
 	};
 }
 
-async function removalFixture(initial: ScheduledTask[]) {
+async function removalFixture(t: TestContext, initial: ScheduledTask[]) {
 	const calls: string[] = [];
 	let tasks = initial;
 	let listCalls = 0;
@@ -512,7 +506,7 @@ async function removalFixture(initial: ScheduledTask[]) {
 		},
 	};
 	const unused = async () => assert.fail("unexpected scheduler write");
-	const fixturePage = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -583,15 +577,15 @@ async function removalFixture(initial: ScheduledTask[]) {
 		},
 		context,
 	);
-	page = fixturePage;
-	fixturePage.render(<StandaloneSchedulerPane />);
+	t.after(() => page.close(context));
+	page.render(<StandaloneSchedulerPane />);
 	await waitFor(() => getByRole(document.body, "button", { name: `Remove ${initial[0]?.name}` }));
-	return { ...fixturePage, scenario };
+	return { ...page, scenario };
 }
 
 const removeDialog = () => document.querySelector<HTMLElement>("[data-scheduler-confirm-remove][data-open]");
 
-async function askToRemove(user: PageStandIns["user"], task: ScheduledTask) {
+async function askToRemove(user: FixturePage["user"], task: ScheduledTask) {
 	const trigger = getByRole(document.body, "button", { name: `Remove ${task.name}` });
 	await user.click(trigger);
 	const dialog = await waitFor(() => {
@@ -602,14 +596,15 @@ async function askToRemove(user: PageStandIns["user"], task: ScheduledTask) {
 	return { trigger, dialog };
 }
 
-it("does not remove on opening, Cancel, Escape or browser Back", async () => {
+it("does not remove on opening, Cancel, Escape or browser Back", async (t) => {
 	const task = fixtureTask("morning", "Morning digest");
-	const { user, errors, scenario, back, history } = await removalFixture([task]);
+	const { user, errors, scenario } = await removalFixture(t, [task]);
 	const initialLoads = scenario.listCalls;
 	// Give Back an entry to traverse while the same Scheduler pane stays mounted.
-	const initialEntry = history.index;
+	const initialEntry = navigation.currentEntry?.index;
+	assert.ok(initialEntry !== undefined);
 	window.history.pushState(window.history.state, "", window.location.href);
-	assert.equal(history.index, initialEntry + 1);
+	assert.equal(navigation.currentEntry?.index, initialEntry + 1);
 	const { dialog, trigger } = await askToRemove(user, task);
 	assert.match(dialog.textContent ?? "", /deletes the schedule/);
 	assert.deepEqual(scenario.calls, []);
@@ -633,9 +628,9 @@ it("does not remove on opening, Cancel, Escape or browser Back", async () => {
 	assert.deepEqual(scenario.calls, []);
 
 	await askToRemove(user, task);
-	back();
+	history.back();
 	await waitFor(() => {
-		assert.equal(history.index, initialEntry);
+		assert.equal(navigation.currentEntry?.index, initialEntry);
 		assert.ok(removeDialog() === null);
 		assert.ok(document.activeElement === trigger);
 	});
@@ -644,11 +639,11 @@ it("does not remove on opening, Cancel, Escape or browser Back", async () => {
 	assert.deepEqual(errors, []);
 });
 
-it("keeps a refused confirmation open, then removes only the intended task and refreshes once", async () => {
+it("keeps a refused confirmation open, then removes only the intended task and refreshes once", async (t) => {
 	const first = fixtureTask("first", "First digest");
 	const second = fixtureTask("second", "Second digest");
 	const third = fixtureTask("third", "Third digest");
-	const { user, errors, scenario } = await removalFixture([first, second, third]);
+	const { user, errors, scenario } = await removalFixture(t, [first, second, third]);
 	const initialLoads = scenario.listCalls;
 	scenario.refuse = true;
 	const { dialog } = await askToRemove(user, second);
@@ -661,9 +656,19 @@ it("keeps a refused confirmation open, then removes only the intended task and r
 	scenario.refuse = false;
 	const finish = Promise.withResolvers<void>();
 	scenario.beforeRemove = () => finish.promise;
-	await user.dblClick(within(dialog).getByRole("button", { name: "Remove task" }));
-	await waitFor(() => assert.deepEqual(scenario.calls, [second.id, second.id]));
-	finish.resolve();
+	const confirm = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Remove task" });
+	try {
+		await user.click(confirm);
+		// Use a second physical press even if the first has already disabled activation.
+		await user.mouse.down();
+		await user.mouse.up();
+		await waitFor(() => {
+			assert.equal(confirm.getAttribute("aria-busy"), "true");
+			assert.deepEqual(scenario.calls, [second.id, second.id]);
+		});
+	} finally {
+		finish.resolve();
+	}
 	await waitFor(() => {
 		assert.ok(removeDialog() === null);
 		assert.ok(document.querySelector('[data-scheduler-task="second"]') === null);
@@ -675,9 +680,9 @@ it("keeps a refused confirmation open, then removes only the intended task and r
 	assert.deepEqual(errors, []);
 });
 
-it("closes a successful removal even if refresh fails, and focuses the heading when no row follows", async () => {
+it("closes a successful removal even if refresh fails, and focuses the heading when no row follows", async (t) => {
 	const task = fixtureTask("only", "Only digest");
-	const { user, errors, scenario } = await removalFixture([task]);
+	const { user, errors, scenario } = await removalFixture(t, [task]);
 	const initialLoads = scenario.listCalls;
 	scenario.failList = true;
 	const { dialog } = await askToRemove(user, task);
@@ -693,10 +698,10 @@ it("closes a successful removal even if refresh fails, and focuses the heading w
 	assert.deepEqual(errors, []);
 });
 
-it("dismisses the question and moves focus if a refresh takes the task away", async () => {
+it("dismisses the question and moves focus if a refresh takes the task away", async (t) => {
 	const task = fixtureTask("gone", "Outgoing digest");
 	const next = fixtureTask("next", "Next digest");
-	const { user, errors, scenario } = await removalFixture([task, next]);
+	const { user, errors, scenario } = await removalFixture(t, [task, next]);
 	const { dialog } = await askToRemove(user, task);
 	// The dialog can render before ConfirmPopover moves focus into it. Trigger the refresh once focus is there.
 	const cancel = within(dialog).getByRole("button", { name: "Cancel" });
@@ -713,7 +718,7 @@ it("dismisses the question and moves focus if a refresh takes the task away", as
 	assert.deepEqual(errors, []);
 });
 
-it("validates, saves and resets fields in Your preferences -> Scheduler", async () => {
+it("validates, saves and resets fields in Your preferences -> Scheduler", async (t) => {
 	const calls: SchedulerConfigureInput[] = [];
 	const releaseSave = Promise.withResolvers<void>();
 	let settings: SchedulerSettings = {
@@ -725,7 +730,7 @@ it("validates, saves and resets fields in Your preferences -> Scheduler", async 
 		defaultTimezone: "UTC",
 	};
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -811,6 +816,7 @@ it("validates, saves and resets fields in Your preferences -> Scheduler", async 
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	const { user } = page;
@@ -850,12 +856,16 @@ it("validates, saves and resets fields in Your preferences -> Scheduler", async 
 	assert.equal(calls.length, 1);
 
 	setValue(timezoneBox, "Europe/Lisbon");
-	await user.click(button("Save defaults"));
-	await waitFor(() => {
-		assert.ok(promptBox.disabled && timezoneBox.disabled && timeoutBox.disabled);
-		assert.ok(button("Save defaults").disabled);
-	});
-	releaseSave.resolve();
+	try {
+		await user.click(button("Save defaults"));
+		await waitFor(() => {
+			assert.equal(calls.length, 2);
+			assert.ok(promptBox.disabled && timezoneBox.disabled && timeoutBox.disabled);
+			assert.ok(button("Save defaults").disabled);
+		});
+	} finally {
+		releaseSave.resolve();
+	}
 	await waitFor(() => {
 		assert.equal(settings.defaultSystemPrompt, "Summarise failures only.");
 		assert.equal(settings.defaultTimeoutSec, 180);
@@ -893,8 +903,8 @@ it("validates, saves and resets fields in Your preferences -> Scheduler", async 
 	assert.deepEqual(page.errors, []);
 });
 
-it("displays refusal cleanly when SchedulerService denies non-owner access", async () => {
-	page = await pageStandIns(
+it("displays refusal cleanly when SchedulerService denies non-owner access", async (t) => {
+	const page = await fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			preferences: [[SchedulerPanePreference, true]],
@@ -929,6 +939,7 @@ it("displays refusal cleanly when SchedulerService denies non-owner access", asy
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(
 		<>
 			<StandaloneSchedulerPane />
