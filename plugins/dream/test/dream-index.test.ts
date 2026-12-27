@@ -444,3 +444,20 @@ it(
 		}
 	},
 );
+
+it("validates managed storage before opening the index database", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "dream-root-"));
+	try {
+		const real = join(dir, "existing");
+		const blocked = join(dir, "managed");
+		await mkdir(real);
+		await symlink(real, blocked, "dir");
+		assert.throws(
+			() => new DreamIndexStore(join(blocked, "index.sqlite"), join(blocked, "notes"), { notesRoot: blocked }),
+			/must not traverse symlinks/,
+		);
+		await assert.rejects(readFile(join(real, "index.sqlite")), { code: "ENOENT" });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

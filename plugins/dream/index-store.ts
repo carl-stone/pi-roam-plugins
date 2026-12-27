@@ -304,13 +304,21 @@ export class DreamIndexStore {
 	#runInFlight: Promise<{ readonly run: DreamRunRecord; readonly status: DreamStatus }> | null = null;
 
 	constructor(dbPath: string, initialNotesDir: string, hooks: DreamStoreHooks = {}) {
-		if (dbPath !== ":memory:") {
-			mkdirSync(dirname(dbPath), { recursive: true });
-		}
 		this.#hooks = hooks;
 		this.#notesRoot = resolve(hooks.notesRoot ?? dirname(resolve(initialNotesDir)));
+		this.#confineNotesDir(this.#notesRoot);
 		mkdirSync(this.#notesRoot, { recursive: true });
+		this.#confineNotesDir(this.#notesRoot);
 		this.#notesDir = resolve(initialNotesDir);
+		if (dbPath !== ":memory:") {
+			const databaseDir = this.#confineNotesDir(dirname(resolve(dbPath)));
+			mkdirSync(databaseDir, { recursive: true });
+			this.#confineNotesDir(databaseDir);
+			for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
+				const entry = pathStat(path);
+				if (entry && !entry.isFile()) throw new Error("The Dream index must use regular files in managed storage");
+			}
+		}
 		this.#db = new DatabaseSync(dbPath);
 		this.#db.exec("PRAGMA journal_mode = WAL;");
 		this.#db.exec("PRAGMA busy_timeout = 5000;");
