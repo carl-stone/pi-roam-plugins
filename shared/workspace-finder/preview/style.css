@@ -1,11 +1,18 @@
-.gallery .path-list button {
-	display: block;
-	width: 100%;
-	text-align: left;
-	font-family: var(--font-mono);
-	background: none;
-	border-color: transparent;
+@import "../path-typeahead.module.css";
+[data-example="workspace-finder"] .demo {
+	padding-block-start: var(--semantic-dimension-space-padding-x-small);
 }
-.gallery .path-list button:hover {
-	background: var(--surface);
+[data-example="workspace-finder"] .path-list {
+	position: static;
+}
+.path-list button {
+	width: 100%;
+	background: none;
+	border: none;
+	text-align: left;
+}
+.path-list mark {
+	background: transparent;
+	color: var(--semantic-color-text-link);
+	font-weight: 600;
 }

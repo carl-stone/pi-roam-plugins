@@ -1,33 +1,25 @@
-.transfer {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-	align-items: center;
-	gap: 0.5rem;
+@import "../transfer-picker.module.css";
+.repos {
+	padding: var(--semantic-dimension-space-padding-small);
 }
-.transfer fieldset {
-	margin: 0;
-	padding: 0.5rem;
-	border: 1px solid var(--border-strong);
-	border-radius: 6px;
-	align-self: stretch;
-	min-inline-size: 0;
-}
-.transfer label {
+.repos small {
 	display: block;
-	padding-block: 0.3rem;
+	padding: var(--semantic-dimension-space-padding-x-small);
+}
+.repos label {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	border-radius: var(--semantic-dimension-radius-small);
+	padding: var(--semantic-dimension-space-padding-x-small);
 	cursor: pointer;
 }
-.transfer button {
-	display: block;
-	width: 100%;
-	margin-block: 0.3rem;
+.repos label:has(:checked),
+.repos label:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
-@media (max-width: 28rem) {
-	.transfer {
-		grid-template-columns: 100%;
-	}
-	.transfer > div {
-		display: flex;
-		gap: 0.45rem;
-	}
+.repos input[type="checkbox"] {
+	order: 1;
+	accent-color: var(--semantic-color-text-primary);
 }

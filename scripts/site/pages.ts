@@ -71,19 +71,23 @@ function entry(item: Gallery["entries"][number]) {
 				`<a href="../plugins/${encodeURIComponent(slug)}/">${title.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</a>`,
 		)
 		.join(", ");
+	// Keep the sample readable, but don't expose controls that cannot act before mount.
+	const pane = item.interactive
+		? `<fieldset class="demo" disabled>${html}</fieldset>`
+		: `<div class="demo">${html}</div>`;
 	return `<section class="example-row" id="${name}" data-component aria-labelledby="heading-${name}">
 	<div class="component-copy"><h3 id="heading-${name}"><a href="#${name}">${catalogMarkdown.parseInline(title)}</a></h3>
 	${markdown(summary, path)}${examples ? `<div class="consumers"><b>Used by</b> ${examples}</div>` : ""}
 	<details><summary>How to use it</summary>${markdown(intro, path)}${markdown(entry, path)}<a href="${source}shared/${name}/preview/index.ts">Preview source ↗</a></details>
 	<a class="guide-link" href="${source}${path}">Adoption guide ↗</a></div>
-	<figure class="specimen" data-example="${name}" data-clarity-mask="true"><div class="demo">${html}</div><figcaption><strong>${item.interactive ? "Try it" : "Example"}</strong> · ${catalogMarkdown.parseInline(caption)}</figcaption></figure>
+	<figure class="specimen" data-example="${name}" data-clarity-mask="true">${pane}<figcaption><strong>Example</strong> · ${catalogMarkdown.parseInline(caption)}</figcaption></figure>
 	</section>`;
 }
 
 export function componentPage(title: string, script: string, { groups }: Gallery) {
 	return `<div class="col-wide gallery" id="top">
 	<header class="hero"><h1>${title}</h1>
-	<p class="hero-lead">Check the <a href="../design/#plugin-controls-and-themes">host controls</a> first. These standalone examples use fictional data and never connect to a workspace.</p></header>
+	<p class="hero-lead">Check the <a href="../design/#plugin-controls-and-themes">host controls</a> first. These standalone examples use fictional data and never connect to a workspace.</p><noscript>These are static previews. Enable JavaScript to filter the list and try the controls.</noscript></header>
 	<div class="example-filter" hidden><label for="component-filter">Find a component</label><input id="component-filter" type="search" placeholder="Name, task or plugin" autocomplete="off"><output id="match-count" for="component-filter"></output><button type="button" id="reset-filter">Clear</button></div>
 	${nav(groups.map((group) => `<a href="#${group.id}">${group.title}</a>`))}
 	${groups.map((group) => `<section id="${group.id}" data-group><h2>${group.title}</h2>${group.items.map(entry).join("")}</section>`).join("")}

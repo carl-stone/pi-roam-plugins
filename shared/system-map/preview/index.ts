@@ -3,14 +3,21 @@ import { renderSystemMapSvg } from "../svg.ts";
 const map = renderSystemMapSvg(
 	{
 		headline: "Browser requests go to the gateway. The gateway reads the cache.",
-		columnWidth: 220,
-		columnGap: 44,
+		columnWidth: 150,
+		columnGap: 32,
 		zones: [
-			{ id: "client", title: "Client", column: 0, nodes: [{ id: "browser", title: "Browser", kind: "process" }] },
+			{
+				id: "client",
+				title: "Client",
+				column: 0,
+				columns: 1,
+				nodes: [{ id: "browser", title: "Browser", kind: "process" }],
+			},
 			{
 				id: "service",
 				title: "Service",
 				column: 1,
+				columns: 1,
 				nodes: [
 					{ id: "gateway", title: "Gateway", kind: "endpoint" },
 					{ id: "cache", title: "Cache", kind: "store" },
