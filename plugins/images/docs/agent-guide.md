@@ -2,9 +2,17 @@
 
 Inspect or edit images from the active session’s working folder without a model call or native ImageMagick installation.
 
-## Find and run an operation
+## Choose a tool
 
-Call `rcarmo__images__tools__help({})` for the index, or pass `operation` or `workflow` for a specific action or recipe. Use `rcarmo__images__tools__process` for one action. For example:
+Use `rcarmo__images__tools__process` for one standard action with built-in defaults, such as `info`, `resize` or `svg_render`. For edits that write a file, omit `output` to use the generated filename.
+
+Use `rcarmo__images__tools__magick` for an individual ImageMagick primitive or several steps in one job. Magick does not write intermediate image files. Supply `output` for edits and omit it for inspection-only pipelines.
+
+Call `rcarmo__images__tools__help({})` for the index, or pass `operation` or `workflow` for a standard action or recipe. Pass `scope: "magick"` to search primitives or `primitive: "image.crop"` for one primitive’s exact arguments.
+
+## Run one standard action
+
+For example, resize a photo with `process`:
 
 ```js
 return await tools.rcarmo__images__tools__process({
@@ -17,7 +25,7 @@ Inputs and overlays must be workspace-relative regular files. Use JPEG, PNG, Web
 
 ## Run a Magick pipeline
 
-Use `rcarmo__images__tools__help({scope:"magick",query:"crop"})` to search the binding inventory and `rcarmo__images__tools__help({primitive:"image.crop"})` for the supported argument schema and an executable example. `pending` means no qualified adapter; `unavailable` means deliberately excluded. `io` is handled by the tool’s workspace input/output, not by a callable method. Of the 267 inventoried methods, 190 have callable operations, 64 drawing members map to typed `image.draw` commands, and six I/O entry points map to tool parameters. Three methods are pending: `collection.complex`, `drawing.affine` and `drawables.affine`. Two DOM canvas methods and two passphrase methods are unavailable. The inventory counts methods, not unrestricted overloads.
+In the Magick inventory, `pending` means no qualified adapter; `unavailable` means deliberately excluded. `io` is handled by the tool’s workspace input/output, not by a callable method. Of the 267 inventoried methods, 190 have callable operations, 64 drawing members map to typed `image.draw` commands, and six I/O entry points map to tool parameters. Three methods are pending: `collection.complex`, `drawing.affine` and `drawables.affine`. Two DOM canvas methods and two passphrase methods are unavailable. The inventory counts methods, not unrestricted overloads.
 
 Call `rcarmo__images__tools__magick` with one `input` path, an ordered array of up to eight paths, or `canvas: {width,height,color}`. Add one to twelve `steps`, and an explicit `output` when any step transforms an image. Inputs cannot exceed 32 MiB combined. Auxiliary `sources` map up to four identifiers to workspace paths when an adapter accepts them. Set `frame` to choose the active frame. For multiframe data, use GIF, WebP or TIFF output or choose a frame explicitly. Inspection-only pipelines do not publish files. If a step both transforms the image and returns measurements, those measurements accompany the saved result.
 
