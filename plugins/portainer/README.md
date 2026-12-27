@@ -22,7 +22,9 @@ Open **Details** on a running container to see its **Docker stats snapshot**. CP
 
 ## Share a resource with the agent
 
-In the session pane, choose **Send to Agent** on a Docker host, stack, container or disk usage card. The preview identifies the Portainer endpoint by its Pi Roam Thing ID and includes the Docker host number. It also shows the host name, stack name and ID, container name and short ID, or disk category, depending on the card. You can reference another host without switching to it.
+On a resource dashboard or in the session pane, choose **Send to Agent** on a Docker host, stack, container or disk usage card. The preview identifies the Portainer endpoint by its Pi Roam Thing ID and includes the Docker host number. It also shows the host name, stack name and ID, container name and short ID, or disk category, depending on the card. You can reference another host without switching to it.
+
+On a standalone dashboard, choose a session and conversation before reviewing the snapshot. In a session pane, the preview goes to that pane’s conversation.
 
 To share counts instead, use **Send to Agent** in the header. This previews the selected host number, status and known container counts, without resource names.
 

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import type { sendLabels } from "../send-to-agent/messages.ts";
-import { type SendTarget, usePaneSend } from "../send-to-agent/send-to-agent.tsx";
+import type { recipientLabels, sendLabels } from "../send-to-agent/messages.ts";
+import { RecipientPicker } from "../send-to-agent/recipient-picker.tsx";
+import { type SendTarget, SendToChosenAgent, usePaneSend } from "../send-to-agent/send-to-agent.tsx";
 
 export type ResourceReference = (item: string) => ReactNode;
 
@@ -14,13 +15,20 @@ export function useDashboardSend({
 	available,
 }: {
 	target: SendTarget | undefined;
-	t: ((key: keyof typeof sendLabels) => string) & ((key: "sendReferenceLabel", item: string) => string);
+	t: ((key: keyof (typeof sendLabels & typeof recipientLabels)) => string) &
+		((key: "sendReferenceLabel", item: string) => string);
 	source: string;
 	scope: string;
 	summary: string | null;
 	available: boolean;
 }) {
-	const send = usePaneSend(target);
+	const direct = usePaneSend(target);
+	const send: typeof direct = (props) =>
+		target ? (
+			direct(props)
+		) : (
+			<SendToChosenAgent {...props} chooseRecipient={(review) => <RecipientPicker t={t} review={review} />} />
+		);
 	const common = { compact: true, source, t };
 	const reference: ResourceReference = (item) =>
 		send({

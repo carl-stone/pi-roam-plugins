@@ -33,7 +33,9 @@ In **Your preferences → Proxmox**, choose the initial window (default **Day**)
 
 ## Share a resource with the agent
 
-In the session pane, choose **Send to Agent** on a node, guest or storage card. The preview identifies the cluster by its Pi Roam Thing ID and names the selected resource. A guest reference includes the type, VMID and node. A storage reference includes the node or says the storage is cluster-wide.
+On a resource dashboard or in the session pane, choose **Send to Agent** on a node, guest or storage card. The preview identifies the cluster by its Pi Roam Thing ID and names the selected resource. A guest reference includes the type, VMID and node. A storage reference includes the node or says the storage is cluster-wide.
+
+On a standalone dashboard, choose a session and conversation before reviewing the snapshot. In a session pane, the preview goes to that pane’s conversation.
 
 To share counts instead, use **Send to Agent** in the header. This previews node, VM and container totals and quorum when available, without resource names.
 

@@ -17,7 +17,7 @@ import {
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
+import { detachedSharing, resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	ClusterKind,
@@ -240,6 +240,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 		document.querySelector(`[data-proxmox-${kind}] [data-proxmox-series="${metric}"] svg path`);
 
 	const sharing = resourceSharing(testSession, ROOT_CONVERSATION);
+	const detached = detachedSharing(pi, "proxmox");
 	const page = await fixturePage(
 		{
 			tree: {
@@ -250,7 +251,10 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 					{ thing: cluster, kind: ClusterKind.name, name: "Homelab PVE", ticks: ["use"] },
 					{ thing: secondCluster, kind: ClusterKind.name, name: longCluster, ticks: ["use"] },
 				],
-				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" }],
+				children: [
+					{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" },
+					...detached.children,
+				],
 			},
 			preferences: [
 				[ProxmoxPanePreference, true],
@@ -258,6 +262,7 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 			],
 			serve: [
 				sharing.worker,
+				...detached.serve,
 				{
 					serve: (host) => {
 						host.serve(PiKeys, () => ({ keys: constant({}), admin: constant({}) }), {
@@ -594,9 +599,18 @@ it("filters resource cards independently, charts nodes and one guest, and switch
 	await waitFor(() => assert.match(history(), /Could not load resource history:.*No RRD access/));
 	assert.match(document.querySelector("[data-proxmox-nodes]")?.textContent ?? "", /pve1/);
 
+	refuseHistory = false;
+	await user.click(refresh);
+	await waitFor(() =>
+		assert.equal(
+			screen.getByRole<HTMLButtonElement>("button", { name: "Send to Agent — Node: pve1" }).disabled,
+			false,
+		),
+	);
+	await detached.check(page, '[data-proxmox-node="pve1"]', "Proxmox", `Proxmox cluster: ${cluster}`, "Node: pve1");
+
 	// Switch inherited clusters via the dropdown, then reload the saved timeframe in a fresh dashboard.
 	refuseHistory = false;
-	assert.ok(!screen.queryByRole("button", { name: /^Send to Agent/ }), "detached dashboard does not share");
 	page.render(<StandaloneProxmoxPane />);
 	const clusterName = "Proxmox cluster";
 	const switcher = await screen.findByRole("combobox", { name: clusterName });

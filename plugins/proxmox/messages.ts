@@ -1,11 +1,12 @@
 // Sentence-case UI labels, preference captions, and refusal messages for `rcarmo.proxmox`.
 
-import { sendLabels } from "../../shared/send-to-agent/messages.ts";
+import { recipientLabels, sendLabels } from "../../shared/send-to-agent/messages.ts";
 import { proxmoxPlugin } from "./plugin.ts";
 
 export const messages = proxmoxPlugin.messages({
 	en: {
 		...sendLabels,
+		...recipientLabels,
 		sendReferenceLabel: (item: string) => `Send to Agent — ${item}`,
 		sendScope: (id: string) => `Proxmox cluster: ${id}`,
 		sendNode: (node: string) => `Node: ${node}`,

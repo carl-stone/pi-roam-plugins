@@ -814,7 +814,7 @@ export function ProxmoxClusterDashboard({
 	const settingsHref = links.href({ kind: "thing", workspace, thing }, { kind: "settings" });
 	// Use the header KPI readings, not names, node/guest records, or cluster configuration.
 	const sendContext =
-		sendTarget && useAccess && summary.tokenConfigured && hasCounts && !busy && !error
+		useAccess && summary.tokenConfigured && hasCounts && !busy && !error
 			? [
 					t(
 						"sendClusterCounts",
@@ -834,7 +834,7 @@ export function ProxmoxClusterDashboard({
 		t,
 		scope: t("sendScope", thing),
 		summary: sendContext,
-		available: Boolean(sendContext),
+		available: Boolean(useAccess && summary.tokenConfigured && overview && !busy && !error),
 	});
 
 	return (

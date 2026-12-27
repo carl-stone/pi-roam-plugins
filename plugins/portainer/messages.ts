@@ -1,11 +1,12 @@
 // Sentence-case UI labels, preference captions, and refusal messages for `rcarmo.portainer`.
 
-import { sendLabels } from "../../shared/send-to-agent/messages.ts";
+import { recipientLabels, sendLabels } from "../../shared/send-to-agent/messages.ts";
 import { portainerPlugin } from "./plugin.ts";
 
 export const messages = portainerPlugin.messages({
 	en: {
 		...sendLabels,
+		...recipientLabels,
 		sendReferenceLabel: (item: string) => `Send to Agent — ${item}`,
 		sendScope: (id: string) => `Portainer endpoint: ${id}`,
 		sendHost: (id: number, name: string) => `Docker host #${id}: ${name}`,

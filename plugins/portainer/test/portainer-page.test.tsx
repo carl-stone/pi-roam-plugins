@@ -19,7 +19,7 @@ import {
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
-import { resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
+import { detachedSharing, resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
@@ -272,6 +272,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	const environmentReading = Promise.withResolvers<void>();
 
 	const sharing = resourceSharing(testSession, ROOT_CONVERSATION);
+	const detached = detachedSharing(pi, "portainer");
 	const page = await fixturePage(
 		{
 			tree: {
@@ -282,7 +283,10 @@ it("scopes host cards, independent filters and one container stats panel to the 
 					{ thing: endpointA, kind: EndpointKind.name, name: "Lab Portainer", ticks: ["use"] },
 					{ thing: endpointB, kind: EndpointKind.name, name: longEndpoint, ticks: ["use"] },
 				],
-				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" }],
+				children: [
+					{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Ops session" },
+					...detached.children,
+				],
 			},
 			preferences: [
 				[PortainerPanePreference, true],
@@ -290,6 +294,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 			],
 			serve: [
 				sharing.worker,
+				...detached.serve,
 				{
 					serve: (host) => {
 						host.serve(PiKeys, () => ({ keys: constant({}), admin: constant({}) }), {
@@ -588,6 +593,14 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	await user.keyboard("{Escape}");
 	await waitFor(() => assert.ok(document.activeElement === envTrigger, "focus returns to the picker trigger"));
 
+	await detached.check(
+		page,
+		'[data-portainer-env="1"]',
+		"Portainer",
+		`Portainer endpoint: ${endpointA}`,
+		"Docker host #1: local",
+	);
+
 	environments = [];
 	await user.click(refresh);
 	await screen.findByText("No Docker environments reported by Portainer.");
@@ -596,7 +609,6 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	environments = [local, nas];
 
 	// Switch inherited endpoints without losing focus when the dashboard remounts.
-	assert.ok(!screen.queryByRole("button", { name: /^Send to Agent/ }), "detached dashboard does not share");
 	page.render(<StandalonePortainerPane />);
 	const endpointName = "Portainer endpoint";
 	const endpointTrigger = await page.screen.findByRole("combobox", { name: endpointName });

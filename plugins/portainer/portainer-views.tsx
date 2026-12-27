@@ -743,7 +743,7 @@ export function PortainerEndpointDashboard({
 	const settingsHref = links.href({ kind: "thing", workspace, thing }, { kind: "settings" });
 	// Only the selected, loaded host's visible readings; never copy endpoint/host names or inventory payloads.
 	const sendContext =
-		sendTarget && access && summary.keyConfigured && !busy && !error && host && hostOverview
+		access && summary.keyConfigured && !busy && !error && host && hostOverview
 			? [
 					t("sendHostStatus", host.id, t(host.status)),
 					(host.containerCountsKnown ?? Boolean(host.runningContainerCount || host.stoppedContainerCount))

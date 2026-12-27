@@ -6,16 +6,18 @@ export function TargetPicker<Value extends string>({
 	label,
 	onChange,
 	value,
+	placeholder,
 }: {
 	readonly items: readonly { readonly value: Value; readonly label: string }[];
 	readonly label: string;
 	readonly onChange: (value: Value) => void;
-	readonly value: Value;
+	readonly value: Value | null;
+	readonly placeholder?: string;
 }) {
 	return (
 		<Dropdown.Root<Value> items={items} onValueChange={(next) => next !== null && onChange(next)} value={value}>
 			<Dropdown.Trigger aria-label={label} className={styles.targetPicker} density="compact">
-				<Dropdown.Value />
+				<Dropdown.Value placeholder={placeholder} />
 				<Dropdown.Icon />
 			</Dropdown.Trigger>
 			<Dropdown.Portal>
