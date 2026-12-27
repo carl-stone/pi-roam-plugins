@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { PairingOptions } from "./contract.ts";
 import { type CheckAuthority, locked, readStateFile, slotOf, statePath, withStateDirectory } from "./grants.ts";
 import { validOrigin } from "./relay.ts";
-import { parseReleaseBase, verifiedBundleCommand } from "./release-download.ts";
-import { installerCommand, validExecutionUser } from "./setup.ts";
+import { parseReleaseBase } from "./release-download.ts";
+import { archivePreparation, installerCommand, validExecutionUser } from "./setup.ts";
 
 export { slotOf } from "./grants.ts";
 export function directory(dataDir?: string) {
@@ -53,7 +53,7 @@ function clientRoute(parent: string, options?: PairingOptions) {
 	return relay ? `${route},${relay}` : route;
 }
 
-async function readDistribution(root: FileHandle, options?: PairingOptions) {
+async function readDistribution(root: FileHandle, options?: PairingOptions | "no-lookup") {
 	const peer = await readStateFile(statePath(root, "public"), 64);
 	const [address, base, x64, arm64, extra] = (await readStateFile(statePath(root, "distribution"), distributionLimit))
 		.trim()
@@ -64,10 +64,45 @@ async function readDistribution(root: FileHandle, options?: PairingOptions) {
 		!address ||
 		!validRoute(address) ||
 		!release ||
-		![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
+		!x64 ||
+		!arm64 ||
+		![peer, x64, arm64].every((v) => /^[a-f0-9]{64}$/.test(v))
 	)
 		throw new Error("Invalid Hydra distribution settings.");
-	return { peer, route: clientRoute(address, options), release, x64, arm64 };
+	const route = clientRoute(
+		address,
+		options === "no-lookup" ? { mode: mode(address), rendezvous: false, relay: "" } : options,
+	);
+	return { peer, route, base: release.base, x64, arm64 };
+}
+
+const installLease = ".provisioning";
+const leaseBytes = 32;
+const invitationMs = 10 * 60_000;
+
+function missing(error: unknown) {
+	return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+function statEntry(folder: FileHandle, name: string) {
+	return lstat(statePath(folder, name)).catch((error) => {
+		if (!missing(error)) throw error;
+	});
+}
+
+async function fresh(folder: FileHandle, name: string) {
+	const stamp = await statEntry(folder, name);
+	if (!stamp) return false;
+	if (!stamp.isFile() || stamp.uid !== process.geteuid?.()) throw new Error("Invalid Hydra invitation state.");
+	const age = Date.now() - stamp.mtimeMs;
+	return age >= 0 && age < invitationMs;
+}
+
+async function withUnpairedSlot<T>(root: FileHandle, slot: string, use: (folder: FileHandle) => Promise<T>) {
+	return withStateDirectory(statePath(root, slot), async (folder) => {
+		if (await statEntry(folder, "peer")) throw new Error("Already paired.");
+		return use(folder);
+	});
 }
 
 async function writeTicket(folder: FileHandle, authorize?: CheckAuthority) {
@@ -98,18 +133,30 @@ async function writeTicket(folder: FileHandle, authorize?: CheckAuthority) {
 	}
 }
 
-async function retireTicket(dir: string, slot: string, expected: string) {
+async function removeIfEqual(folder: FileHandle, name: string, expected: string) {
+	const file = statePath(folder, name);
+	const value = await readStateFile(file, expected.length).catch((error) => {
+		if (!missing(error)) throw error;
+	});
+	if (value === expected) await rm(file);
+}
+
+async function retireTicket(dir: string, slot: string, ticket?: string, lease?: string) {
 	return locked(dir, (root) =>
 		withStateDirectory(statePath(root, slot), async (folder) => {
-			const file = statePath(folder, "invite");
-			if ((await readStateFile(file, 64)) === expected) {
-				await rm(file);
+			if (ticket) {
+				await removeIfEqual(folder, "invite", ticket);
+				await removeIfEqual(folder, ".invite.claiming", ticket);
+				await folder.sync();
+			}
+			if (lease) {
+				await removeIfEqual(folder, installLease, lease);
 				await folder.sync();
 			}
 		}),
 	).catch((error) => {
 		// Removal of the slot or consumption of the invitation is already safe.
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		if (!missing(error)) throw error;
 	});
 }
 
@@ -124,14 +171,8 @@ async function createInvitation(dir: string, machine: string, options?: PairingO
 		const result = await locked(dir, async (root) => {
 			await authorize?.();
 			const setup = await readDistribution(root, options);
-			// A stale request after deletion must never recreate an authorised slot.
-			const ticket = await withStateDirectory(statePath(root, slot), async (folder) => {
-				try {
-					await lstat(statePath(folder, "peer"));
-					throw new Error("Already paired.");
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-				}
+			const ticket = await withUnpairedSlot(root, slot, async (folder) => {
+				if (await fresh(folder, installLease)) throw new Error("An approved Hydra installation is in progress.");
 				issued = await writeTicket(folder, authorize);
 				return issued;
 			});
@@ -153,22 +194,91 @@ export async function inviteRecord(dir: string, machine: string, options: Pairin
 }
 
 export async function invite(dir: string, machine: string, options?: PairingOptions, authorize?: CheckAuthority) {
-	const { release, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options, authorize);
+	const { base, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options, authorize);
 	return [
 		`(`,
 		`  set +x +v; set -eu; umask 077`,
-		`  case $(uname -m) in`,
-		`    x86_64) a=x64 h=${x64} ;;`,
-		`    aarch64|arm64) a=arm64 h=${arm64} ;;`,
-		`    *) echo 'Unsupported architecture' >&2; exit 1 ;;`,
-		`  esac`,
-		`  d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT`,
-		`  cd "$d"`,
-		`  base='${release.base}'`,
-		...verifiedBundleCommand(release.protocol),
+		...archivePreparation({ base, x64, arm64 }).map((line) => `  ${line}`),
 		`  ${installerCommand(executionUser)} <<'HYDRA_PAIRING'`,
 		record,
 		`HYDRA_PAIRING`,
 		`)`,
 	].join("\n");
+}
+
+async function readProvisionDistribution(root: FileHandle) {
+	if (!(await lstat(statePath(root, "connect"))).isSocket()) throw new Error("The Hydra parent needs to be running.");
+	return readDistribution(root, "no-lookup");
+}
+
+export function provisionDistribution(dir: string, machine: string) {
+	return withStateDirectory(dir, (root) =>
+		withUnpairedSlot(root, slotOf(machine), () => readProvisionDistribution(root)),
+	);
+}
+export type ProvisionDistribution = Awaited<ReturnType<typeof provisionDistribution>>;
+
+async function checkProvisionDistribution(root: FileHandle, expected: ProvisionDistribution) {
+	const current = await readProvisionDistribution(root);
+	if ((["peer", "route", "base", "x64", "arm64"] as const).some((key) => current[key] !== expected[key]))
+		throw new Error("The Hydra parent distribution changed after review.");
+}
+
+export async function provisionInvitation(
+	dir: string,
+	machine: string,
+	expected: ProvisionDistribution,
+	authorize: CheckAuthority,
+) {
+	const slot = slotOf(machine);
+	let lease: string | undefined;
+	let ticket: string | undefined;
+	try {
+		const issued = await locked(dir, (root) =>
+			withUnpairedSlot(root, slot, async (folder) => {
+				await authorize();
+				await checkProvisionDistribution(root, expected);
+				if (await fresh(folder, installLease)) throw new Error("An approved Hydra installation is in progress.");
+				if ((await fresh(folder, "invite")) || (await fresh(folder, ".invite.claiming")))
+					throw new Error("An invitation is already pending.");
+				const file = statePath(folder, installLease);
+				await rm(file, { force: true });
+				const nonce = randomBytes(leaseBytes / 2).toString("hex");
+				const handle = await open(file, "wx", 0o600);
+				lease = nonce;
+				try {
+					await handle.writeFile(nonce);
+					await handle.sync();
+				} finally {
+					await handle.close();
+				}
+				// Make the lease durable before publishing an invitation. A crash
+				// leaves the slot fenced only for the invitation's normal lifetime.
+				await folder.sync();
+				ticket = await writeTicket(folder, authorize);
+				return { nonce, ticket };
+			}),
+		);
+		await authorize();
+		return {
+			record: `${expected.peer} ${expected.route} ${slot} ${issued.ticket}\n`,
+			validate: () =>
+				locked(dir, (root) =>
+					withUnpairedSlot(root, slot, async (folder) => {
+						await checkProvisionDistribution(root, expected);
+						if (
+							!(await fresh(folder, installLease)) ||
+							!(await fresh(folder, "invite")) ||
+							(await readStateFile(statePath(folder, installLease), leaseBytes)) !== issued.nonce ||
+							(await readStateFile(statePath(folder, "invite"), 64)) !== issued.ticket
+						)
+							throw new Error("The Hydra installation invitation changed.");
+					}),
+				),
+			retire: () => retireTicket(dir, slot, issued.ticket, issued.nonce),
+		};
+	} catch (error) {
+		if (lease) await retireTicket(dir, slot, ticket, lease);
+		throw error;
+	}
 }
