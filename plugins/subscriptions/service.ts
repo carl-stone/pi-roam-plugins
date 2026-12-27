@@ -32,6 +32,7 @@ interface ResolvedSubscriptionCredential extends AccountIdentity {
 	readonly accountId?: string | undefined;
 	readonly enterpriseUrl?: string | undefined;
 	readonly gatewayUrl?: string | undefined;
+	readonly gateway?: string | undefined;
 }
 
 export type ResolvedSubscriptionAccount =
@@ -69,7 +70,8 @@ function credentialDigest(cred: ResolvedSubscriptionCredential): string {
 				cred.token,
 				cred.accountId ?? "",
 				cred.enterpriseUrl ?? "",
-				cred.gatewayUrl ?? "",
+				cred.gatewayUrl ?? null,
+				cred.gateway ?? null,
 			]),
 		)
 		.digest("hex");
@@ -86,7 +88,7 @@ async function queryProvider(cred: ResolvedSubscriptionCredential, fetchUsage: F
 		case "opencode-go":
 			return fetchOpenCodeGoSubscriptionUsage(cred.token, fetchUsage);
 		case "radius":
-			return fetchRadiusUsage(cred.token, fetchUsage, cred.gatewayUrl);
+			return fetchRadiusUsage(cred.token, fetchUsage, cred.gatewayUrl, cred.gateway);
 		case "xai":
 			return fetchXaiSubscriptionUsage(cred.token, fetchUsage);
 		case "openrouter":
