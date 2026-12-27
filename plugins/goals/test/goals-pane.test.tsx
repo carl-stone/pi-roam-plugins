@@ -641,7 +641,11 @@ it("selects and clears the default model in Your preferences → Goals", async (
 	const trigger = () => required(`${rows} [data-providers-model-trigger]`);
 	let picker = await openPicker(page, rows);
 	await page.user.click(required(`[data-providers-model="${haiku.model}"]`, picker));
-	await waitFor(() => assert.match(trigger().textContent ?? "", /Claude Haiku/));
+	await waitFor(() => {
+		assert.match(trigger().textContent ?? "", /Claude Haiku/);
+		// The label updates before the closing menu leaves its portal.
+		assert.equal(picker.isConnected, false);
+	});
 	assert.deepEqual(defaultModel, haikuChoice);
 
 	picker = await openPicker(page, rows);
