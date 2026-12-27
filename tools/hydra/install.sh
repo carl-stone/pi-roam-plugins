@@ -51,11 +51,23 @@ trusted_path() (
 exact_link() { [ -L "$1" ] && [ "$(readlink -- "$1")" = "$2" ]; }
 owned_link() { ! exists "$1" || { [ "$managed" = yes ] && exact_link "$1" "$2"; }; }
 
+account_name() {
+    case $1 in ''|[!a-z_]*|*[!a-z0-9_-]*) return 1;; esac
+    [ "${#1}" -le 32 ]
+}
+selected=
 case $#:${1:-} in
     0:) action=pair;;
+    2:--user)
+        account_name "$2" || fail 'Invalid execution account name.'
+        case $2 in
+            root|pi-hydra-link) fail 'Select an existing non-root account other than pi-hydra-link.';;
+            pi-hydra) fail 'Omit --user to use the managed pi-hydra account.';;
+        esac
+        selected=$2; action=pair;;
     1:upgrade|1:rollback|1:uninstall) action=$1;;
-    1:--help) printf '%s\n' 'Usage: sh install.sh < pairing-record | sh install.sh upgrade|rollback|uninstall'; exit 0;;
-    *) fail 'Use no arguments to pair, or specify upgrade, rollback or uninstall.';;
+    1:--help) printf '%s\n' 'Usage: sh install.sh [--user NAME] < pairing-record | sh install.sh upgrade|rollback|uninstall'; exit 0;;
+    *) fail 'Pair with no arguments or --user NAME, or specify upgrade, rollback or uninstall.';;
 esac
 for cmd in awk cat chmod cmp env flock getent id install ln mkdir mktemp mv od readlink rm runuser sha256sum sleep stat sync systemctl systemd-analyze timeout uname; do
     command -v "$cmd" >/dev/null || fail "Required command not found: $cmd"
@@ -78,8 +90,22 @@ done
 exec 9<"$unitdir"
 flock -n 9 || fail 'Another Hydra maintenance process is running.'
 
+read_pairing_record() {
+    if [ ! -t 0 ]; then IFS= read -r record; return; fi
+    terminal=$(stty -g) || fail 'Cannot read terminal settings; use private stdin instead.'
+    trap 'stty "$terminal"' EXIT
+    trap 'exit 1' HUP INT TERM
+    stty -echo || fail 'Cannot disable terminal echo; use private stdin instead.'
+    printf '%s\n' 'Enter pairing record:' >&2
+    complete=no
+    if IFS= read -r record; then complete=yes; fi
+    stty "$terminal" || fail 'Cannot restore terminal settings.'
+    trap - EXIT HUP INT TERM
+    printf '\n' >&2
+    [ "$complete" = yes ]
+}
 if [ "$action" = pair ]; then
-    IFS= read -r record || fail 'Provide one complete pairing record on stdin.'
+    read_pairing_record || fail 'Provide one complete pairing record on stdin.'
     saved_ifs=$IFS; IFS=' '; set -f; set -- $record; set +f; IFS=$saved_ifs
     [ "$#" = 4 ] && [ "$record" = "$1 $2 $3 $4" ] && hex "$1" 64 && hex "$3" 32 && hex "$4" 64 || fail 'Invalid pairing record.'
     printf '%s\n' "$2" | awk '
@@ -156,9 +182,39 @@ bundle_check() {
 }
 case $action in pair|upgrade) bundle_check;; esac
 
+# Keep v1 receipts and releases usable for the managed account. A distinct
+# marker makes a missing custom binding an error, including for old installers.
 managed=no
+run_name=
+run_binding=
 current=-
 previous=-
+# The released template is also the managed-account unit. For a custom
+# binding, render only these directives. systemd resolves HOME and ~ itself
+# for the named User; paths from NSS are never inserted into unit syntax.
+custom_unit() {
+    awk -v mode="$2" -v user="$run_name" -v uid="$run_uid" -v gid="$run_gid" '
+        function directive(base, custom, n) {
+            seen[n]++
+            if ($0 != (mode == "render" ? base : custom)) invalid = 1
+            if (mode == "render" && custom != "") print custom
+        }
+        /^User=/ { directive("User=pi-hydra", "User=" user, 1); next }
+        /^Group=/ { directive("Group=pi-hydra", "Group=" gid, 2); next }
+        /^WorkingDirectory=/ { directive("WorkingDirectory=/var/lib/pi-hydra", "WorkingDirectory=~", 3); next }
+        /^ExecStart=/ {
+            cmd = "ExecStart=/usr/local/lib/pi-hydra/current/run-env"
+            directive(cmd, cmd " " uid " " gid, 4); next
+        }
+        /^Environment=HOME=/ { directive("Environment=HOME=/var/lib/pi-hydra", "", 5); next }
+        /^# Hydra execution account v1$/ { seen[6]++ }
+        mode == "render" { print }
+        END {
+            for (i = 1; i <= 6; i++)
+                if (seen[i] != (i == 5 && mode == "check" ? 0 : 1)) invalid = 1
+            exit invalid
+        }' "$1"
+}
 valid_release() (
     vr=$1
     case $vr in release.??????????) :;; *) return 1;; esac
@@ -169,6 +225,7 @@ valid_release() (
         [ ! -L "$bin/$vr/$vf" ] && [ -f "$bin/$vr/$vf" ] &&
             [ "$(stat -c '%u %a %h' -- "$bin/$vr/$vf")" = "$root_uid $vm 1" ] || return 1
     done
+    [ -z "$run_name" ] || custom_unit "$bin/$vr/$env_service" check
 )
 pointer() {
     if ! exists "$bin/$1"; then printf '%s\n' -; return; fi
@@ -176,8 +233,20 @@ pointer() {
     target=$(readlink -- "$bin/$1") && valid_release "$target" && printf '%s\n' "$target"
 }
 if exists "$bin"; then
-    root_dir "$bin" && private_file "$bin/.managed" && [ "$(cat "$bin/.managed")" = hydra-install-v1 ] && private_file "$bin/.parent" ||
+    root_dir "$bin" && private_file "$bin/.managed" && private_file "$bin/.parent" ||
         fail 'Unmanaged or legacy Hydra installation. Back up the homes and consult installation.md; nothing was changed.'
+    case $(cat "$bin/.managed") in
+        hydra-install-v1)
+            ! exists "$bin/.run-account" || fail 'Unexpected execution account record; recover from a trusted backup.'
+            [ -z "$selected" ] || fail 'This installation uses managed pi-hydra. Omit --user; changing the retained account in place is not supported.';;
+        hydra-install-v2)
+            private_file "$bin/.run-account" && read -r run_name run_uid run_gid run_group extra < "$bin/.run-account" &&
+                account_name "$run_name" && [ -z "$extra" ] || fail 'Missing or invalid execution account record; recover from a trusted backup.'
+            [ -z "$selected" ] || [ "$selected" = "$run_name" ] ||
+                fail 'A different execution account is retained. Omit --user to reuse it; changing the account in place is not supported.'
+            run_binding=$(cat "$bin/.run-account");;
+        *) fail 'Unrecognized Hydra installation receipt; nothing was changed.';;
+    esac
     managed=yes
     current=$(pointer current) && previous=$(pointer previous) || fail 'Invalid managed release pointer; recover from a trusted backup.'
     saved_parent=$(cat "$bin/.parent")
@@ -186,6 +255,7 @@ if exists "$bin"; then
             fail 'Already configured for another parent or machine slot; retained state was not changed.'
     fi
 else
+    run_name=$selected
     for dir in "$linkhome" "$workhome"; do
         ! exists "$dir" || fail 'Unmanaged or legacy Hydra home. Back it up and consult installation.md; nothing was changed.'
     done
@@ -271,10 +341,65 @@ ACCOUNT
     esac
     printf '%s\n' "$number"
 )
+# Require one local entry by both name and ID, and make sure NSS resolves
+# both keys to it. An NSS name/ID alias must not select a different identity.
+local_entry() (
+    kind=$1 key=$2
+    entries=$(getent -s files "$kind") || return 1
+    entry=$(printf '%s\n' "$entries" | awk -F: -v key="$key" -v kind="$kind" '
+        (kind == "passwd" ? $1 == key : ("x" $3) == ("x" key)) { entry=$0; n++ }
+        END { if (n != 1) exit 1; print entry }') || return 1
+    IFS=: read -r name _ number _ <<ENTRY
+$entry
+ENTRY
+    account_name "$name" || return 1
+    case $number in ''|0*|65535|*[!0-9]*) return 1;; esac
+    [ "$number" -le 4294967294 ] 2>/dev/null || return 1
+    printf '%s\n' "$entries" | awk -F: -v name="$name" -v id="$number" '
+        $1 == name { names++ } $3 == id { ids++ }
+        END { exit !(names == 1 && ids == 1) }' || return 1
+    [ "$entry" = "$(getent "$kind" "$name")" ] && [ "$entry" = "$(getent "$kind" "$number")" ] || return 1
+    printf '%s\n' "$entry"
+)
+execution_binding() (
+    case $run_name in root|pi-hydra|pi-hydra-link) return 1;; esac
+    pw=$(local_entry passwd "$run_name") || return 1
+    IFS=: read -r _ _ uid gid _ home _ <<ENTRY
+$pw
+ENTRY
+    group=$(local_entry group "$gid") || return 1
+    case $home in /*) :;; *) return 1;; esac
+    [ "$home" != / ] && [ "$home" = "$(readlink -e -- "$home")" ] && [ -d "$home" ] &&
+        [ "$(stat -c %u -- "$home")" = "$uid" ] || return 1
+    for reserved in "$bin" "$linkhome" "$workhome" "$unitdir" "$rundir"; do
+        # No alias to, descendant of, or ancestor containing managed state.
+        case "$home/" in "$reserved/"*) return 1;; esac
+        case "$reserved/" in "$home/"*) return 1;; esac
+    done
+    printf '%s %s %s %s\n%s\n' "$run_name" "$uid" "$gid" "${group%%:*}" "$home"
+)
+check_execution_account() {
+    [ -n "$run_name" ] || return 0
+    binding=$(execution_binding) ||
+        fail 'Execution account must be a unique, local non-root user and group with an existing canonical home owned by the user. Check the retained account before retrying.'
+    if [ "$managed" = yes ] && [ "$binding" != "$run_binding" ]; then
+        fail 'Execution account, primary group or home changed; restore the retained binding before retrying.'
+    fi
+    run_binding=$binding
+    read -r _ run_uid run_gid _ <<BINDING
+$run_binding
+BINDING
+    [ "$run_uid" != "$link_uid" ] && [ "$run_gid" != "$link_gid" ] ||
+        fail 'The execution account must not share the link service UID or primary GID.'
+}
 read_accounts() {
-    link_gid=$(account_id pi-hydra-link "$linkhome" group) && link_uid=$(account_id pi-hydra-link "$linkhome" passwd) &&
-        work_gid=$(account_id pi-hydra "$workhome" group) && work_uid=$(account_id pi-hydra "$workhome" passwd) ||
+    link_gid=$(account_id pi-hydra-link "$linkhome" group) && link_uid=$(account_id pi-hydra-link "$linkhome" passwd) ||
         fail 'Reserved Hydra account/group is unmanaged or has changed; nothing was adopted.'
+    work_gid=- work_uid=-
+    if [ -z "$run_name" ]; then
+        work_gid=$(account_id pi-hydra "$workhome" group) && work_uid=$(account_id pi-hydra "$workhome" passwd) ||
+            fail 'Reserved Hydra account/group is unmanaged or has changed; nothing was adopted.'
+    fi
     [ "$link_uid" = - ] || [ "$link_uid" != "$work_uid" ] || fail 'Hydra services must have separate users.'
     [ "$link_gid" = - ] || [ "$link_gid" != "$work_gid" ] || fail 'Hydra services must have separate groups.'
     account_ids="$link_uid $link_gid $work_uid $work_gid"
@@ -283,6 +408,12 @@ if [ -x /usr/sbin/nologin ]; then nologin=/usr/sbin/nologin
 elif [ -x /sbin/nologin ]; then nologin=/sbin/nologin
 else fail 'Required non-login shell not found.'; fi
 read_accounts
+check_execution_account
+if [ -n "$run_name" ]; then
+    case $action in
+        pair|upgrade) custom_unit "$env_service" render >/dev/null || fail 'A selected account requires a matching newer Hydra archive.';;
+    esac
+fi
 if exists "$bin/.accounts"; then
     private_file "$bin/.accounts" && [ "$(cat "$bin/.accounts")" = "$account_ids" ] || fail 'Hydra account IDs changed; retained homes were not touched.'
 else
@@ -294,7 +425,7 @@ for dir in "$linkhome" "$workhome"; do
         [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u %g %a' -- "$dir")" = "$ids 700" ] || fail "Unsafe Hydra home: $dir"
     fi
 done
-if [ "$link_uid" = - ] || [ "$work_uid" = - ]; then
+if [ "$link_uid" = - ] || { [ -z "$run_name" ] && [ "$work_uid" = - ]; }; then
     for cmd in groupadd useradd; do command -v "$cmd" >/dev/null || fail "Required command not found: $cmd"; done
 fi
 if exists "$socket"; then
@@ -398,7 +529,7 @@ if exists "$bin/.submitted"; then
     submitted=1
 fi
 if [ "$current" != - ]; then
-    [ -d "$linkhome" ] && [ -d "$workhome" ] && [ "$submitted" = 1 ] || fail 'Active deployment is missing retained Hydra state.'
+    [ -d "$linkhome" ] && { [ -n "$run_name" ] || [ -d "$workhome" ]; } && [ "$submitted" = 1 ] || fail 'Active deployment is missing retained Hydra state.'
 fi
 if [ "$managed" = yes ] && [ -d "$linkhome" ]; then
     if [ "$submitted" = 0 ]; then state_mode=optional; else state_mode=required; fi
@@ -497,7 +628,7 @@ cleanup() {
         if ! restore; then printf '%s\n' 'Hydra: automatic recovery incomplete. Retry maintenance with the verified installer.' >&2; status=1; fi
     fi
     if [ -n "$init_dir" ] && [ -d "$init_dir" ]; then
-        rm -f -- "$init_dir/.managed" "$init_dir/.parent"
+        rm -f -- "$init_dir/.managed" "$init_dir/.parent" "$init_dir/.run-account"
         rm -d -- "$init_dir"
     fi
     exit "$status"
@@ -525,7 +656,13 @@ fi
 
 same_bundle() {
     [ "$current" != - ] || return 1
-    for sb in $release_files; do cmp -s -- "$sb" "$bin/$current/$sb" || return 1; done
+    for sb in $release_files; do
+        if [ -n "$run_name" ] && [ "$sb" = "$env_service" ]; then
+            custom_unit "$sb" render | cmp -s -- - "$bin/$current/$sb" || return 1
+        else
+            cmp -s -- "$sb" "$bin/$current/$sb" || return 1
+        fi
+    done
 }
 create_account() {
     if [ "$3" = - ]; then groupadd --system "$1"; fi
@@ -553,7 +690,12 @@ make_release() (
     newdir=$(mktemp -d "$bin/release.XXXXXXXXXX") || return 1
     for f in $release_files; do
         case $f in pi-env|pi-roam-hydra|run-env) mode=755;; *) mode=644;; esac
-        install -m "$mode" -- "$f" "$newdir/$f" && sync "$newdir/$f" || return 1
+        if [ -n "$run_name" ] && [ "$f" = "$env_service" ]; then
+            custom_unit "$f" render > "$newdir/$f" && chmod "$mode" -- "$newdir/$f" || return 1
+        else
+            install -m "$mode" -- "$f" "$newdir/$f" || return 1
+        fi
+        sync "$newdir/$f" || return 1
     done
     chmod 755 -- "$newdir" && sync "$newdir" "$bin" && printf '%s\n' "${newdir##*/}"
 )
@@ -585,7 +727,13 @@ case $action in
         if [ "$current" != - ] && ! same_bundle; then fail 'A different Hydra release is installed. Run upgrade from the verified bundle first.'; fi
         if [ "$managed" = no ]; then
             init_dir=$(mktemp -d "$bindir/.pi-hydra.XXXXXXXXXX")
-            printf '%s\n' hydra-install-v1 > "$init_dir/.managed"
+            if [ -n "$run_name" ]; then
+                printf '%s\n' "$run_binding" > "$init_dir/.run-account"
+                sync "$init_dir/.run-account"
+                printf '%s\n' hydra-install-v2 > "$init_dir/.managed"
+            else
+                printf '%s\n' hydra-install-v1 > "$init_dir/.managed"
+            fi
             printf '%s\n' "$pairing" > "$init_dir/.parent"
             chmod 755 -- "$init_dir"
             sync "$init_dir/.managed" "$init_dir/.parent" "$init_dir"
@@ -596,11 +744,12 @@ case $action in
             saved_parent=$pairing
         fi
         create_account pi-hydra-link "$linkhome" "$link_gid" "$link_uid"
-        create_account pi-hydra "$workhome" "$work_gid" "$work_uid"
+        if [ -z "$run_name" ]; then create_account pi-hydra "$workhome" "$work_gid" "$work_uid"; fi
         read_accounts
+        check_execution_account
         if ! exists "$bin/.accounts"; then write_metadata .accounts "$account_ids"; fi
         if ! exists "$linkhome"; then create_home "$linkhome" pi-hydra-link; fi
-        if ! exists "$workhome"; then create_home "$workhome" pi-hydra; fi
+        if [ -z "$run_name" ] && ! exists "$workhome"; then create_home "$workhome" pi-hydra; fi
         if link_exists parent; then :
         else
             [ "$?" = 1 ] || fail 'Could not inspect the Hydra parent file.'
