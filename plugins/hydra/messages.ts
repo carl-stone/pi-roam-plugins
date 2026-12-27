@@ -26,6 +26,9 @@ export const messages = hydraPlugin.messages({
 		noMatches: "No matching machines.",
 		matches: (shown: string, total: string) => `${shown} of ${total}`,
 		historyWindow: "History window",
+		defaultHistoryWindow: "Default chart window",
+		historyRetention:
+			"Hydra keeps up to seven days of chart history across restarts. This setting changes the view, not stored data.",
 		irohHistory: (minutes: string) => `Iroh · ${minutes} min averages`,
 		now: "Latest",
 		peak: "Peak",

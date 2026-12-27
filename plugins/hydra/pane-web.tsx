@@ -13,6 +13,7 @@ import {
 	ErrorLine,
 	pageHold,
 	RowList,
+	RowNote,
 	useAction,
 	useCommand,
 	useEvents,
@@ -115,10 +116,10 @@ function HydraPreferences() {
 					onChange={(next) => void paneAction.run((ctx) => setEnabled(next, ctx))}
 				/>
 				<ValueRow
-					label={t("timeframe")}
+					label={t("defaultHistoryWindow")}
 					value={
 						<SegmentedControl.Root<RefreshScale>
-							aria-label={t("timeframe")}
+							aria-label={t("defaultHistoryWindow")}
 							density="compact"
 							disabled={timeframeAction.pending}
 							value={[timeframe]}
@@ -134,6 +135,7 @@ function HydraPreferences() {
 						</SegmentedControl.Root>
 					}
 				/>
+				<RowNote>{t("historyRetention")}</RowNote>
 			</RowList>
 			<ErrorLine text={paneAction.error ?? timeframeAction.error} />
 		</>

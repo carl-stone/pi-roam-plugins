@@ -30,7 +30,7 @@ it("lets an agent read the provisioning skill and open the pane before pairing",
 	try {
 		const preferences = (await server.host.registry(Preferences, context)).value;
 		assert.equal(preferences.get(HydraPanePreference.name)?.value.default, true);
-		assert.equal(preferences.get(HydraTimeframePreference.name)?.value.default, "day");
+		assert.equal(preferences.get(HydraTimeframePreference.name)?.value.default, "hour");
 
 		const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES, builtInPlugin("docs")] }, context);
 		try {

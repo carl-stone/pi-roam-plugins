@@ -13,7 +13,7 @@ export const HydraPanePreference = hydraPlugin.preference<boolean>(HYDRA_PANE_KE
 export const HydraTimeframePreference = hydraPlugin.preference<RefreshScale>("default-timeframe", {
 	version: 1,
 	schema: oneOf(...REFRESH_SCALES),
-	default: "day",
+	default: "hour",
 });
 
 // A live request, not a saved layout change or confirmation of closure.
