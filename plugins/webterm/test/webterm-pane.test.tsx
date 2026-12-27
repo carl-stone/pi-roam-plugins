@@ -1,17 +1,27 @@
 // catalogue-test: preferences
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid } from "@earendil-works/pi-roam/v1";
+import {
+	allow,
+	constant,
+	BACKGROUND_CONTEXT as context,
+	deny,
+	type FolderPath,
+	invalid,
+	type Static,
+} from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
-import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import { Machine, type MachineRow, Machines } from "@earendil-works/pi-roam/v1/environments";
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
-import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
+import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
+import { DESKTOP, ids, PHONE, ROOT_CONVERSATION, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceSections } from "@earendil-works/pi-roam/v1/web/preferences";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
-import { fixturePage } from "../../../shared/test/component.ts";
+import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	WebtermBidiPreference,
 	WebtermFontSizePreference,
@@ -27,6 +37,17 @@ import { terminalFixture } from "./terminal-fixture.ts";
 const pi = ids.workspace("pi");
 const testSession = ids.session("webterm-demo");
 const testMachine = ids.thing("dev-host", Machine);
+const remoteMachine = ids.thing("remote-host", Machine);
+const readOnlyMachine = ids.thing("read-only-host", Machine);
+const offlineMachine = ids.thing("offline-host", Machine);
+const agent = ids.thing("agent", AgentKind);
+const workingFolder = "/work/this-session" as FolderPath;
+const choices = [
+	{ machine: testMachine, name: "This device", access: "use", status: "ready" },
+	{ machine: remoteMachine, name: "Remote host", access: "use", status: "ready" },
+	{ machine: readOnlyMachine, name: "Watch host", access: "read", status: "ready" },
+	{ machine: offlineMachine, name: "Offline host", access: "use", status: "unavailable" },
+].map((row) => ({ ...row, sortName: row.name.toLowerCase(), agentsWork: true })) as Static<typeof MachineRow>[];
 const EMPTY_PIECE: readonly string[] = [];
 const NOOP = () => {};
 
@@ -34,7 +55,7 @@ function PaneHarness() {
 	const [piece, setPiece] = useState(EMPTY_PIECE);
 	const route = useHostedRoute(webtermRoute, piece, setPiece);
 	return (
-		<div style={{ width: "680px", height: "420px", display: "flex" }}>
+		<div style={{ width: "min(680px, 100vw)", height: "420px", display: "flex" }}>
 			<span data-icon-probe="">
 				<WebtermIcon size={20} />
 				<WebtermIcon aria-label="Webterm tile" size={48} />
@@ -74,22 +95,42 @@ async function openWebtermPane(
 		failFirstAttach = false,
 		secondAttach,
 		allowOpen = false,
+		refuseFirstOpen = false,
+		viewport,
 	}: {
 		rows?: WebtermSummary[];
 		access?: "use" | "read";
 		failFirstAttach?: boolean;
 		secondAttach?: Promise<void>;
 		allowOpen?: boolean;
+		refuseFirstOpen?: boolean;
+		viewport?: Viewport;
 	} = {},
 ) {
 	const received: { method: string; args: unknown }[] = [];
+	const machines = standInValue({
+		rows: access === "read" ? choices.filter((row) => row.access === "read") : choices,
+		moreAfter: false,
+	});
+	const refused = async () => {
+		throw invalid("args", "Unexpected conversation change");
+	};
+	const emptyList = constant({ rows: [], moreAfter: false });
 	const page = await fixturePage(
 		{
+			...(viewport ? { viewport } : {}),
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
 				name: "Root",
-				children: [{ workspace: testSession, kind: ids.kind("pi.sessions.session"), name: "Webterm demo" }],
+				children: [
+					{
+						workspace: testSession,
+						kind: ids.kind("pi.sessions.session"),
+						name: "Webterm demo",
+						things: [{ thing: agent, kind: AgentKind.name, name: "Agent", ticks: ["read"] }],
+					},
+				],
 			},
 			preferences: [
 				[WebtermPanePreference, true],
@@ -99,8 +140,32 @@ async function openWebtermPane(
 			],
 			serve: [
 				sendStandIn(testSession),
+				standIn(AgentKind, () => ({
+					main: constant(ROOT_CONVERSATION),
+					location: constant({ machine: testMachine, folder: workingFolder }),
+					model: constant(null),
+					settings: emptyList,
+					conversations: emptyList,
+					subagents: emptyList,
+					archivedSubagents: emptyList,
+					moveLocation: refused,
+					setModel: refused,
+					setCompaction: refused,
+					setMain: refused,
+					addAgent: refused,
+					setTools: refused,
+					archiveAgent: refused,
+				})),
 				{
 					serve: (host) => {
+						host.serve(
+							Machines,
+							({ workspace }, _principal, _admitted, self) => {
+								assert.equal(workspace, testSession);
+								return { machines: machines.watch(self) };
+							},
+							{ admit: () => constant(allow({})) },
+						);
 						host.serve(PiKeys, () => ({ keys: constant({}), admin: constant({}) }), {
 							admit: (_params, principal) =>
 								constant(
@@ -112,6 +177,7 @@ async function openWebtermPane(
 							(_params, _principal, _admitted, self) => {
 								const list = self.writable(rows);
 								let ticketCount = 0;
+								let openCount = 0;
 								const record = (method: string, args: unknown) => received.push({ method, args });
 								const unexpected = (method: string) => async (args: unknown) => {
 									record(method, args);
@@ -122,8 +188,21 @@ async function openWebtermPane(
 									openTerminal: async (args) => {
 										record("openTerminal", args);
 										if (!allowOpen) throw invalid("args", "Unexpected terminal open");
-										list.set([sampleSummary]);
-										return sampleSummary;
+										if (++openCount === 1 && refuseFirstOpen)
+											throw invalid("args", "Selected machine cannot be reached");
+										const created =
+											rows.length > 0
+												? {
+														...sampleSummary,
+														id: "wt_new",
+														windowNumber: 2,
+														machine: args.machine!,
+														title: "new shell",
+														bellCount: 0,
+													}
+												: sampleSummary;
+										list.set([...rows, created]);
+										return created;
 									},
 									mintAttachTicket: async (args) => {
 										record("mintAttachTicket", args);
@@ -154,6 +233,7 @@ async function openWebtermPane(
 				"things",
 				"chrome",
 				"commands",
+				"environments",
 				"preferences",
 				"sessions",
 				"transcript",
@@ -168,7 +248,7 @@ async function openWebtermPane(
 	);
 	test.after(() => page.close(context));
 	terminalFixture(test);
-	return { ...page, terminalCalls: () => received };
+	return { ...page, terminalCalls: () => received, machines };
 }
 
 function attachCall(takeover = false, terminal = sampleSummary.id) {
@@ -189,7 +269,7 @@ it("retains terminal switching, bell and progress badges, and the find field's f
 	assert.ok(document.querySelector("[data-webterm-bell]") !== null, "shows unread bell badge");
 	assert.equal(document.querySelector("[data-webterm-program-status]")?.textContent, "building 75%");
 	const list = within(screen.getByRole("complementary", { name: "Terminal windows" }));
-	list.getByRole("button", { name: "New Ghostty terminal" });
+	list.getByRole("button", { name: "New Ghostty terminal…" });
 	await list.findByRole("button", { name: "Send to Agent" });
 	const tab1 = list.getByRole("button", { name: /^1: cargo test/ });
 	const tab2 = list.getByRole("button", { name: "2: cargo test" });
@@ -371,7 +451,7 @@ it("retries a refused attach into read-only mode without issuing terminal comman
 	assert.ok(!retry.isConnected);
 	await screen.findByText("Watching only");
 	assert.equal(terminal.readOnly, true);
-	assert.ok(screen.queryByRole("button", { name: "New Ghostty terminal" }) === null);
+	assert.ok(screen.queryByRole("button", { name: "New Ghostty terminal…" }) === null);
 	assert.ok(document.querySelector("[data-webterm-pane] input[type=file]") === null);
 	assert.ok(document.querySelector("[data-webterm-keybar]") === null);
 
@@ -417,25 +497,97 @@ it("resumes without taking over, and takes over only on explicit activation", as
 	assert.deepEqual(page.errors, []);
 });
 
-it("opens one terminal with no startup command from the empty state and keeps focus in the pane", async (test) => {
+it("picks the session's working folder from New and keeps focus in the pane", async (test) => {
 	const page = await openWebtermPane(test, { rows: [], allowOpen: true });
 	const { screen, user } = page;
 	page.render(<PaneHarness />);
 
-	const open = await screen.findByRole("button", { name: "New" });
+	const open = await screen.findByRole("button", { name: "New…" });
 	assert.deepEqual(page.terminalCalls(), []);
 	open.focus();
 	await user.keyboard("{Enter}");
+	const folder = await screen.findByRole("option", { name: `This device · ${workingFolder}` });
+	assert.deepEqual(page.terminalCalls(), []);
+	await user.click(folder);
 	const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
 	assert.ok(document.activeElement === screen.getByRole("region", { name: "Terminal area" }));
 	assert.ok(!open.isConnected);
 	assert.equal(terminal.value, "");
 	assert.deepEqual(page.terminalCalls(), [
-		{ method: "openTerminal", args: { session: testSession, scheme: "light" } },
+		{
+			method: "openTerminal",
+			args: { session: testSession, machine: testMachine, cwd: workingFolder, scheme: "light" },
+		},
 		attachCall(),
 	]);
 	assert.deepEqual(page.errors, []);
 });
+
+for (const viewport of [PHONE, DESKTOP]) {
+	it(`keeps the native machine picker usable when switching themes at ${viewport.width}px`, async (test) => {
+		const page = await openWebtermPane(test, { viewport, allowOpen: true, refuseFirstOpen: true });
+		const { screen, user } = page;
+		page.render(<PaneHarness />);
+		const terminal = await screen.findByRole("textbox", { name: "Webterm input" });
+		const trigger = await screen.findByRole("button", { name: "New Ghostty terminal…" });
+		trigger.focus();
+		await user.keyboard("{Enter}");
+		const remote = await screen.findByRole("option", { name: "Remote host · ~" });
+		const search = screen.getByRole<HTMLInputElement>("combobox");
+		assert.ok(document.activeElement === search);
+		assert.ok(screen.queryByRole("option", { name: /Watch host/ }) === null);
+		assert.ok(screen.getByRole("option", { name: /Offline host/ }).matches('[aria-disabled="true"], :disabled'));
+		await user.type(search, "remote");
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			await waitFor(() => assert.equal(matchMedia("(prefers-color-scheme: dark)").matches, scheme === "dark"));
+			assert.ok(document.activeElement === search && search.value === "remote");
+			assert.ok(screen.getByRole("option", { name: "Remote host · ~" }) === remote);
+			const box = screen.getByRole("dialog").getBoundingClientRect();
+			assert.ok(box.left >= -1 && box.right <= viewport.width + 1, "picker fits the viewport");
+		}
+		page.machines.set({ rows: choices.filter((row) => row.machine !== remoteMachine), moreAfter: false });
+		await waitFor(() => assert.ok(!remote.isConnected, "a removed machine is no longer a choice"));
+		await user.keyboard("{Escape}");
+		await waitFor(() => assert.ok(document.activeElement === trigger));
+		assert.deepEqual(page.terminalCalls(), [attachCall()]);
+		assert.ok(terminal.isConnected);
+
+		page.machines.set({ rows: choices, moreAfter: false });
+		await user.keyboard("{Enter}");
+		await user.click(await screen.findByRole("option", { name: "Remote host · ~" }));
+		assert.match((await screen.findByRole("alert")).textContent ?? "", /Selected machine cannot be reached/);
+		assert.ok(terminal.isConnected, "a refusal leaves the existing terminal attached");
+		await waitFor(() => assert.ok(document.activeElement === trigger));
+		const openCall = {
+			method: "openTerminal",
+			args: { session: testSession, machine: remoteMachine, scheme: "light" },
+		};
+		assert.deepEqual(page.terminalCalls(), [attachCall(), openCall]);
+
+		// The palette command enters the same picker and requires a separate target selection.
+		await user.keyboard("{Control>}k{/Control}");
+		await user.click(await screen.findByRole("option", { name: "New Ghostty terminal…" }));
+		await screen.findByRole("option", { name: "Remote host · ~" });
+		assert.deepEqual(page.terminalCalls(), [attachCall(), openCall]);
+		await user.type(screen.getByRole("combobox"), "remote");
+		await user.keyboard("{ArrowDown}{Enter}");
+		if (viewport.phone) {
+			await screen.findByRole("option", { name: "2: new shell", selected: true });
+			screen.getByRole("option", { name: "1: cargo test", selected: false });
+		} else {
+			await screen.findByRole("button", { name: "2: new shell", current: true });
+			screen.getByRole("button", { name: /^1: cargo test/, current: false });
+		}
+		await waitFor(() =>
+			assert.deepEqual(page.terminalCalls(), [attachCall(), openCall, openCall, attachCall(false, "wt_new")]),
+		);
+		assert.ok(
+			!page.log.calls.some(({ contract, method }) => contract === AgentKind.name && method === "moveLocation"),
+		);
+		assert.deepEqual(page.errors, []);
+	});
+}
 
 function WebtermSettings() {
 	const Section = useRegistry(PreferenceSections)?.find(({ name }) => name === "webterm")?.component;

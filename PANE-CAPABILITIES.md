@@ -36,7 +36,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [Themes](plugins/themes/) | No pane | No pane | `rcarmo__themes__catalog__list` reads the catalogue. Personal appearance settings stay local to the person. |
 | [Usage](plugins/usage/) | `rcarmo__usage__pane__open` | `rcarmo__usage__pane__close` | Current report or an individual chart’s aggregate, with window and scope. No instance names, routes or individual events. |
 | [Viewer](plugins/viewer/) | `rcarmo__viewer__view__open` | `rcarmo__viewer__view__close` | Path, machine and preview type. No directory listing, file contents or preview link. Target by slot. |
-| [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Send to Agent in the window controls previews a window reference and an optional selection from fully visible rows. No automatic scrollback. The separate `terminal__open` and `terminal__close` tools start and stop shells. |
+| [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Send to Agent in the window controls previews a window reference and an optional selection from fully visible rows. No automatic scrollback. New picks an admitted machine’s home or the conversation’s working folder without moving it. The separate `terminal__open` and `terminal__close` tools start and stop shells. |
 
 ## Extend the catalogue
 

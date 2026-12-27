@@ -13,15 +13,27 @@ import {
 	ArrowUpwardIcon,
 	CloseIcon,
 	ErrorLine,
+	useAction,
 	useCommand,
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
+import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import type { SearchResults } from "ghostty-web";
-import { type ChangeEvent, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState } from "react";
+import {
+	type ChangeEvent,
+	useCallback,
+	useEffect,
+	useEffectEvent,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
@@ -35,8 +47,14 @@ import {
 	type WebtermSummary,
 	type WebtermUploadFile,
 } from "./contract.ts";
-import { type MountedWebtermHandle, mountGhosttySession, type SearchDirection } from "./ghostty-client.ts";
+import {
+	isDarkTerminal,
+	type MountedWebtermHandle,
+	mountGhosttySession,
+	type SearchDirection,
+} from "./ghostty-client.ts";
 import { messages } from "./messages.ts";
+import { NewTerminalPlaces, type TerminalTarget } from "./new-terminal.tsx";
 import { TerminalDriverCoordinator } from "./viewer-handoff.ts";
 import {
 	CloseWebtermTerminalCommand,
@@ -103,11 +121,13 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 	const [rendererPref] = usePreference(WebtermRendererPreference);
 	const [bidiPref] = usePreference(WebtermBidiPreference);
 
-	const where = useConversationLocation(session, conversation);
-	const convLoc = where.kind === "ready" ? where.chosen : null;
-
 	const hold = useHeld(WebtermService, { session }, TERMINALS_STATE);
-	const svc = hold.kind === "ready" ? hold.held.plain : undefined;
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	const svc = held?.plain;
+	const { pending: opening, error: openError, run: runOpen } = useAction(held);
+	const machines = useMachines(session);
+	const openMenu = useOpenCommandMenu();
+	const offersNew = svc && openMenu && machines.kind === "ready" && machines.rows.some((row) => row.access === "use");
 	const sessionTerminals = hold.kind === "ready" ? hold.held.data.terminals : [];
 
 	const activeTerminal = useMemo<WebtermSummary | undefined>(() => {
@@ -296,28 +316,33 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 		handleRef.current?.setFontSize(fontSize);
 	}, [fontSize]);
 
-	const handleOpenNew = useCallback(async () => {
-		if (!svc) return;
-		try {
-			setErrorText(undefined);
-			const isDark =
-				typeof window !== "undefined" &&
-				typeof window.matchMedia === "function" &&
-				window.matchMedia("(prefers-color-scheme: dark)").matches;
-			const created = await svc.openTerminal(
-				{
-					session,
-					...(convLoc?.machine ? { machine: convLoc.machine } : {}),
-					...(convLoc?.folder ? { cwd: convLoc.folder } : {}),
-					scheme: isDark ? "dark" : "light",
-				},
-				BACKGROUND_CONTEXT,
-			);
-			route.go(created.id);
-		} catch (err) {
-			setErrorText(err instanceof Error ? err.message : String(err));
+	// A late open should not switch windows after the person navigated or left the pane.
+	const visit = useRef<object>(undefined);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new visit on a route change
+	useLayoutEffect(() => {
+		visit.current = {};
+		return () => {
+			visit.current = undefined;
+		};
+	}, [route.value, session, conversation]);
+
+	const handleOpenNew = async (target: TerminalTarget) => {
+		const from = visit.current;
+		if (!svc || !from) return;
+		const scheme = isDarkTerminal(rootRef.current ?? document.documentElement) ? "dark" : "light";
+		const opened = await runOpen((ctx) => svc.openTerminal({ session, ...target, scheme }, ctx));
+		if (opened.kind === "done" && visit.current === from) {
+			const body = bodyRef.current;
+			const focused = document.activeElement;
+			if (!activeTerminal && (focused?.matches("[data-webterm-empty-open]") || focused === document.body))
+				body?.focus({ preventScroll: true });
+			route.go(opened.value.id);
 		}
-	}, [svc, session, convLoc?.machine, convLoc?.folder, route]);
+	};
+	const newPlaces = () => <NewTerminalPlaces conversation={conversation} open={handleOpenNew} session={session} />;
+	const showNewPlaces = () => {
+		if (!opening) openMenu?.({ title: t("commandNewTerminal"), page: newPlaces() });
+	};
 
 	const handleCloseActive = useCallback(async () => {
 		if (!svc || !activeTerminal) return;
@@ -404,7 +429,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 	};
 
 	// Register command-palette & keyboard actions while Webterm is mounted.
-	useCommand(NewWebtermCommand, svc ? () => void handleOpenNew() : undefined);
+	useCommand(NewWebtermCommand, offersNew && !opening ? () => ({ page: newPlaces() }) : undefined);
 	useCommand(FindInWebtermCommand, activeTerminal ? openSearchBar : undefined);
 	useCommand(
 		PrevWebtermPromptCommand,
@@ -663,6 +688,11 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 				</div>
 			) : null}
 
+			{openError ? (
+				<div className="rcarmo-webterm-notice">
+					<ErrorLine text={openError} />
+				</div>
+			) : null}
 			{errorText ? (
 				<div className="rcarmo-webterm-notice">
 					<ErrorLine text={errorText} />
@@ -686,13 +716,15 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 					<aside aria-label={t("terminalWindows")} className="rcarmo-webterm-list" data-webterm-list="">
 						<div className="rcarmo-webterm-list-head">
 							<div className="rcarmo-webterm-terminal-actions">
-								{accessMode === "use" ? (
+								{offersNew ? (
 									<IconButton
+										aria-haspopup="dialog"
 										aria-label={t("commandNewTerminal")}
+										aria-disabled={opening}
 										data-webterm-new=""
 										density="compact"
 										hierarchy="tertiary"
-										onClick={() => void handleOpenNew()}
+										onClick={showNewPlaces}
 										title={t("commandNewTerminal")}
 									>
 										<AddIcon />
@@ -793,15 +825,14 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 						<div className="rcarmo-webterm-empty" data-webterm-empty="">
 							<strong>{t("emptyHeading")}</strong>
 							<p>{t("emptyDetail")}</p>
-							{accessMode === "use" ? (
+							{offersNew ? (
 								<Button
+									aria-haspopup="dialog"
 									data-webterm-empty-open=""
 									density="compact"
 									iconStart={<AddIcon />}
-									onClick={(event) => {
-										focusTerminalArea(event.currentTarget);
-										void handleOpenNew();
-									}}
+									onClick={showNewPlaces}
+									pending={opening}
 								>
 									{t("newButton")}
 								</Button>
