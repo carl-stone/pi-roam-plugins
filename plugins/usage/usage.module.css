@@ -18,6 +18,15 @@
 	padding: var(--semantic-dimension-space-padding-medium, 12px);
 }
 
+/* Announce explicit refreshes without adding a row above the displayed charts. */
+.refreshAnnouncement {
+	position: absolute;
+	inline-size: 1px;
+	block-size: 1px;
+	clip-path: inset(50%);
+	overflow: hidden;
+}
+
 .report:empty {
 	display: none;
 }
