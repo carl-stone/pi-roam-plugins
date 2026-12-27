@@ -40,7 +40,7 @@ export interface MountedWebtermHandle {
 	visibleSelection(): string | null;
 	scrollToPrompt(older: boolean): boolean;
 	pasteText(text: string): void;
-	sendRaw(text: string): void;
+	sendRaw(text: string): boolean;
 	setFontSize(size: WebtermFontSize): void;
 	focus(): void;
 	dispose(): void;
@@ -289,9 +289,7 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			pasteText(text) {
 				if (access === "use") fallbackInput.value += text;
 			},
-			sendRaw(text) {
-				if (access === "use") fallbackInput.value += text;
-			},
+			sendRaw: () => false,
 			setFontSize() {},
 			focus() {
 				if (access === "use") fallbackInput.focus();
@@ -476,8 +474,13 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			terminal.paste(text);
 		},
 		sendRaw(text) {
-			if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
-			ws.send(JSON.stringify(["stdin", text]));
+			if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return false;
+			try {
+				ws.send(JSON.stringify(["stdin", text]));
+				return true;
+			} catch {
+				return false;
+			}
 		},
 		setFontSize(size) {
 			terminal.options.fontSize = size;

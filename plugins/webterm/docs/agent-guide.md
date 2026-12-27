@@ -22,4 +22,4 @@ Ghostty keeps at most 12 ended windows per session. Older ended windows disappea
 
 ## Upload files
 
-File upload is a person-only Ghostty action. Use **Upload files to Ghostty…**, drop files or paste an image into a running terminal with Use on its machine. A batch can contain up to eight files, 16 MiB per file and 32 MiB in total. It saves files under that session’s uploads folder on the terminal’s machine. POSIX receives quoted paths without `Enter`. On Windows the person can choose **Copy quoted paths** for PowerShell; Ghostty sends no input.
+File upload is a person-only Ghostty action. Use **Upload files to Ghostty…**, drop files or paste an image into a running terminal with Use on its machine. A batch can contain up to eight files, 16 MiB per file and 32 MiB in total. It saves files under that session’s uploads folder on the terminal’s machine. Only the same connected POSIX driver inserts quoted paths, without `Enter`. Disconnecting or switching windows cancels the pane’s upload request. On Windows the person can choose **Copy quoted paths** for PowerShell; Ghostty sends no input.

@@ -296,16 +296,14 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 					await assert.rejects(readdir(uploadDir), { code: "ENOENT" });
 					assert.equal(input.length, inputBefore);
 					const saved = await service.uploadFiles({ session, terminal: opened.id, files: [notes] }, call);
-					assert.equal(saved.inserted, true);
+					assert.equal(saved.inserted, false);
+					assert.equal(saved.pasteAllowed, true);
 					const [target] = saved.paths;
 					assert.ok(target);
 					assert.equal(relative(uploadDir, dirname(target)), "");
 					assert.equal(await readFile(target, "utf8"), "hi");
-					assert.deepEqual(
-						input.slice(inputBefore),
-						[`'${target}'`],
-						"only the quoted path is sent, with no Enter",
-					);
+					assert.equal(saved.quotedText, `'${target}'`);
+					assert.equal(input.length, inputBefore, "upload RPC must not write directly to the shell");
 
 					// Run the same service a pane pick calls, including a different target with an explicit folder.
 					const chosen = await service.openTerminal({ session, machine: other.machine, cwd: selected }, call);

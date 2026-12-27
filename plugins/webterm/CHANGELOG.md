@@ -4,6 +4,7 @@
 
 - Disconnect the terminal when session or machine access is lost or can no longer be checked. Watching a terminal leaves the active driver in control.
 - If a requested window disappears, wait for a new selection instead of switching to another shell.
+- Send quick keys and uploaded POSIX paths through the attached driver. Cancel an upload if its pane moves or loses its connection.
 
 ## [0.1.10] - 2026-12-27
 

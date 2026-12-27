@@ -588,11 +588,15 @@ export default defineFacet((host, self) => {
 					if (!managed.running) throw invalid("args", "Webterm uploads require a running terminal.");
 
 					const paths = await saveWebtermUploads(machineHost, session, files, callCtx);
+					const current = await machineAnswer(things, session, managed.machine, caller, callCtx);
+					checkMachine(managed.machine, caller, current);
+					callCtx.abortSignal?.throwIfAborted();
+					if (sessions.get(session)?.get(terminal) !== managed || !managed.running) {
+						throw invalid("args", "The terminal changed during the upload.");
+					}
 					const quotedText = quoteWebtermUploadPaths(paths, machineHost.platform);
-					// The Windows connector may start a different shell; never inject PowerShell syntax into it.
-					const inserted = managed.running && machineHost.platform === "posix";
-					if (inserted) managed.write(new TextEncoder().encode(quotedText));
-					return { paths, quotedText, inserted };
+					// Only the current driver's authorized socket may insert text into its shell.
+					return { paths, quotedText, inserted: false, pasteAllowed: machineHost.platform === "posix" };
 				},
 
 				closeTerminal: async ({ session, terminal }, callCtx) => {

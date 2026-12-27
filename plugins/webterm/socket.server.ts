@@ -3,6 +3,7 @@ import {
 	type Caller,
 	type Ctx,
 	callerKeyOf,
+	type NativeWatchable,
 	type PiRoamPrincipal,
 	type SessionId,
 	sleep,
@@ -11,7 +12,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineId } from "@earendil-works/pi-roam/v1/environments";
-import { abortWhenLost, Gives, SessionAccess, type WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
+import { Gives, SessionAccess, type WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
 import { machineAccess } from "@earendil-works/pi-roam/v1/server/environments";
 import type { RetainedByteRing } from "./contract.ts";
 
@@ -85,6 +86,15 @@ export async function attachTerminalSocket(
 		// Read the source, not the last delivered watch callback: delivery is asynchronous.
 		return () => permits(source.value);
 	};
+	const followLive = async <T extends { readonly kind: string }>(source: NativeWatchable<T>) => {
+		const watch = await source.watch(ctx);
+		void watch.closed.then(revoke, revoke);
+		watch.start(async (change) => {
+			if (change.kind === "failed" || change.value.kind !== "live") revoke();
+		});
+		if (watch.value.kind !== "live") revoke();
+		ctx.abortSignal?.throwIfAborted();
+	};
 	let permitted: () => boolean = () => false;
 	function allowed() {
 		try {
@@ -134,18 +144,19 @@ export async function attachTerminalSocket(
 			caller.kind === "person"
 				? await awaitWithContext(root.get(SessionAccess, { session, callerKey }), ctx)
 				: undefined;
-		if (sessionRef) abortWhenLost(sessionRef, "answer", lost, ctx);
 		const readSession = sessionRef
 			? await follow(sessionRef.answer, (answer) => answer?.ticks.includes("read") === true)
 			: () => caller.kind === "server" || (caller.kind === "agent" && caller.session === session);
+		if (sessionRef) await followLive(sessionRef.state);
 		const machines = await awaitWithContext(root.get(Gives, { workspace: session, callerKey }), ctx);
-		abortWhenLost(machines, "answers", lost, ctx);
 		const readMachine = await follow(machines.answers, (answers) => {
 			const answer = answers[terminal.machine];
 			const live = machineAccess(caller, answer?.implements === Machine.name ? answer : undefined);
 			// Never promote a read ticket. A lost Use grant requires a fresh, read-only attach.
 			return live === "use" || (access === "read" && live === "read");
 		});
+		// A reference can leave live without changing the last delivered member value.
+		await followLive(machines.state);
 		permitted = () =>
 			(!sessionRef || sessionRef.state.value.kind === "live") &&
 			machines.state.value.kind === "live" &&

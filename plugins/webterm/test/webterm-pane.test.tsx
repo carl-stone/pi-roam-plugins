@@ -98,6 +98,10 @@ async function openWebtermPane(
 		stream,
 		allowOpen = false,
 		allowUpload = false,
+		pastePaths = false,
+		uploadDelay,
+		uploadAborted,
+		socketInputs,
 		refuseFirstOpen = false,
 		viewport,
 	}: {
@@ -108,6 +112,10 @@ async function openWebtermPane(
 		stream?: Promise<void>;
 		allowOpen?: boolean;
 		allowUpload?: boolean;
+		pastePaths?: boolean;
+		uploadDelay?: Promise<void>;
+		uploadAborted?: () => void;
+		socketInputs?: string[];
 		refuseFirstOpen?: boolean;
 		viewport?: Viewport;
 	} = {},
@@ -225,13 +233,23 @@ async function openWebtermPane(
 									sendInput: unexpected("sendInput"),
 									readOutput: unexpected("readOutput"),
 									exportCapture: unexpected("exportCapture"),
-									uploadFiles: async (args) => {
+									uploadFiles: async (args, ctx) => {
 										record("uploadFiles", args);
 										if (!allowUpload) throw invalid("args", "Unexpected file upload");
+										if (uploadAborted)
+											ctx.abortSignal?.addEventListener("abort", uploadAborted, { once: true });
+										await uploadDelay;
 										return {
 											paths: ["C:\\Demo files\\notes.txt"],
 											quotedText: "'C:\\Demo files\\notes.txt'",
 											inserted: false,
+											...(pastePaths
+												? {
+														paths: ["/fixture/notes.txt"],
+														quotedText: "'/fixture/notes.txt'",
+														pasteAllowed: true,
+													}
+												: {}),
 										};
 									},
 									closeTerminal: unexpected("closeTerminal"),
@@ -260,7 +278,7 @@ async function openWebtermPane(
 		context,
 	);
 	test.after(() => page.close(context));
-	terminalFixture(test, access, stream);
+	terminalFixture(test, access, stream, socketInputs);
 	return { ...page, terminalCalls: () => received, machines, list };
 }
 
@@ -881,3 +899,56 @@ for (const viewport of [PHONE, DESKTOP]) {
 		assert.deepEqual(page.errors, []);
 	});
 }
+
+it("routes quick keys over the driver socket and cancels an already dispatched upload on detach", async (test) => {
+	const socketInputs: string[] = [];
+	const uploadDelay = Promise.withResolvers<void>();
+	let aborted = false;
+	const page = await openWebtermPane(test, {
+		allowUpload: true,
+		viewport: PHONE,
+		socketInputs,
+		uploadDelay: uploadDelay.promise,
+		uploadAborted: () => {
+			aborted = true;
+		},
+	});
+	test.after(() => uploadDelay.resolve());
+	page.render(<PaneHarness />);
+	await page.screen.findByRole("textbox", { name: "Webterm input" });
+	const key = await waitFor(() => {
+		const button = document.querySelector<HTMLElement>("[data-webterm-key='C-c']");
+		assert.ok(button);
+		return button;
+	});
+	await page.user.click(key);
+	assert.deepEqual(socketInputs, ["\u0003"]);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
+	const input = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
+	assert.ok(input);
+	try {
+		fireEvent.change(input, { target: { files: [new File(["hi"], "notes.txt")] } });
+		await waitFor(() => assert.equal(page.terminalCalls().at(-1)?.method, "uploadFiles"));
+		page.list.set([]);
+		await waitFor(() => assert.equal(aborted, true));
+	} finally {
+		uploadDelay.resolve();
+	}
+	assert.deepEqual(socketInputs, ["\u0003"]);
+	assert.ok(page.screen.queryByRole("button", { name: "Copy quoted paths" }) === null);
+});
+
+it("pastes POSIX upload paths through the driver socket without Enter", async (test) => {
+	const socketInputs: string[] = [];
+	const page = await openWebtermPane(test, { allowUpload: true, pastePaths: true, socketInputs });
+	page.render(<PaneHarness />);
+	await page.screen.findByRole("textbox", { name: "Webterm input" });
+	const input = await waitFor(() => {
+		const field = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
+		assert.ok(field);
+		return field;
+	});
+	fireEvent.change(input, { target: { files: [new File(["hi"], "notes.txt")] } });
+	await waitFor(() => assert.deepEqual(socketInputs, ["'/fixture/notes.txt'"]));
+	assert.ok(page.screen.queryByRole("button", { name: "Copy quoted paths" }) === null);
+});

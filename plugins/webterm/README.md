@@ -34,7 +34,7 @@ A 🔔 beside a window marks an unread bell. Select the window to clear it. Webt
 
 Drop files onto a running terminal, paste an image or choose **Upload files to Ghostty…**. Each batch can contain up to eight files, 16 MiB per file and 32 MiB in total. Webterm checks the full batch before creating the session folder or writing any file under `<uploads>/<session>/` on the terminal’s machine.
 
-On POSIX, Webterm inserts the quoted paths without pressing `Enter`. On Windows, choose **Copy quoted paths** and paste into a PowerShell command after reviewing it. Ghostty may be running another shell, so it leaves the terminal input untouched on Windows.
+On POSIX, the same connected driver inserts the quoted paths without pressing `Enter`. If that pane disconnects or changes windows during an upload, Webterm cancels it where possible and never pastes into a different shell. On Windows, choose **Copy quoted paths** and paste into a PowerShell command after reviewing it. Ghostty may be running another shell, so it leaves the terminal input untouched on Windows.
 
 ## Export terminal output
 

@@ -5,7 +5,6 @@ import {
 	BACKGROUND_CONTEXT,
 	type Context,
 	type Ctx,
-	constant,
 	type PersonId,
 	type PiRoamPrincipal,
 } from "@earendil-works/pi-roam/v1";
@@ -17,21 +16,26 @@ import { type AttachedSocketPeer, type AttachTicket, attachTerminalSocket } from
 
 // Move the live value independently of listener delivery, as with a queued watch callback.
 function source<T>(value: T) {
-	const ended = Promise.withResolvers<void>();
+	const ended = Promise.withResolvers<{ readonly kind: "ended" }>();
+	const end = () => ended.resolve({ kind: "ended" });
 	let notify: (change: { kind: "value"; value: T } | { kind: "failed" }) => Promise<void>;
 	return {
 		value,
-		end: ended.resolve,
+		end,
 		async publish(next: T) {
 			this.value = next;
 			await notify({ kind: "value", value: next });
 		},
 		fail: () => notify({ kind: "failed" }),
 		async watch(ctx: Context) {
-			ctx.abortSignal?.addEventListener("abort", () => ended.resolve(), { once: true });
+			ctx.abortSignal?.addEventListener("abort", end, { once: true });
 			return {
 				value: this.value,
 				closed: ended.promise,
+				stop: async () => {
+					end();
+					return ended.promise;
+				},
 				start(fn: typeof notify) {
 					notify = fn;
 				},
@@ -46,20 +50,21 @@ const grants = (...ticks: string[]) => ({ [machine]: { implements: Machine.name,
 function fixture(access: "read" | "use", wait?: Promise<void>) {
 	const answer = source<{ ticks: string[] } | null>({ ticks: ["read"] });
 	const answers = source(grants(access));
-	const state = constant({ kind: "live" });
+	const sessionState = source({ kind: "live" });
+	const machineState = source({ kind: "live" });
 	const checking = Promise.withResolvers<void>();
 	const root = {
 		...BACKGROUND_CONTEXT,
 		async get(contract: unknown, params: unknown) {
 			if (contract === SessionAccess) {
 				assert.deepEqual(params, { session, callerKey: "person:viewer" });
-				return { state, answer };
+				return { state: sessionState, answer };
 			}
 			assert.equal(contract, Gives);
 			assert.deepEqual(params, { workspace: session, callerKey: "person:viewer" });
 			checking.resolve();
 			await wait;
-			return { state, answers };
+			return { state: machineState, answers };
 		},
 	} as unknown as Ctx<PiRoamPrincipal>;
 	const ready = Promise.withResolvers<void>();
@@ -124,6 +129,8 @@ function fixture(access: "read" | "use", wait?: Promise<void>) {
 		ready: ready.promise,
 		answer,
 		answers,
+		sessionState,
+		machineState,
 		terminal,
 		input,
 		actions,
@@ -263,4 +270,17 @@ it("rechecks before completing a same-site handoff", async (test) => {
 	await done;
 	assert.deepEqual(f.closed, [4003]);
 	assert.equal(f.terminal.driver, null);
+});
+
+it("closes an idle peer if either live reference returns to loading", async () => {
+	for (const state of ["sessionState", "machineState"] as const) {
+		const f = fixture("use");
+		const done = f.start();
+		await f.ready;
+		await f[state].publish({ kind: "loading" });
+		await done;
+		assert.deepEqual(f.closed, [4003]);
+		assert.equal(f.terminal.driver, null);
+		assert.equal(f.terminal.peers.size, 0);
+	}
 });

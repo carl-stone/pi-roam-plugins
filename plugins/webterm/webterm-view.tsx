@@ -37,6 +37,7 @@ import {
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
+	encodeWebtermKeys,
 	WEBTERM_UPLOAD_MAX_BATCH_BYTES,
 	WEBTERM_UPLOAD_MAX_BYTES,
 	WEBTERM_UPLOAD_MAX_FILES,
@@ -142,7 +143,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 	const bodyRef = useRef<HTMLElement>(null);
 	const stageRef = useRef<HTMLDivElement>(null);
 	const handleRef = useRef<MountedWebtermHandle | undefined>(undefined);
-	const selectionOwnerRef = useRef<{ session: SessionId; terminal: string }>(undefined);
+	const selectionOwnerRef = useRef<{ session: SessionId; terminal: string; signal: AbortSignal }>(undefined);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const fontSizeRef = useRef(fontSize);
@@ -287,7 +288,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 					return;
 				}
 				handleRef.current = handle;
-				selectionOwnerRef.current = { session, terminal: activeTerminalId };
+				selectionOwnerRef.current = { session, terminal: activeTerminalId, signal };
 				searchAfterAttach();
 			} catch (err) {
 				fail(err instanceof Error ? err.message : String(err));
@@ -360,7 +361,8 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 		async (rawFiles: readonly File[]) => {
 			if (!svc || !activeTerminal?.running || accessMode !== "use" || rawFiles.length === 0) return;
 			const owner = selectionOwnerRef.current;
-			if (!owner || owner.session !== session || owner.terminal !== activeTerminal.id) return;
+			if (!owner || owner.signal.aborted || owner.session !== session || owner.terminal !== activeTerminal.id)
+				return;
 			try {
 				setErrorText(undefined);
 				setUploadReceipt(undefined);
@@ -383,9 +385,13 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 					});
 				}
 				const terminal = activeTerminal.id;
-				const result = await svc.uploadFiles({ session, terminal, files: payloads }, BACKGROUND_CONTEXT);
-				if (owner === selectionOwnerRef.current && !result.inserted)
-					setUploadReceipt({ session, terminal, text: result.quotedText });
+				const result = await svc.uploadFiles(
+					{ session, terminal, files: payloads },
+					withAbortSignal(owner.signal, BACKGROUND_CONTEXT),
+				);
+				if (owner !== selectionOwnerRef.current || owner.signal.aborted || result.inserted) return;
+				if (result.pasteAllowed && handleRef.current?.sendRaw(result.quotedText)) return;
+				setUploadReceipt({ session, terminal, text: result.quotedText });
 			} catch (err) {
 				if (owner === selectionOwnerRef.current) setErrorText(err instanceof Error ? err.message : String(err));
 			}
@@ -510,9 +516,18 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 	};
 
 	const sendQuickKey = (seq: string) => {
-		if (!svc || !activeTerminal || accessMode !== "use") return;
-		void svc.sendInput({ session, terminal: activeTerminal.id, keys: [seq] }, BACKGROUND_CONTEXT).catch(() => {});
-		handleRef.current?.focus();
+		const owner = selectionOwnerRef.current;
+		const handle = handleRef.current;
+		if (
+			!owner ||
+			owner.signal.aborted ||
+			owner.session !== session ||
+			owner.terminal !== activeTerminal?.id ||
+			accessMode !== "use" ||
+			!handle
+		)
+			return;
+		if (handle.sendRaw(new TextDecoder().decode(encodeWebtermKeys([seq])))) handle.focus();
 	};
 
 	const searchCountText = useMemo(() => {
