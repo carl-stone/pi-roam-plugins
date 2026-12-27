@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.15] - 2026-12-27
+
+- Send Radius billing requests only to the gateway configured for this Pi. Ask for a new sign-in when the credential belongs to a different gateway.
+
 ## [0.1.14] - 2026-12-26
 
 - Name the allowance in the Inbox gauge’s popover. The gauge promotes an exhausted window or one forecast to run out before the primary window.
