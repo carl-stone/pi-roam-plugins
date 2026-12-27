@@ -5,11 +5,11 @@ import { type ImageProcessParams, type ImageProcessResult, normaliseOperation } 
 import type { RunCodec } from "./run-codec.ts";
 import { defaultOutput, relativeNames, type SessionFiles } from "./session-files.ts";
 
-function outputFormat(name: string): RasterFormat | undefined {
+export function outputFormat(name: string): RasterFormat | undefined {
 	const ext = name.split(".").slice(1).at(-1)?.toLowerCase();
 	return ext === "jpg" ? "jpeg" : ext === "tif" ? "tiff" : formats.find((format) => format === ext);
 }
-function signature(bytes: Buffer): InputFormat {
+export function signature(bytes: Buffer): InputFormat {
 	const format = detectRasterFormat(bytes);
 	if (format) return format;
 	if (looksLikeSvg(bytes)) return "svg";

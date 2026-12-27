@@ -15,6 +15,21 @@ return await tools.rcarmo__images__tools__process({
 
 Inputs and overlays must be workspace-relative regular files. Use JPEG, PNG, WebP, GIF, TIFF, AVIF or a supported SVG. The codec detects input format from bytes; output is JPEG, PNG, WebP, GIF, TIFF or AVIF. Match any explicit output extension to `format`. Use `info` or `metadata` to inspect without writing. `frames` extracts PNG frames to a new directory when there is more than one frame. It never replaces a directory.
 
+## Run a Magick pipeline
+
+Use `rcarmo__images__tools__help({scope:"magick",query:"crop"})` to search the binding inventory and `rcarmo__images__tools__help({primitive:"image.crop"})` for the supported argument schema and an executable example. `pending` means no qualified adapter; `unavailable` means deliberately excluded. `io` is handled by the tool’s workspace input/output, not by a callable method. Canvas callbacks and passphrase inputs are not exposed.
+
+Call `rcarmo__images__tools__magick` with one `input` path, an ordered array of up to eight paths, or `canvas: {width,height,color}`. Add one to twelve `steps`, and an explicit `output` when any step transforms an image. Inputs cannot exceed 32 MiB combined. Auxiliary `sources` map up to four identifiers to workspace paths when an adapter accepts them. Set `frame` to choose the active frame. For multiframe data, use GIF, WebP or TIFF output or choose a frame explicitly. Inspection-only pipelines do not publish files. If a step both transforms the image and returns measurements, those measurements accompany the saved result.
+
+```js
+return await tools.rcarmo__images__tools__magick({
+  input: "photo.jpg", output: "exports/preview.png",
+  steps: [{op:"image.autoOrient"}, {op:"image.resize",args:{width:640,height:480}}, {op:"image.strip"}],
+});
+```
+
+A failed step stops the pipeline before publication. Codec and argument failures return a small structured error; tool admission and cancellation may reject the call. A replacement made from a callback-owned image uses a bounded PNG copy before the binding releases it. Native-only state such as artifacts, write masks and compression preferences may be lost at that boundary. Visible measurements and output format settings are subject to codec limits.
+
 ## Boundaries and side effects
 
 Use a new path unless the person explicitly asks to replace a file. Replacement needs both `output` and `overwrite: true`. The plugin stages bytes before publishing. The filesystem API does not provide an atomic no-overwrite check or protect against an external directory change between checks. If a call is interrupted after publication begins, check the destination before retrying. Help is replay-safe; processing is not automatically replayed.

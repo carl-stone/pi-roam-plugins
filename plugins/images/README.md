@@ -2,7 +2,7 @@
 
 Images gives session agents offline tools to inspect, edit and convert workspace images. It uses PiClaw’s ImageMagick WASM codec, with resvg and bundled Inter Regular and Bold for SVG rendering and text overlays.
 
-Use `rcarmo__images__tools__help` for operations and recipes, and `rcarmo__images__tools__process` for a single edit. The tools accept JPEG, PNG, WebP, GIF, TIFF, AVIF and a restricted SVG subset. Output is always raster. Examples include resizing, cropping, compositing, colour adjustment, frame extraction and building a GIF from a spritesheet. GIF encoding uses ImageMagick, as in the pinned PiClaw build.
+Use `rcarmo__images__tools__help` for operations and recipes, `rcarmo__images__tools__process` for a single PiClaw-style edit, or `rcarmo__images__tools__magick` for a bounded pipeline of qualified ImageMagick operations. The paged help inventory distinguishes available adapters, I/O entry points, pending work and unavailable methods. The tools accept JPEG, PNG, WebP, GIF, TIFF, AVIF and a restricted SVG subset. Output is always raster. Examples include resizing, cropping, compositing, colour adjustment, frame extraction and building a GIF from a spritesheet. GIF encoding uses ImageMagick, as in the pinned PiClaw build.
 
 Paths are relative to the conversation’s working folder. The agent needs Work on its session machine. Outputs default to a new name; replacing a regular file requires an explicit output and `overwrite: true`. Frame extraction only creates a new directory. Processing remote workspace files transfers bounded bytes to the Pi worker for local encoding. It does not install a tool on the remote machine, contact external sites or call a model.
 

@@ -5,8 +5,9 @@ import { dirname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { JOB_TIMEOUT_MS, MAX_EDGE, MAX_FRAMES, MAX_HEADER, MAX_INPUT, MAX_OUTPUT } from "./codec/limits.ts";
-import type { Job, RasterCodecResult } from "./codec/types.ts";
+import type { Job, MagickJob, RasterCodecResult } from "./codec/types.ts";
 import { collect, frame, unframe } from "./codec/wire.ts";
+import { MAX_STEPS } from "./magick/registry.ts";
 
 export type RunCodec = (
 	job: Job,
@@ -16,11 +17,40 @@ export type RunCodec = (
 ) => Promise<RasterCodecResult>;
 const roots = ["@imagemagick/magick-wasm", "@resvg/resvg-wasm", "pngjs", "saxes", "xmlchars"];
 
+type RunFramed = (
+	header: object,
+	parts: readonly Uint8Array[],
+	signal: AbortSignal | undefined,
+) => Promise<RasterCodecResult>;
+
 export function codecRunner(pluginDir: string, timeout = JOB_TIMEOUT_MS): RunCodec {
-	return async (job, bytes, overlay, signal) => {
+	const run = framedRunner(pluginDir, timeout);
+	return (job, bytes, overlay, signal) => {
+		const parts = overlay ? [bytes, overlay] : [bytes];
+		return run({ version: 1, job, inputLength: bytes.length, overlayLength: overlay?.length ?? 0 }, parts, signal);
+	};
+}
+
+export type RunMagick = (
+	job: MagickJob,
+	parts: readonly Uint8Array[],
+	signal: AbortSignal | undefined,
+) => Promise<RasterCodecResult>;
+export function magickRunner(pluginDir: string, timeout = JOB_TIMEOUT_MS): RunMagick {
+	const run = framedRunner(pluginDir, timeout);
+	return (job, parts, signal) => run({ version: 1, job }, parts, signal);
+}
+
+function framedRunner(pluginDir: string, timeout: number): RunFramed {
+	return async (header, parts, signal) => {
 		signal?.throwIfAborted();
-		if (!bytes.length || bytes.length > MAX_INPUT || (overlay?.length ?? 0) > MAX_INPUT)
+		if (
+			parts.some((part) => !part.length || part.length > MAX_INPUT) ||
+			parts.reduce((sum, part) => sum + part.length, 0) > 2 * MAX_INPUT
+		) {
 			throw Error("Image input exceeds the byte limit");
+		}
+		const payload = frame(header, parts);
 		const root = realpathSync(pluginDir);
 		const request = createRequire(`${root}/package.json`);
 		const requirements = new Set([root]);
@@ -69,10 +99,6 @@ export function codecRunner(pluginDir: string, timeout = JOB_TIMEOUT_MS): RunCod
 			const diagnostics = collect(child.stderr, 32 * 1024).catch(() =>
 				fail(Error("Image codec diagnostics exceeded the limit")),
 			);
-			const payload = frame(
-				{ version: 1, job, inputLength: bytes.length, overlayLength: overlay?.length ?? 0 },
-				overlay ? [bytes, overlay] : [bytes],
-			);
 			const input = pipeline(Readable.from(payload), child.stdin).catch(() =>
 				fail(Error("Could not send input to the image codec")),
 			);
@@ -94,7 +120,7 @@ function decodeOutput(packet: Buffer): RasterCodecResult {
 	if (header.version !== 1) throw Error("Unsupported image job response");
 	if (header.ok === false && typeof header.error === "string" && header.error.length <= 160 && !bytes.length)
 		throw Error(header.error);
-	const { width, height, frames, info } = (header.result ?? {}) as RasterCodecResult;
+	const { width, height, frames, info, measurements } = (header.result ?? {}) as RasterCodecResult;
 	const lengths: unknown = header.lengths;
 	if (
 		header.ok !== true ||
@@ -107,7 +133,20 @@ function decodeOutput(packet: Buffer): RasterCodecResult {
 		!lengths.every((n) => Number.isInteger(n) && n > 0 && n <= MAX_OUTPUT) ||
 		lengths.reduce((n, size) => n + size, 0) !== bytes.length ||
 		(lengths.length > 1 && lengths.length !== frames) ||
-		(info !== undefined && (!info || typeof info !== "object" || Array.isArray(info)))
+		(info !== undefined && (!info || typeof info !== "object" || Array.isArray(info))) ||
+		(measurements !== undefined &&
+			(!Array.isArray(measurements) ||
+				measurements.length > MAX_STEPS ||
+				!measurements.every(
+					(item) =>
+						item &&
+						Number.isInteger(item.step) &&
+						item.step >= 1 &&
+						item.step <= MAX_STEPS &&
+						typeof item.op === "string" &&
+						item.op.length <= 80 &&
+						Object.hasOwn(item, "value"),
+				)))
 	) {
 		throw Error("Invalid image job result");
 	}
@@ -122,6 +161,7 @@ function decodeOutput(packet: Buffer): RasterCodecResult {
 		height,
 		frames,
 		...(info ? { info } : {}),
+		...(measurements ? { measurements } : {}),
 		...(parts.length > 1 ? { images: parts } : parts[0] ? { bytes: parts[0] } : {}),
 	};
 }

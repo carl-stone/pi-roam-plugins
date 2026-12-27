@@ -15,10 +15,11 @@ import {
 	MAX_PIXELS,
 	type RasterFormat,
 } from "./limits.ts";
+import { runMagick } from "./magick-engine.ts";
 import { editRaster } from "./raster-edit.ts";
 import { detectRasterFormat, looksLikeSvg } from "./raster-format.ts";
 import { svgRaster, textRaster } from "./svg.ts";
-import type { InputFormat, Job, RasterCodecRequest, RasterCodecResult } from "./types.ts";
+import type { InputFormat, Job, MagickJob, RasterCodecRequest, RasterCodecResult } from "./types.ts";
 import { collect, frame, unframe } from "./wire.ts";
 
 function checkImage(image: IMagickImage, request: RasterCodecRequest) {
@@ -44,8 +45,11 @@ async function initialise(camera: boolean) {
 		<policy domain="filter" rights="none" pattern="*"/>
 		<policy domain="path" rights="none" pattern="*"/>
 		<policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
+		<policy domain="path" rights="read" pattern="/fonts/Inter-Regular.ttf"/>
+		<policy domain="path" rights="read" pattern="/fonts/Inter-Bold.ttf"/>
 		<policy domain="coder" rights="none" pattern="*"/>
 		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
+		<policy domain="coder" rights="read" pattern="XC"/>
 	</policymap>`;
 	await initializeImageMagick(await readFile(new URL("../vendor/raster-codec-scalar.wasm", import.meta.url)), config);
 	ResourceLimits.width = BigInt(MAX_EDGE);
@@ -111,10 +115,14 @@ async function run(): Promise<Uint8Array[]> {
 	const { header, bytes } = unframe(await collect(process.stdin, 4 + MAX_HEADER + 2 * MAX_INPUT));
 	const { version, job, inputLength, overlayLength } = header as {
 		version: number;
-		job: Job;
+		job: Job | MagickJob;
 		inputLength: number;
 		overlayLength: number;
 	};
+	if (version === 1 && job?.action === "magick") {
+		await initialise(false);
+		return resultFrame(await runMagick(job, bytes));
+	}
 	if (
 		version !== 1 ||
 		job?.action !== "process" ||
@@ -129,11 +137,12 @@ async function run(): Promise<Uint8Array[]> {
 		inputLength + overlayLength !== bytes.length
 	)
 		throw Error("Invalid job input");
-	const {
-		bytes: encoded,
-		images,
-		...result
-	} = await processImage(job, bytes.subarray(0, inputLength), overlayLength ? bytes.subarray(inputLength) : undefined);
+	return resultFrame(
+		await processImage(job, bytes.subarray(0, inputLength), overlayLength ? bytes.subarray(inputLength) : undefined),
+	);
+}
+
+function resultFrame({ bytes: encoded, images, ...result }: RasterCodecResult) {
 	const parts = encoded ? [encoded] : (images ?? []);
 	const lengths = parts.map(({ byteLength }) => byteLength);
 	if (lengths.length > MAX_FRAMES || lengths.reduce((n, size) => n + size, 0) > MAX_OUTPUT)
@@ -143,7 +152,7 @@ async function run(): Promise<Uint8Array[]> {
 
 // Only publish our own bounded, prepared messages. Never return decoder text or paths.
 const known =
-	/^(?:Image (?:dimensions exceed the pixel budget|frames exceed the pixel budget|bytes do not match the selected format|operation exceeds the pixel budget|output exceeds limit)|SVG (?:is outside the offline subset \(no external references, stylesheets or active content\)|exceeds the 5 MiB input limit|raster dimensions exceed the pixel limit|raster dimensions exceed the pixel budget|external resources are unavailable|raster exceeds the output budget)|Crop is outside the input image|Overlay is larger than the input image|Text has no glyphs available in the bundled font|Text has empty raster bounds|Raster decoder reported a warning|Encoded image exceeds the output budget|Output frames exceed the pixel budget|Frame files exceed the output budget|Channel extraction to animated output requires a still frame|Frames do not fit inside the spritesheet|Supply one delay per frame, or a single delay\.|Specify a spritesheet layout with 2–64 frames)$/;
+	/^(?:Image (?:dimensions exceed the pixel budget|frames exceed the pixel budget|bytes do not match the selected format|operation exceeds the pixel budget|output exceeds limit)|SVG (?:is outside the offline subset \(no external references, stylesheets or active content\)|exceeds the 5 MiB input limit|raster dimensions exceed the pixel limit|raster dimensions exceed the pixel budget|external resources are unavailable|raster exceeds the output budget)|Crop is outside the (?:input image|active frame)|Choose a frame explicitly or use GIF, WebP or TIFF output|The requested frame is unavailable|Image pipeline exceeds the aggregate work budget|Image pipeline measurements exceed the result budget|Images and auxiliary sources exceed the pixel budget|Overlay is larger than the input image|Text has no glyphs available in the bundled font|Text has empty raster bounds|Raster decoder reported a warning|Encoded image exceeds the output budget|Output frames exceed the pixel budget|Frame files exceed the output budget|Channel extraction to animated output requires a still frame|Frames do not fit inside the spritesheet|Supply one delay per frame, or a single delay\.|Specify a spritesheet layout with 2–64 frames)$/;
 let outgoing: Uint8Array[];
 try {
 	outgoing = await run();

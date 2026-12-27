@@ -1,9 +1,18 @@
 // Recipe examples adapted from PiClaw v4.1.3, copyright 2026 Rui Carmo (MIT).
-import { type JsonValue, obj, opt, str } from "@earendil-works/pi-roam/v1";
+import { int, type JsonValue, obj, oneOf, opt, str } from "@earendil-works/pi-roam/v1";
 import { formats } from "./codec/limits.ts";
 import { actionFields, type ImageProcessParams, imageActions, limits, PROCESS_TOOL } from "./contract.ts";
+import { primitiveHelp } from "./magick/registry.ts";
 
-export const HelpInput = obj({ operation: opt(str({ min: 1, max: 40 })), workflow: opt(str({ min: 1, max: 40 })) });
+export const HelpInput = obj({
+	primitive: opt(str({ min: 1, max: 80 })),
+	scope: opt(oneOf("magick", "image", "collection", "pixels", "drawing", "drawables", "paths")),
+	query: opt(str({ max: 80 })),
+	cursor: opt(int({ min: 0, max: 1000 })),
+	limit: opt(int({ min: 1, max: 50 })),
+	operation: opt(str({ min: 1, max: 40 })),
+	workflow: opt(str({ min: 1, max: 40 })),
+});
 export const workflows = {
 	thumbnail: {
 		description: "Fit a photo inside a 320 px box without enlargement.",
@@ -94,7 +103,16 @@ export const workflows = {
 	},
 } satisfies Record<string, { description: string; calls: ImageProcessParams[] }>;
 
-export function help({ operation, workflow }: { operation?: string; workflow?: string }): Record<string, JsonValue> {
+export function help(
+	options: import("@earendil-works/pi-roam/v1").Static<typeof HelpInput>,
+): Record<string, JsonValue> {
+	const { operation, workflow, primitive, scope, query, cursor, limit } = options;
+	if (primitive || scope || query !== undefined || cursor !== undefined || limit !== undefined) {
+		if (operation || workflow) throw Error("Choose primitive discovery or a compatibility recipe");
+		if (primitive && (scope || query !== undefined || cursor !== undefined || limit !== undefined))
+			throw Error("A primitive detail request does not accept search filters");
+		return JSON.parse(JSON.stringify(primitiveHelp(options))) as Record<string, JsonValue>;
+	}
 	if (operation && workflow) throw Error("Specify either an operation or a workflow");
 	if (operation) {
 		const alias = operation === "grayscale" ? "greyscale" : operation === "normalise" ? "normalize" : operation;
@@ -135,5 +153,6 @@ export function help({ operation, workflow }: { operation?: string; workflow?: s
 		inputFormats: [...formats, "svg"],
 		outputFormats: [...formats],
 		limits,
+		primitives: "Set scope to magick for the paged binding inventory.",
 	};
 }
