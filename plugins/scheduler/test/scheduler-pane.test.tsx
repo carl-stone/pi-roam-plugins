@@ -886,10 +886,13 @@ it("validates, saves and resets fields in Your preferences -> Scheduler", async 
 	await user.clear(timezoneBox);
 	await user.clear(timeoutBox);
 	await user.click(button("Save defaults"));
-	await waitFor(() => assert.equal(timeoutBox.value, String(DEFAULT_SCRIPT_TIMEOUT_SEC)));
-	assert.equal(settings.defaultSystemPrompt, "");
-	assert.equal(settings.defaultTimezone, "UTC");
-	assert.equal(settings.defaultTimeoutSec, DEFAULT_SCRIPT_TIMEOUT_SEC);
+	await waitFor(() => {
+		assert.equal(settings.defaultSystemPrompt, "");
+		assert.equal(settings.defaultTimezone, "UTC");
+		assert.equal(settings.defaultTimeoutSec, DEFAULT_SCRIPT_TIMEOUT_SEC);
+		assert.equal(timeoutBox.value, String(DEFAULT_SCRIPT_TIMEOUT_SEC));
+		assert.equal(promptBox.disabled, false);
+	});
 
 	// Toggle Enable scheduler pane off.
 	const checkbox = document.querySelector<HTMLElement>(
