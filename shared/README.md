@@ -74,3 +74,4 @@ When you extract a component, document which permissions and actions the consume
 ## Shared wire contracts
 
 - [`plan-contract.ts`](plan-contract.ts) defines `SessionPlan` for the [Plan](../plugins/plan/) worker and [Goals](../plugins/goals/) reader. Goals uses the same wire contract without loading Plan as a runtime dependency. Plan owns access checks.
+- [`usage-contract.ts`](usage-contract.ts) defines the Usage v1 session feed and its schemas. [Dream](../plugins/dream/) can report consolidation tokens when [Usage](../plugins/usage/) is running without requiring it to load. Usage owns feed admission.
