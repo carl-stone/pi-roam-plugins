@@ -86,6 +86,10 @@ Add a short `shared/<component>/README.md` with a task-led introduction, entry p
 3. Reproduce one suspected cause at a time with synthetic data. Compare the same interaction with the feature off, on and patched. Repeat pane switches while the page stays mounted. Check detached nodes and listeners after collection in a real browser. For periodic stalls, count document scans, React commits and requests per poll or streamed update.
 4. Add a regression test that fails before the fix. Check that unrelated changes do no work, relevant changes still update the UI, and teardown releases resources. Prefer counts over timing thresholds. Report comparable before/after results and distinguish fixture results from a new capture of the original session.
 
+## Shipped tools and scripts
+
+Write new shipped tools and scripts in TypeScript or WebAssembly (Wasm). Use Pi Roam’s shipped Node runtime for TypeScript; do not introduce a separate language runtime for portability. Existing scripts need not be ported unless the task calls for it.
+
 ## Development & Validation Commands
 
 ```sh

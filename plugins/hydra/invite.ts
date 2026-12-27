@@ -195,6 +195,14 @@ export async function inviteRecord(dir: string, machine: string, options: Pairin
 
 export async function invite(dir: string, machine: string, options?: PairingOptions, authorize?: CheckAuthority) {
 	const { base, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options, authorize);
+	return installationBlock({ base, x64, arm64 }, executionUser, record);
+}
+
+export function installationBlock(
+	{ base, x64, arm64 }: Parameters<typeof archivePreparation>[0],
+	executionUser: string,
+	record: string,
+) {
 	return [
 		`(`,
 		`  set +x +v; set -eu; umask 077`,

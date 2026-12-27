@@ -32,11 +32,9 @@ The folder picker offers the execution account’s home. Terminals start in the 
 
 ## Provision with an agent
 
-Give the agent the unpaired Hydra machine and the existing remote machine for installation. The transport must already have root access to the intended Linux systemd host through a trusted native Pi Roam Machine connection, such as SSH. Pi can open the existing transport while preparing the review. Before approving in the Pi owner’s **Inbox**, check both machines, the transport’s current destination and the selected Linux execution account. A changed connection needs a new review. The installation relies on the transport’s existing authentication, root access and handling of private stdin.
+Ask the agent to provision the intended machine. It selects a trusted native root Machine connection or a configured delivery profile, then submits a request. In **Inbox**, the Pi owner checks the destination, runtime account and any payload retention. Hydra prepares and delivers the verified setup after approval, keeps the invitation out of chat, and reports when the guest claims the slot. Neither the owner nor the agent needs to copy the setup block.
 
-This path uses the same verified HTTPS archive and download limits as the installation command in settings. Rendezvous lookup stays off. The agent can request an existing non-root Linux account. If it leaves the account unspecified, the installer uses `pi-hydra` on a fresh install or keeps the retained binding. The Inbox tool requires the native Machine connection; it does not accept a Proxmox or Portainer ID.
-
-Without a suitable native root connection, use the machine settings above to generate a command for cloud-init, Proxmox QEMU or LXC, Portainer Docker exec, or ordinary SSH. A non-root SSH login can use existing sudo in a private owner session; the Inbox tool does not elevate it. Read `rcarmo.hydra:hydra-provision` in Pi Docs for the owner handoff and steps for each method.
+Profiles use transport tools configured on This device. They can reach SSH with existing sudo, Proxmox QEMU or LXC, a Docker or Portainer container, and first-boot systems such as cloud-init. Hydra uses no platform plugin dependencies and never handles the platform’s credentials. Read `rcarmo.hydra:hydra-provision` for route selection and `rcarmo.hydra:hydra-handoffs` for profile setup. The owner can still use Machine Settings for offline installation or recovery.
 
 For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 
