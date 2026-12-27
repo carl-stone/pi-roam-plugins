@@ -14,6 +14,7 @@ export type RunCodec = (
 	bytes: Uint8Array,
 	overlay: Uint8Array | undefined,
 	signal: AbortSignal | undefined,
+	fonts?: readonly Uint8Array[],
 ) => Promise<RasterCodecResult>;
 const roots = ["@imagemagick/magick-wasm", "@resvg/resvg-wasm", "pngjs", "saxes", "xmlchars"];
 
@@ -25,8 +26,8 @@ type RunFramed = (
 
 export function codecRunner(pluginDir: string, timeout = JOB_TIMEOUT_MS): RunCodec {
 	const run = framedRunner(pluginDir, timeout);
-	return (job, bytes, overlay, signal) => {
-		const parts = overlay ? [bytes, overlay] : [bytes];
+	return (job, bytes, overlay, signal, fonts = []) => {
+		const parts = overlay ? [bytes, overlay, ...fonts] : [bytes, ...fonts];
 		return run({ version: 1, job, inputLength: bytes.length, overlayLength: overlay?.length ?? 0 }, parts, signal);
 	};
 }

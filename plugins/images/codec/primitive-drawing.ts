@@ -19,6 +19,7 @@ import {
 } from "@imagemagick/magick-wasm";
 import { drawCoordinateLimit } from "../magick/drawing.ts";
 import type { Args } from "../magick/spec.ts";
+import { FONT_ERRORS, fontSelection } from "./font-types.ts";
 import { b, n, type PrimitiveContext, type PrimitiveHandlers, s } from "./primitives-api.ts";
 
 const gravities = {
@@ -50,7 +51,7 @@ const decorations = {
 
 const ink = (args: Args, fallback = "#000000") => new MagickColor(s(args, "color", fallback));
 const gravity = (args: Args) => gravities[s(args, "gravity", "baseline") as keyof typeof gravities];
-const font = (ctx: PrimitiveContext, args: Args) => ctx.interFont(s(args, "weight") === "bold" ? "bold" : "regular");
+const font = (ctx: PrimitiveContext, args: Args, text?: string) => ctx.font(fontSelection(args), text);
 const offset = (value: number) => (value < 0 ? `${value}` : `+${value}`);
 
 type PathStep = { op: "moveToAbs" | "moveToRel" | "lineToAbs" | "lineToRel"; x: number; y: number };
@@ -160,7 +161,8 @@ function draw(ctx: PrimitiveContext, args: Args) {
 	const commands = args.commands as Args[];
 	preflightDraw(ctx, frame, commands);
 	const builder = new Drawables();
-	let hasFont = false;
+	let installedFont = false;
+	let selectedFont = fontSelection({});
 	for (const cmd of commands) {
 		const x = n(cmd, "x");
 		const y = n(cmd, "y");
@@ -181,8 +183,9 @@ function draw(ctx: PrimitiveContext, args: Args) {
 				builder.fillRule(cmd.rule === "evenOdd" ? FillRule.EvenOdd : FillRule.NonZero);
 				break;
 			case "font":
-				builder.font(font(ctx, cmd));
-				hasFont = true;
+				selectedFont = fontSelection(cmd);
+				builder.font(ctx.font(selectedFont));
+				installedFont = true;
 				break;
 			case "fontPointSize":
 				builder.fontPointSize(n(cmd, "size"));
@@ -221,10 +224,11 @@ function draw(ctx: PrimitiveContext, args: Args) {
 				builder.strokeWidth(n(cmd, "width"));
 				break;
 			case "text":
-				if (!hasFont) {
-					builder.font(ctx.interFont("regular"));
-					hasFont = true;
+				if (!installedFont) {
+					builder.font(ctx.font(selectedFont));
+					installedFont = true;
 				}
+				if (selectedFont.fontId) ctx.font(selectedFont, s(cmd, "text"));
 				// The native DrawAnnotation escapes quote delimiters in this literal.
 				builder.text(x, y, s(cmd, "text"));
 				break;
@@ -259,10 +263,10 @@ function draw(ctx: PrimitiveContext, args: Args) {
 	return null;
 }
 
-function withTextStyle(ctx: PrimitiveContext, frame: IMagickImage, args: Args, render: () => void) {
+function withTextStyle(ctx: PrimitiveContext, frame: IMagickImage, args: Args, text: string, render: () => void) {
 	const settings = frame.settings;
 	const { font: previousFont, fontPointsize, fillColor, strokeColor, strokeWidth } = settings;
-	const trustedFont = font(ctx, args);
+	const trustedFont = font(ctx, args, text);
 	try {
 		settings.font = trustedFont;
 		settings.fontPointsize = n(args, "size", 16);
@@ -283,7 +287,7 @@ function preflightPolaroid(ctx: PrimitiveContext, frame: IMagickImage, size: num
 	// ImageMagick 7f2697b visual-effects.c: caption fit, border, transposed wave
 	// (+2% width), 2px-sigma shadow (+8px), best-fit rotation then a trim.
 	// The caption wrapper can break between characters. At most one line per
-	// UTF-16 code unit, plus one; four em plus four pixels bounds Inter's line box
+	// UTF-16 code unit, plus one; four em plus four pixels bounds the qualified bundled faces' line boxes
 	// at the fixed DrawingSettings default resolution, including hinted rounding.
 	const border = Math.max(10, Math.ceil(Math.max(frame.width, frame.height) / 25));
 	const captionHeight = (caption.length + 1) * (4 * size + 4);
@@ -305,7 +309,8 @@ export const drawingHandlers: PrimitiveHandlers = {
 		ctx.checkExtent(frame.width, frame.height);
 		// Only the numeric offsets can reach the geometry parser; no caller geometry string.
 		const bounds = new MagickGeometry(`${offset(n(args, "x"))}${offset(n(args, "y"))}`);
-		withTextStyle(ctx, frame, args, () => frame.annotate(s(args, "text"), bounds, gravity(args), n(args, "angle")));
+		const text = s(args, "text");
+		withTextStyle(ctx, frame, args, text, () => frame.annotate(text, bounds, gravity(args), n(args, "angle")));
 		return null;
 	},
 	"image.draw": draw,
@@ -314,10 +319,10 @@ export const drawingHandlers: PrimitiveHandlers = {
 		// is read-only and never accepted as a caller input or output format.
 		ctx.checkExtent(1, 1);
 		const metrics = new Drawables()
-			.font(font(ctx, args))
+			.font(font(ctx, args, s(args, "text")))
 			.fontPointSize(n(args, "size", 16))
 			.fontTypeMetrics(s(args, "text"), false);
-		if (!metrics) throw Error("No bundled font metrics for this text");
+		if (!metrics) throw Error(FONT_ERRORS.parse);
 		const { ascent, descent, maxHorizontalAdvance, textHeight, textWidth, underlinePosition, underlineThickness } =
 			metrics;
 		return { ascent, descent, maxHorizontalAdvance, textHeight, textWidth, underlinePosition, underlineThickness };
@@ -327,7 +332,8 @@ export const drawingHandlers: PrimitiveHandlers = {
 		const caption = s(args, "caption");
 		const angle = n(args, "angle");
 		preflightPolaroid(ctx, frame, n(args, "size", 16), caption, angle);
-		withTextStyle(ctx, frame, args, () => {
+		if (args.fontId !== undefined) throw Error(FONT_ERRORS.selection);
+		withTextStyle(ctx, frame, args, caption, () => {
 			frame.borderColor = MagickColors.White;
 			frame.backgroundColor = MagickColors.Black;
 			frame.polaroid(caption, angle, PixelInterpolateMethod.Bilinear);

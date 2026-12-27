@@ -85,7 +85,7 @@ function withCollection(
 			assert.ok(palette);
 			return palette;
 		},
-		interFont: () => assert.fail("unexpected collection font lookup"),
+		font: () => assert.fail("unexpected collection font lookup"),
 		replaceImage: (result) => setReplacement([result]),
 		replaceCollection: setReplacement,
 		checkExtent: (w, h, count = 1) => {

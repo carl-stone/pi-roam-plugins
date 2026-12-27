@@ -28,9 +28,27 @@ return await tools.rcarmo__images__tools__magick({
 });
 ```
 
-For drawing, use `image.draw` with a `commands` list, or `image.annotate` for literal text. For example, look up `drawing.line` in help and copy its `callAs` example. Font choices are `regular` and `bold`; `drawables.fontTypeMetrics` reports Inter measurements. For single-frame TIFF output, `image.setCompression` accepts `none`, `lzw` or `zip`. Set it after any step that replaces the frame.
+For drawing, use `image.draw` with a `commands` list, or `image.annotate` for literal text. For example, look up `drawing.line` in help and copy its `callAs` example. `drawables.fontTypeMetrics` reports the selected font’s measurements. For single-frame TIFF output, `image.setCompression` accepts `none`, `lzw` or `zip`. Set it after any step that replaces the frame.
 
 A failed step stops the pipeline before publication. Codec and argument failures return a small structured error; tool admission and cancellation may reject the call. A replacement made from a callback-owned image uses a bounded PNG copy before the binding releases it. Native-only state such as artifacts, write masks and compression preferences may be lost at that boundary. Visible measurements and output format settings are subject to codec limits.
+
+## Select a text face
+
+Inter Regular is the default. The `text` recipe accepts `text_family` (`inter`, `niphra-sans`, `niphra-serif` or `niphra-mono`) and `text_weight` (`regular` or `bold`). In Magick, use `family` and `weight` with `image.annotate`, `image.draw`’s `font` command, `drawables.fontTypeMetrics` or `image.polaroid`. The bundled Niphra faces cover Latin text; they do not include the full browser fallback set. For SVG, use `font-family="Niphra Serif"` and `font-weight="700"`, for example.
+
+To use a workspace font, declare it at job level and select its ID:
+
+```js
+return await tools.rcarmo__images__tools__magick({
+  fonts: [{id: "brand", path: "assets/Brand-Regular.ttf"}],
+  canvas: {width: 480, height: 100, color: "#ffffff"}, output: "label.png",
+  steps: [{op: "image.annotate", args: {fontId: "brand", text: "Preview", x: 16, y: 58, size: 32}}],
+});
+```
+
+Use `text_font_id: "brand"` instead of `text_family` and `text_weight` in `process`. A font ID selects an exact static face, so do not pass it with a bundled family or weight. Polaroid captions accept bundled families only. The font declaration applies to one job and does not install a font.
+
+An SVG uses the declared font’s exact internal family name, weight and style, not the declaration ID. When workspace fonts are supplied, text cannot use family lists or SVG `<use>` references. Declare up to four static, single-face `.ttf` or `.otf` files, at most 2 MiB each and 4 MiB total. The 32 MiB combined input cap includes fonts and images. Work permission and workspace path restrictions apply to font reads. Unsupported files or missing glyphs are refused for a selected workspace font.
 
 ## Boundaries and side effects
 
@@ -38,6 +56,6 @@ Use a new path unless the person explicitly asks to replace a file. Replacement 
 
 Inputs are limited to 16 MiB per file, or 5 MiB for SVG. Jobs accept at most 64 frames, 16,384 px per edge, 16 million aggregate pixels (up to 32 million for a primary JPEG in `process`), and 32 MiB of encoded output. The Pi processes one job at a time per session worker. Remote files are read through the active execution environment and processed on the Pi. No image is sent to a provider. The result names files; use `read` separately when the model needs to see an image.
 
-SVGs cannot use external resources, stylesheets, embedded images, scripts or host fonts. Text uses bundled Inter Regular and Bold; glyphs outside their coverage can be unavailable. Set `strip_metadata: true` for shared exports when applicable. Inspection returns profile summaries, not raw EXIF, XMP or ICC bytes.
+SVGs cannot use external resources, stylesheets, embedded images, scripts or host fonts. Only the bundled faces and explicitly declared workspace fonts are available; bundled faces may lack glyphs. Set `strip_metadata: true` for shared exports when applicable. Inspection returns profile summaries, not raw EXIF, XMP or ICC bytes.
 
 A person must enable Images in Plugins and grant Work where needed. Images has no pane or gallery. It does not change model-tool settings.

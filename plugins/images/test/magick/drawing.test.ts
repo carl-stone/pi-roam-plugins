@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { before, it } from "node:test";
 import { type IMagickImage, ImageMagick } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
-import { initialiseMagick, interFont } from "../../codec/magick-runtime.ts";
+import { bundledMagickFont, initialiseMagick } from "../../codec/magick-runtime.ts";
 import { drawingHandlers } from "../../codec/primitive-drawing.ts";
 import type { PrimitiveContext } from "../../codec/primitives-api.ts";
 import { drawingAdapters, drawingPending, drawingSpecs } from "../../magick/drawing.ts";
@@ -40,7 +40,7 @@ function context(image: IMagickImage): PrimitiveContext {
 		image: () => image,
 		collection: notUsed,
 		source: notUsed,
-		interFont,
+		font: bundledMagickFont,
 		replaceImage: notUsed,
 		replaceCollection: notUsed,
 		checkExtent: (w, h) => assert.ok(w > 0 && h > 0 && w * h <= 16_000_000),
@@ -300,7 +300,7 @@ it("refuses unknown fields, interpolation, invalid paths and oversized allocatio
 	ImageMagick.read(photo, (image) => {
 		const ctx = {
 			...context(image),
-			interFont: notUsed,
+			font: notUsed,
 			checkExtent: () => {
 				throw Error("fixture extent refused");
 			},

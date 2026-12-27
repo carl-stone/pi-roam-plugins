@@ -43,7 +43,7 @@ function run(id: PrimitiveId, frame: IMagickImage, args?: Args, maxSide = 128): 
 			image: () => frame,
 			collection: no,
 			source: no,
-			interFont: no,
+			font: no,
 			replaceImage: no,
 			replaceCollection: no,
 			checkExtent: (w, h, frames) => {

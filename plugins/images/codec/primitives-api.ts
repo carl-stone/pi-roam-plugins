@@ -2,12 +2,14 @@
 import type { IMagickImage, IMagickImageCollection } from "@imagemagick/magick-wasm";
 import type { Args, PrimitiveId, Value } from "../magick/spec.ts";
 
+import type { FontSelection } from "./font-types.ts";
+
 export type PrimitiveContext = {
 	image: () => IMagickImage;
 	collection: () => IMagickImageCollection;
 	source: (id: string) => IMagickImage;
-	/** Register the bundled Inter file inside the WASM filesystem on demand. */
-	interFont: (weight?: "regular" | "bold") => string;
+	/** Register only a vetted bundled or job-local face inside the WASM filesystem. */
+	font: (selection: FontSelection, text?: string) => string;
 	/** Copy callback-owned results now, before returning to the binding. */
 	replaceImage: (image: IMagickImage) => void;
 	replaceCollection: (images: Iterable<IMagickImage>) => void;

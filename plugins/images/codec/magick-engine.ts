@@ -11,8 +11,9 @@ import {
 } from "@imagemagick/magick-wasm";
 import { byId, checkSteps, MAX_SEQUENCE, MAX_SOURCES } from "../magick/registry.ts";
 import { type PrimitiveId, type Value, validate } from "../magick/spec.ts";
+import type { WorkspaceFace } from "./font-input.ts";
 import { formats, MAX_EDGE, MAX_FRAMES, MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, type RasterFormat } from "./limits.ts";
-import { interFont } from "./magick-runtime.ts";
+import { magickFontResolver } from "./magick-runtime.ts";
 import { collectionHandlers } from "./primitive-collection.ts";
 import { colourHandlers } from "./primitive-colour.ts";
 import { compressionHandlers } from "./primitive-compression.ts";
@@ -76,8 +77,8 @@ function measure(images: readonly IMagickImage[]) {
 	return area;
 }
 
-async function decode(data: Buffer, format: ByteSource["type"], first = false) {
-	const bytes = format === "svg" ? await svgRaster(data) : data;
+async function decode(data: Buffer, format: ByteSource["type"], first = false, fonts: readonly WorkspaceFace[] = []) {
+	const bytes = format === "svg" ? await svgRaster(data, undefined, undefined, undefined, fonts) : data;
 	const selected = format === "svg" ? "png" : format;
 	if (detectRasterFormat(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) !== selected)
 		throw Error("Image bytes do not match the selected format");
@@ -136,7 +137,11 @@ function collectionFormat(format: RasterFormat) {
 	return format === "gif" || format === "webp" || format === "tiff";
 }
 
-export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterCodecResult> {
+export async function runMagick(
+	job: MagickJob,
+	buffer: Buffer,
+	fonts: readonly WorkspaceFace[] = [],
+): Promise<RasterCodecResult> {
 	if (
 		!Array.isArray(job.inputs) ||
 		job.inputs.length > MAX_SEQUENCE ||
@@ -155,6 +160,7 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 		job.sources.map(({ id }) => id),
 		!!job.format,
 		job.format,
+		new Set(fonts.map(({ id }) => id)),
 	);
 	let offset = 0;
 	const segments = [...job.inputs, ...job.sources].map(({ type, length }) => {
@@ -185,7 +191,7 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 	const request: PrimitiveContext = {
 		image: active,
 		collection: () => sequence,
-		interFont,
+		font: magickFontResolver(fonts),
 		source: (id) => {
 			const image = auxiliary.get(id)?.[0];
 			if (!image) throw Error("The auxiliary image is unavailable");
@@ -222,7 +228,7 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 			sequence.push(MagickImage.create(new MagickColor(job.canvas.color), job.canvas.width, job.canvas.height));
 		}
 		for (const [i, source] of job.inputs.entries()) {
-			const decoded = await decode(segments[i]!, source.type);
+			const decoded = await decode(segments[i]!, source.type, false, fonts);
 			try {
 				if (sequence.length + decoded.length > MAX_FRAMES) throw Error("Image frames exceed the pixel budget");
 				sequence.push(...decoded.splice(0));
@@ -233,7 +239,7 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 		}
 		const baseline = measure(sequence);
 		for (const [i, source] of job.sources.entries()) {
-			const decoded = await decode(segments[job.inputs.length + i]!, source.type, true);
+			const decoded = await decode(segments[job.inputs.length + i]!, source.type, true, fonts);
 			auxiliary.set(source.id, decoded);
 			auxiliaryPixels += measure(decoded);
 			if (baseline + auxiliaryPixels > MAX_PIXELS)

@@ -24,7 +24,7 @@ function run(image: IMagickImage, id: PrimitiveId, args: Args = {}, aux?: IMagic
 			assert.ok(aux);
 			return aux;
 		},
-		interFont: unexpected,
+		font: unexpected,
 		replaceImage: unexpected,
 		replaceCollection: unexpected,
 	};

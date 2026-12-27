@@ -22,11 +22,32 @@ A recipient can substitute a compatible wasm32 Q8 binary in `raster-codec-scalar
 
 See [Images codec corresponding source](corresponding-source.md) for the release archive and its SHA-256, rebuild and replacement instructions, and the x86-64 qualification report.
 
-## resvg and Inter
+## resvg and bundled fonts
 
 The installed `@resvg/resvg-wasm` 2.6.2 dependency contains `index_bg.wasm`. See [resvg source at its npm git revision](https://github.com/yisibl/resvg-js/tree/9ca058462ac529120c8cc84ddcd6fef644cc5406) and its [MPL 2.0 licence text](fonts/resvg-MPL-2.0.txt). The tag does not contain a Cargo lockfile; the package digest below identifies the published WASM, not a verified bit-for-bit Rust rebuild.
 
-The two supplied fonts are unmodified Inter Regular and Bold from the [Inter 4.1 release](https://github.com/rsms/inter/releases/tag/v4.1), copyright 2016 The Inter Project Authors. See the [complete SIL Open Font License 1.1 and copyright notice](fonts/Inter-OFL-1.1.txt). No fonts outside those two files are loaded by the SVG renderer.
+The two supplied fonts are unmodified Inter Regular and Bold from the [Inter 4.1 release](https://github.com/rsms/inter/releases/tag/v4.1), copyright 2016 The Inter Project Authors. See the [complete SIL Open Font License 1.1 and copyright notice](fonts/Inter-OFL-1.1.txt).
+
+### Niphra static instances
+
+Niphra Sans, Niphra Serif and Niphra Mono are static 400 and 700 instances of the upright Latin fonts in `@earendil-works/elanor-fonts` 0.3.0 ([published source](https://github.com/earendil-works/elanor/tree/ba6c0a116eaa6674791f58cd4d6ca5221377a6e3/packages/fonts)). These are modified derivatives distributed under SIL OFL 1.1. The original notices are [Niphra Sans](fonts/niphra-sans.txt), [Niphra Serif](fonts/niphra-serif.txt) and [Niphra Mono](fonts/niphra-mono.txt). The derivatives keep the character coverage of those three input files; supplemental browser font files are not included.
+
+At authoring time, `wawoff2` 2.0.1 decompresses each pinned WOFF2 to `Niphra{Sans,Serif,Mono}-variable.ttf`. Run `python plugins/images/vendor/fonts/derive-niphra.py INPUT_DIRECTORY OUTPUT_DIRECTORY` with FontTools 4.61.1 (platform-independent wheel SHA-256 `17d2bf5d541add43822bcf0c43d7d847b160c9bb01d15d5007d84e2217aaa371`). It instantiates the chosen weights, sets the static names and style flags, preserves timestamps and checks character coverage. The plugin ships the resulting TTF files. Installation and rendering do not run the authoring tools.
+
+| Verified input | SHA-256 |
+| --- | --- |
+| `NiphraSans-latin.woff2` | `e7a60ac4d4cd2132de7e1220f2f4ad7454bd0349fe8fa8deb21ab4619deffc15` |
+| `NiphraSerif.woff2` | `d2d76ffdc47da34137f766172eda5c03e5c206473600ecdd0ed556020951e776` |
+| `NiphraMono-latin.woff2` | `36e0565be49a059428d2c0a37708afab49e30051eaa4c7c4d71d2cd76618550a` |
+
+| Static asset | SHA-256 |
+| --- | --- |
+| `NiphraSans-Regular.ttf` | `aedb233fdead9940aa5398b54a135c4f88b46f0bb43d3dafd32ec0198ffa05a6` |
+| `NiphraSans-Bold.ttf` | `d410971a163bcf98a1b691b7f100584d7ed4347ea4b80714e4d2448890e25a3e` |
+| `NiphraSerif-Regular.ttf` | `5335df84c003605cc21cd43fdcd6e2b87ee6e2fdd02935079fbfbc71db03feb6` |
+| `NiphraSerif-Bold.ttf` | `0a68ea4dd4f64f302d34a4ef7c6076ee791dd821dbfb73985476c290888cb43c` |
+| `NiphraMono-Regular.ttf` | `f800a944d5650da0ef9e79dc980eca936077bb21e87f3da385e4f34c6676289f` |
+| `NiphraMono-Bold.ttf` | `2ecc24d91bf2ee7457b94d7955a41bf0727f8681f5eec7917fc445cfeee2b64d` |
 
 ## Release asset pins
 

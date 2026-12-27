@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { resolveWriteTarget } from "../../shared/write-target/worker.ts";
+import { FONT_ERRORS } from "./codec/font-types.ts";
 import { MAX_INPUT } from "./codec/limits.ts";
 
 function same(a: string, b: string): boolean {
@@ -72,15 +73,22 @@ export class SessionFiles {
 		}
 	}
 
-	async read(path: string): Promise<Buffer> {
+	async read(path: string, maximum = MAX_INPUT, kind: "image" | "font" = "image"): Promise<Buffer> {
 		await this.#canonical(path);
 		const opened = await this.env.openBinaryReader(path, { noFollow: true }, this.ctx);
-		if (!opened.ok) throw Error("Could not open a regular workspace image");
+		if (!opened.ok)
+			throw Error(
+				kind === "font" ? "Could not open a regular workspace font" : "Could not open a regular workspace image",
+			);
 		const reader = opened.value;
 		try {
 			const before = await reader.info(this.ctx);
-			if (!before.ok || before.value.kind !== "file" || before.value.size < 1 || before.value.size > MAX_INPUT) {
-				throw Error("Image input must be a non-empty regular file no larger than 16 MiB");
+			if (!before.ok || before.value.kind !== "file" || before.value.size < 1 || before.value.size > maximum) {
+				throw Error(
+					kind === "font"
+						? FONT_ERRORS.budget
+						: "Image input must be a non-empty regular file no larger than 16 MiB",
+				);
 			}
 			const data = await reader.read(0, before.value.size + 1, this.ctx);
 			const after = await reader.info(this.ctx);
@@ -91,7 +99,11 @@ export class SessionFiles {
 				before.value.size !== after.value.size ||
 				before.value.mtimeMs !== after.value.mtimeMs
 			)
-				throw Error("Image input changed during read or could not be read completely");
+				throw Error(
+					kind === "font"
+						? "Font input changed during read or could not be read completely"
+						: "Image input changed during read or could not be read completely",
+				);
 			return Buffer.from(data.value.buffer, data.value.byteOffset, data.value.byteLength);
 		} finally {
 			await reader.close(BACKGROUND_CONTEXT);

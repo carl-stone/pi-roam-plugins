@@ -1,8 +1,9 @@
+import { FONT_ERRORS } from "../codec/font-types.ts";
 import type { RasterFormat } from "../codec/limits.ts";
 import { collectionPending, collectionSpecs } from "./collection.ts";
 import { colourSpecs } from "./colour.ts";
 import { compressionSpecs } from "./compression.ts";
-import { drawingAdapters, drawingPending, drawingSpecs } from "./drawing.ts";
+import { drawingAdapters, drawingFontSelections, drawingPending, drawingSpecs } from "./drawing.ts";
 import { filtersSpecs } from "./filters.ts";
 import { geometrySpecs } from "./geometry.ts";
 import { bindingInventory, imageProperties } from "./inventory.ts";
@@ -51,6 +52,7 @@ export function checkSteps(
 	sources: readonly string[],
 	willWrite: boolean,
 	outputFormat?: RasterFormat,
+	fonts: ReadonlySet<string> = new Set(),
 ): CheckedStep[] {
 	if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_STEPS)
 		throw Error("Image pipelines require 1–12 steps");
@@ -75,6 +77,9 @@ export function checkSteps(
 		}
 		const args = step.args ?? {};
 		validate(descriptor.args, args, `step ${index + 1} args`);
+		for (const { fontId } of drawingFontSelections(descriptor.id, args)) {
+			if (fontId !== undefined && !fonts.has(fontId)) throw Error(FONT_ERRORS.missing);
+		}
 		for (const field of descriptor.sourceFields ?? []) {
 			const id = args[field];
 			if (typeof id !== "string" || !permitted.has(id))

@@ -3,6 +3,8 @@
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { IMagickImage } from "@imagemagick/magick-wasm";
+import { unpackFonts, type WorkspaceFace } from "./font-input.ts";
+import { FONT_ERRORS, fontSelection } from "./font-types.ts";
 import {
 	formats,
 	MAX_EDGE,
@@ -42,7 +44,12 @@ function checkImage(image: IMagickImage, request: RasterCodecRequest) {
 function inputMatches(bytes: Buffer, format: InputFormat) {
 	return format === "svg" ? looksLikeSvg(bytes) : detectRasterFormat(bytes) === format;
 }
-async function processImage(job: Job, primary: Buffer, overlay?: Buffer): Promise<RasterCodecResult> {
+async function processImage(
+	job: Job,
+	primary: Buffer,
+	overlay: Buffer | undefined,
+	fonts: readonly WorkspaceFace[],
+): Promise<RasterCodecResult> {
 	const { operation: op } = job;
 	const rasterize = (bytes: Buffer, format: InputFormat, main: boolean) =>
 		format === "svg"
@@ -51,6 +58,7 @@ async function processImage(job: Job, primary: Buffer, overlay?: Buffer): Promis
 					main && op.action === "svg_render" ? op.width : undefined,
 					main && op.action === "svg_render" ? op.height : undefined,
 					main && op.action === "svg_render" ? op.density : undefined,
+					fonts,
 				)
 			: Promise.resolve(bytes);
 	if (
@@ -63,7 +71,16 @@ async function processImage(job: Job, primary: Buffer, overlay?: Buffer): Promis
 	const bytes = await rasterize(primary, job.input, true);
 	let layer: RasterCodecRequest["layer"];
 	if (op.action === "text") {
-		layer = { bytes: await textRaster(op.text!, op.text_size ?? 24, op.text_color ?? "#FFFFFF"), input: "png" };
+		layer = {
+			bytes: await textRaster(
+				op.text!,
+				op.text_size ?? 24,
+				op.text_color ?? "#FFFFFF",
+				fontSelection({ family: op.text_family, weight: op.text_weight, fontId: op.text_font_id }),
+				fonts,
+			),
+			input: "png",
+		};
 	} else if (overlay && job.overlay) {
 		layer = {
 			bytes: await rasterize(overlay, job.overlay, false),
@@ -95,13 +112,13 @@ async function run(): Promise<Uint8Array[]> {
 		inputLength: number;
 		overlayLength: number;
 	};
-	if (version === 1 && job?.action === "magick") {
+	if (version !== 1 || !job || (job.action !== "process" && job.action !== "magick")) throw Error("Invalid job input");
+	const { fonts, imageBytes } = unpackFonts(job.fonts, bytes);
+	if (job.action === "magick") {
 		await initialiseMagick(false);
-		return resultFrame(await runMagick(job, bytes));
+		return resultFrame(await runMagick(job, imageBytes, fonts));
 	}
 	if (
-		version !== 1 ||
-		job?.action !== "process" ||
 		!job.operation ||
 		!formats.includes(job.format as RasterFormat) ||
 		!Number.isInteger(inputLength) ||
@@ -110,11 +127,16 @@ async function run(): Promise<Uint8Array[]> {
 		inputLength > MAX_INPUT ||
 		overlayLength < 0 ||
 		overlayLength > MAX_INPUT ||
-		inputLength + overlayLength !== bytes.length
+		inputLength + overlayLength !== imageBytes.length
 	)
 		throw Error("Invalid job input");
 	return resultFrame(
-		await processImage(job, bytes.subarray(0, inputLength), overlayLength ? bytes.subarray(inputLength) : undefined),
+		await processImage(
+			job,
+			imageBytes.subarray(0, inputLength),
+			overlayLength ? imageBytes.subarray(inputLength) : undefined,
+			fonts,
+		),
 	);
 }
 
@@ -129,6 +151,7 @@ function resultFrame({ bytes: encoded, images, ...result }: RasterCodecResult) {
 // Only publish our own bounded, prepared messages. Never return decoder text or paths.
 const known =
 	/^(?:Image (?:dimensions exceed the pixel budget|frames exceed the pixel budget|bytes do not match the selected format|operation exceeds the pixel budget|output exceeds limit)|SVG (?:is outside the offline subset \(no external references, stylesheets or active content\)|exceeds the 5 MiB input limit|raster dimensions exceed the pixel limit|raster dimensions exceed the pixel budget|external resources are unavailable|raster exceeds the output budget)|Crop is outside the (?:input image|active frame)|Choose a frame explicitly or use GIF, WebP or TIFF output|The requested frame is unavailable|Image pipeline exceeds the aggregate work budget|Image pipeline measurements exceed the result budget|Images and auxiliary sources exceed the pixel budget|Overlay is larger than the input image|Text has no glyphs available in the bundled font|Text has empty raster bounds|Raster decoder reported a warning|Encoded image exceeds the output budget|Output frames exceed the pixel budget|Frame files exceed the output budget|Channel extraction to animated output requires a still frame|Frames do not fit inside the spritesheet|Supply one delay per frame, or a single delay\.|Specify a spritesheet layout with 2–64 frames)$/;
+const knownFontErrors = new Set<string>(Object.values(FONT_ERRORS));
 let outgoing: Uint8Array[];
 try {
 	outgoing = await run();
@@ -137,7 +160,10 @@ try {
 	outgoing = frame({
 		version: 1,
 		ok: false,
-		error: text.length <= 160 && known.test(text) ? text : "Image could not be processed within the codec limits",
+		error:
+			text.length <= 160 && (known.test(text) || knownFontErrors.has(text))
+				? text
+				: "Image could not be processed within the codec limits",
 	});
 }
 await pipeline(Readable.from(outgoing), process.stdout);

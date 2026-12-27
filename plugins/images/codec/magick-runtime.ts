@@ -1,7 +1,9 @@
 // Fixed ImageMagick policy adapted from PiClaw v4.1.3 (MIT). See vendor/PROVENANCE.md.
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { ConfigurationFiles, initializeImageMagick, Magick, ResourceLimits } from "@imagemagick/magick-wasm";
+import { ConfigurationFiles, Drawables, initializeImageMagick, Magick, ResourceLimits } from "@imagemagick/magick-wasm";
+import { requireGlyphs, type WorkspaceFace } from "./font-input.ts";
+import { bundledFile, FONT_ERRORS, FONT_FAMILIES, FONT_WEIGHTS, type FontSelection, MAX_FONTS } from "./font-types.ts";
 import { MAX_EDGE, MAX_FRAMES, MAX_JPEG_PIXELS, MAX_PIXELS } from "./limits.ts";
 
 // A production child owns one job. Tests using the public bindings share this preparation per process.
@@ -18,8 +20,12 @@ async function load(camera: boolean) {
 		<policy domain="filter" rights="none" pattern="*"/>
 		<policy domain="path" rights="none" pattern="*"/>
 		<policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Regular.ttf"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Bold.ttf"/>
+		${[
+			...FONT_FAMILIES.flatMap((family) => FONT_WEIGHTS.map((weight) => bundledFile(family, weight))),
+			...Array.from({ length: MAX_FONTS }, (_, slot) => [`User${slot}.ttf`, `User${slot}.otf`]).flat(),
+		]
+			.map((file) => `<policy domain="path" rights="read" pattern="/fonts/${file}"/>`)
+			.join("\n")}
 		<policy domain="coder" rights="none" pattern="*"/>
 		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
 		<policy domain="coder" rights="read" pattern="XC"/>
@@ -36,12 +42,40 @@ async function load(camera: boolean) {
 	ResourceLimits.time = 5n;
 }
 
-const fonts = new Set<string>();
-export function interFont(weight: "regular" | "bold" = "regular") {
-	const name = weight === "bold" ? "Inter-Bold.ttf" : "Inter-Regular.ttf";
-	if (!fonts.has(name)) {
+const bundled = new Set<string>();
+export function bundledMagickFont(selection: FontSelection = {}) {
+	const name = bundledFile(selection.family, selection.weight);
+	if (!bundled.has(name)) {
 		Magick.addFont(name, readFileSync(new URL(`../vendor/fonts/${name}`, import.meta.url)));
-		fonts.add(name);
+		bundled.add(name);
 	}
 	return name;
+}
+
+export function magickFontResolver(faces: readonly WorkspaceFace[]) {
+	const registered = new Set<string>();
+	return (selection: FontSelection, text?: string) => {
+		if (selection.fontId === undefined) return bundledMagickFont(selection);
+		const face = faces.find(({ id }) => id === selection.fontId);
+		if (!face) throw Error(FONT_ERRORS.missing);
+		if (text !== undefined) requireGlyphs(face, text);
+		if (!registered.has(face.id)) {
+			try {
+				Magick.addFont(face.file, face.bytes);
+				const metrics = new Drawables().font(face.file).fontPointSize(16).fontTypeMetrics(face.probe, false);
+				if (
+					!metrics ||
+					!Number.isFinite(metrics.textWidth) ||
+					!Number.isFinite(metrics.textHeight) ||
+					metrics.textWidth <= 0 ||
+					metrics.textHeight <= 0
+				)
+					throw Error(FONT_ERRORS.parse);
+			} catch {
+				throw Error(FONT_ERRORS.parse);
+			}
+			registered.add(face.id);
+		}
+		return face.file;
+	};
 }

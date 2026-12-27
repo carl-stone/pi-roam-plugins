@@ -1,8 +1,31 @@
 // Recipe examples adapted from PiClaw v4.1.3, copyright 2026 Rui Carmo (MIT).
 import { int, type JsonValue, obj, oneOf, opt, str } from "@earendil-works/pi-roam/v1";
+import {
+	BUNDLED_FAMILIES,
+	FONT_FAMILIES,
+	FONT_WEIGHTS,
+	MAX_FONT,
+	MAX_FONT_BYTES,
+	MAX_FONTS,
+} from "./codec/font-types.ts";
 import { formats } from "./codec/limits.ts";
 import { actionFields, type ImageProcessParams, imageActions, limits, PROCESS_TOOL } from "./contract.ts";
 import { primitiveHelp } from "./magick/registry.ts";
+
+const fontHelp = {
+	default: "Inter Regular",
+	families: FONT_FAMILIES.map((id) => ({ id, svgName: BUNDLED_FAMILIES[id].name })),
+	weights: [...FONT_WEIGHTS],
+	workspace: {
+		declarations: "fonts: [{id,path}]",
+		faces: MAX_FONTS,
+		maxFileBytes: MAX_FONT,
+		maxTotalBytes: MAX_FONT_BYTES,
+		recipeSelector: "text_font_id",
+		drawingSelector: "fontId",
+		svgSelector: "Use the font's exact internal family and its actual weight and style.",
+	},
+};
 
 export const HelpInput = obj({
 	primitive: opt(str({ min: 1, max: 80 })),
@@ -123,9 +146,10 @@ export function help(
 			tool: PROCESS_TOOL,
 			action,
 			required: ["input", ...details.required],
-			optional: details.fields.filter((key) => !details.required.includes(key)),
+			optional: [...details.fields.filter((key) => !details.required.includes(key)), "fonts"],
 			group: details.group,
 			description: details.note,
+			...(action === "text" || action === "svg_render" ? { fonts: fontHelp } : {}),
 		};
 	}
 	if (workflow) {
@@ -153,6 +177,7 @@ export function help(
 		inputFormats: [...formats, "svg"],
 		outputFormats: [...formats],
 		limits,
+		fonts: fontHelp,
 		primitives: "Set scope to magick for the paged binding inventory.",
 	};
 }

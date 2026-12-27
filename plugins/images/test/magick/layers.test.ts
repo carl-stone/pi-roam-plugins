@@ -63,7 +63,7 @@ function fixture(input: IMagickImage, sources: Record<string, IMagickImage> = {}
 			assert.ok(Object.hasOwn(sources, id), "unavailable auxiliary image");
 			return sources[id]!;
 		},
-		interFont: () => {
+		font: () => {
 			throw Error("No fonts in layer tests");
 		},
 		checkExtent: (width: number, height: number, frames = 1) => {

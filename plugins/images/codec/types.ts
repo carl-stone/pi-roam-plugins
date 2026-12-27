@@ -1,8 +1,9 @@
 import type { ImageProcessParams } from "../contract.ts";
 import type { CheckedStep } from "../magick/registry.ts";
 import type { Value } from "../magick/spec.ts";
+import type { FontSource } from "./font-types.ts";
 import type { RasterFormat } from "./limits.ts";
-export type Operation = Omit<ImageProcessParams, "input" | "output" | "overlay" | "overwrite">;
+export type Operation = Omit<ImageProcessParams, "input" | "output" | "overlay" | "overwrite" | "fonts">;
 export type InputFormat = RasterFormat | "svg";
 export type RasterCodecRequest = {
 	action: "edit";
@@ -29,6 +30,7 @@ export type Job = {
 	format: RasterFormat;
 	operation: Operation;
 	overlay?: InputFormat;
+	fonts?: FontSource[];
 };
 
 export type ByteSource = { type: InputFormat; length: number };
@@ -37,6 +39,7 @@ export type MagickJob = {
 	inputs: ByteSource[];
 	canvas?: { width: number; height: number; color: string };
 	sources: ({ id: string } & ByteSource)[];
+	fonts?: FontSource[];
 	steps: CheckedStep[];
 	frame?: number;
 	format?: RasterFormat;

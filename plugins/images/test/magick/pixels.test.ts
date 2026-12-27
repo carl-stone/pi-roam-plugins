@@ -20,7 +20,7 @@ function run(image: IMagickImage, id: PrimitiveId, args: Args) {
 		checkExtent: (width, height) => assert.deepEqual([width, height], [image.width, image.height]),
 		collection: unexpected,
 		source: unexpected,
-		interFont: unexpected,
+		font: unexpected,
 		replaceImage: unexpected,
 		replaceCollection: unexpected,
 	};

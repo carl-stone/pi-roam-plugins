@@ -1,4 +1,5 @@
 import { arr, bool, int, lit, nul, num, obj, oneOf, opt, type Static, str, union } from "@earendil-works/pi-roam/v1";
+import { FONT_FAMILIES, FONT_ID, FONT_WEIGHTS, fontSelection } from "./codec/font-types.ts";
 import {
 	formats,
 	MAX_EDGE,
@@ -9,6 +10,7 @@ import {
 	MAX_PIXELS,
 	MAX_SVG,
 } from "./codec/limits.ts";
+import { FontDeclarations } from "./workspace-fonts.ts";
 
 export const HELP_TOOL = "rcarmo__images__tools__help";
 export const PROCESS_TOOL = "rcarmo__images__tools__process";
@@ -55,6 +57,7 @@ const colour = str({ pattern: "^#[0-9A-Fa-f]{6}$(?![\\s\\S])" });
 export const ProcessInput = obj({
 	action: oneOf(...imageActions, ...aliases),
 	input: path,
+	fonts: FontDeclarations,
 	output: opt(path),
 	format: opt(oneOf(...formats)),
 	overwrite: opt(bool()),
@@ -92,13 +95,16 @@ export const ProcessInput = obj({
 	channel: opt(int({ min: 0, max: 3 })),
 	text: opt(str({ min: 1, max: 512 })),
 	text_color: opt(colour),
+	text_family: opt(oneOf(...FONT_FAMILIES)),
+	text_weight: opt(oneOf(...FONT_WEIGHTS)),
+	text_font_id: opt(str({ min: 1, max: 32, pattern: FONT_ID })),
 	text_size: opt(int({ min: 8, max: 200 })),
 	density: opt(int({ min: 1, max: 1200 })),
 	affine_matrix: opt(arr(num({ min: -16, max: 16 }), { min: 4, max: 4 })),
 	strip_metadata: opt(bool()),
 });
 export type ImageProcessParams = Static<typeof ProcessInput>;
-type Field = Exclude<keyof ImageProcessParams, "action" | "input">;
+type Field = Exclude<keyof ImageProcessParams, "action" | "input" | "fonts">;
 type Descriptor = { group: string; fields?: readonly Field[]; required?: readonly Field[]; note: string };
 const descriptors = {
 	info: {
@@ -152,9 +158,9 @@ const descriptors = {
 	},
 	text: {
 		group: "Layers",
-		fields: ["text_size", "text_color", "gravity"],
+		fields: ["text_size", "text_color", "gravity", "text_family", "text_weight", "text_font_id"],
 		required: ["text"],
-		note: "Place an Inter text label using resvg. Default: 24 px, white, southeast.",
+		note: "Place an Inter text label using resvg. Set text_family/text_weight for a bundled face, or text_font_id for one declared workspace face. Default: Inter Regular, 24 px, white, southeast.",
 	},
 	extract_channel: {
 		group: "Layers",
@@ -216,14 +222,17 @@ export function normaliseOperation(input: ImageProcessParams): ImageProcessParam
 	const action =
 		input.action === "grayscale" ? "greyscale" : input.action === "normalise" ? "normalize" : input.action;
 	const { fields, required } = actionFields(action);
-	const allowed = new Set<string>(["action", "input", ...fields]);
+	const allowed = new Set<string>(["action", "input", "fonts", ...fields]);
 	for (const key of Object.keys(input)) if (!allowed.has(key)) throw Error(`${action} does not accept ${key}.`);
 	for (const key of required) if (input[key] === undefined) throw Error(`${action} requires ${key}.`);
 	if (input.overwrite && !input.output) throw Error("Replacing a file requires an explicit output path.");
 	if (action === "resize" && !input.width && !input.height) throw Error("Resize requires width or height.");
 	if (action === "median" && input.median_size !== undefined && input.median_size % 2 !== 1)
 		throw Error("Median size must be odd.");
-	if (action === "text" && !input.text?.trim()) throw Error("Text must contain visible characters.");
+	if (action === "text") {
+		if (!input.text?.trim()) throw Error("Text must contain visible characters.");
+		fontSelection({ family: input.text_family, weight: input.text_weight, fontId: input.text_font_id });
+	}
 	if (action === "affine") {
 		const [a, b, c, d] = input.affine_matrix!;
 		if (a! * d! === b! * c!) throw Error("Affine matrix must be invertible.");

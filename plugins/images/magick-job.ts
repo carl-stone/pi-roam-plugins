@@ -16,12 +16,14 @@ import {
 import { formats, MAX_EDGE, MAX_FRAMES, MAX_INPUT, MAX_OUTPUT } from "./codec/limits.ts";
 import { detectRasterFormat } from "./codec/raster-format.ts";
 import type { ByteSource, MagickJob } from "./codec/types.ts";
+import { drawingFontSelections } from "./magick/drawing.ts";
 import { checkSteps, MAX_SEQUENCE, MAX_SOURCES, MAX_STEPS, type Step } from "./magick/registry.ts";
 import type { Value } from "./magick/spec.ts";
 import { color, validate } from "./magick/spec.ts";
 import { outputFormat, signature } from "./process.ts";
 import type { RunMagick } from "./run-codec.ts";
 import { relativeNames, type SessionFiles } from "./session-files.ts";
+import { FontDeclarations, readWorkspaceFonts, workspaceFonts } from "./workspace-fonts.ts";
 
 export const MAGICK_TOOL = "rcarmo__images__tools__magick";
 const path = str({ min: 1, max: 4096 });
@@ -40,6 +42,7 @@ export const MagickInput = obj({
 		}),
 	),
 	steps,
+	fonts: FontDeclarations,
 	frame: opt(int({ min: 0, max: MAX_FRAMES - 1 })),
 	output: opt(path),
 	format: opt(oneOf(...formats)),
@@ -81,13 +84,15 @@ export function validateJob(args: MagickInput) {
 		relativeNames(name).join("/"),
 	);
 	const sources = (args.sources ?? []).map(({ id, path }) => ({ id, path: relativeNames(path).join("/") }));
+	const fonts = workspaceFonts(args.fonts);
 	const steps = checkSteps(
 		args.steps as Step[],
 		sources.map(({ id }) => id),
 		!!output,
 		format,
+		new Set(fonts.map(({ id }) => id)),
 	);
-	return { input, output, format, sources, steps };
+	return { input, output, format, sources, fonts, steps };
 }
 
 export async function magickImage(args: MagickInput, files: SessionFiles, run: RunMagick): Promise<MagickResult> {
@@ -97,7 +102,7 @@ export async function magickImage(args: MagickInput, files: SessionFiles, run: R
 	} catch (error) {
 		return failed("invalid", error);
 	}
-	const { input, output, format, sources, steps } = prepared;
+	const { input, output, format, sources, fonts, steps } = prepared;
 	const parts: Buffer[] = [];
 	let target: string | undefined;
 	let original: Buffer | undefined;
@@ -128,6 +133,16 @@ export async function magickImage(args: MagickInput, files: SessionFiles, run: R
 		}
 		for (const path of input) job.inputs.push(await read(await files.path(path)));
 		for (const source of sources) job.sources.push({ id: source.id, ...(await read(await files.path(source.path))) });
+		if (
+			fonts.length &&
+			![...job.inputs, ...job.sources].some(({ type }) => type === "svg") &&
+			!steps.some(({ op, args }) => drawingFontSelections(op, args).some(({ fontId }) => fontId !== undefined))
+		)
+			throw Error("Declare workspace fonts only for SVG input or a selected drawing fontId");
+		const loadedFonts = await readWorkspaceFonts(files, fonts, 2 * MAX_INPUT - total);
+		if (loadedFonts.descriptions.length) job.fonts = loadedFonts.descriptions;
+		parts.push(...loadedFonts.parts);
+		await files.assertCurrent();
 	} catch (error) {
 		return failed("workspace", error);
 	}

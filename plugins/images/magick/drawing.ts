@@ -1,3 +1,4 @@
+import { FONT_FAMILIES, FONT_ID, FONT_WEIGHTS, fontSelection } from "../codec/font-types.ts";
 import {
 	type Args,
 	array,
@@ -18,7 +19,14 @@ export const drawCoordinateLimit = 4096;
 const pos = integer(-drawCoordinateLimit, drawCoordinateLimit);
 const spacing = number(-16, 32);
 const color = string(9, 7, String.raw`^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?(?![\s\S])`);
-const weight = choice("regular", "bold");
+const bundled = { family: choice(...FONT_FAMILIES), weight: choice(...FONT_WEIGHTS) };
+const font = { ...bundled, fontId: string(32, 1, FONT_ID) };
+export function drawingFontSelections(id: PrimitiveId, args: Args) {
+	if (id === "image.draw") return (args.commands as Args[]).filter(({ op }) => op === "font").map(fontSelection);
+	if (id === "image.annotate" || id === "drawables.fontTypeMetrics" || id === "image.polaroid")
+		return [fontSelection(args)];
+	return [];
+}
 const gravity = choice(
 	"baseline",
 	"northwest",
@@ -55,7 +63,7 @@ const commands = array(
 		command("fillColor", { color }),
 		command("fillOpacity", { percent: number(0, 100) }),
 		command("fillRule", { rule: choice("evenOdd", "nonZero") }),
-		command("font", { weight }),
+		object({ op: choice("font"), ...font }, ["op"]),
 		command("fontPointSize", { size: integer(6, 96) }),
 		command("gravity", { gravity }),
 		command("line", { ...xy, toX: pos, toY: pos }),
@@ -86,16 +94,17 @@ export const drawingSpecs: readonly PrimitiveSpec[] = [
 		id: "image.annotate",
 		effect: "mutate",
 		status: "adapted",
-		args: object({ ...xy, text, weight, gravity, size: integer(6, 96), angle: number(-45, 45), color }, [
+		args: object({ ...xy, text, ...font, gravity, size: integer(6, 96), angle: number(-45, 45), color }, [
 			"x",
 			"y",
 			"text",
 		]),
 		result: nil,
-		description: "Draw literal text at a numeric offset from the requested gravity, using bundled Inter.",
-		example: { x: 8, y: 22, text: "Café & tea", size: 16, color: "#242424" },
+		description:
+			"Draw literal text at a numeric offset from the requested gravity, using a bundled face or a declared workspace font.",
+		example: { x: 8, y: 22, text: "Café & tea", family: "niphra-serif", size: 16, color: "#242424" },
 		restrictions:
-			"Defaults to baseline gravity, Inter Regular, 16 points, black and no rotation. Up to four lines. Percent, at sign and backslash are rejected, not expanded. No raw geometry, host fonts or font paths.",
+			"Defaults to baseline gravity, Inter Regular, 16 points, black and no rotation. Up to four lines. Percent, at sign and backslash are rejected, not expanded. Set family and weight for a bundled face, or fontId for a declared workspace font. No raw geometry, host fonts or font paths.",
 	},
 	{
 		id: "image.draw",
@@ -111,24 +120,24 @@ export const drawingSpecs: readonly PrimitiveSpec[] = [
 			],
 		},
 		restrictions:
-			"State is local to this list. Paths start with an absolute move; subsequent absolute or relative moves and lines must stay within the coordinate budget. No draw scripts, caller callbacks or external resources. Percent, at sign and backslash are rejected in text.",
+			"State is local to this list. Paths start with an absolute move; subsequent absolute or relative moves and lines must stay within the coordinate budget. No draw scripts, caller callbacks or external resources. The font command accepts family and weight or an exclusive fontId. Percent, at sign and backslash are rejected in text.",
 	},
 	{
 		id: "image.polaroid",
 		effect: "mutate",
 		status: "adapted",
-		args: object({ caption, weight, size: integer(6, 32), angle: number(-30, 30) }, ["caption"]),
+		args: object({ caption, ...bundled, size: integer(6, 32), angle: number(-30, 30) }, ["caption"]),
 		result: nil,
 		description: "Make a captioned Polaroid with a white frame, dark shadow and optional tilt.",
 		example: { caption: "Café", angle: 6 },
 		restrictions:
-			"Required single-line literal caption; ImageMagick may wrap it. Percent, at sign and backslash are rejected. Defaults to Inter Regular, 16 points and no tilt. Bilinear interpolation only. A conservative intermediate extent must fit the pixel budget.",
+			"Required single-line literal caption; ImageMagick may wrap it. Percent, at sign and backslash are rejected. Defaults to Inter Regular, 16 points and no tilt. Bundled fonts only. Bilinear interpolation only. A conservative intermediate extent must fit the pixel budget.",
 	},
 	{
 		id: "drawables.fontTypeMetrics",
 		effect: "inspect",
 		status: "adapted",
-		args: object({ text: plain(128, 1), size: integer(6, 96), weight }, ["text"]),
+		args: object({ text: plain(128, 1), size: integer(6, 96), ...font }, ["text"]),
 		result: object({
 			ascent: metric,
 			descent: metric,
@@ -138,10 +147,10 @@ export const drawingSpecs: readonly PrimitiveSpec[] = [
 			underlinePosition: metric,
 			underlineThickness: metric,
 		}),
-		description: "Measure a single line of literal text in bundled Inter without changing the image.",
+		description: "Measure a single line of literal text in the chosen face without changing the image.",
 		example: { text: "Café", weight: "bold", size: 18 },
 		restrictions:
-			"Defaults to Inter Regular and 16 points. Percent, at sign and backslash are rejected. The codec creates a fixed 1×1 transparent measurement canvas; there is no caller-supplied canvas or font path.",
+			"Defaults to Inter Regular and 16 points. Pass family and weight or a declared fontId. Percent, at sign and backslash are rejected. The codec creates a fixed 1×1 transparent measurement canvas; there is no caller-supplied canvas or font path.",
 	},
 ];
 
