@@ -21,4 +21,4 @@ Hydra has no agent pairing tool. Read `rcarmo.hydra:hydra-provision` in Pi Docs 
 
 Never ask for the command or pairing record, pass it to a tool, or put it in chat or logs. Either grants a single claim for ten minutes. A replacement invalidates the unused invitation.
 
-The owner can revoke pairing without removing the machine or changing its workspace permissions. Removing the machine also revokes pairing. Both leave the remote service and files in place.
+The owner can revoke pairing without removing the machine or changing its workspace permissions, including when a damaged local pin shows the link as unavailable. If Pi says the pairing changed, ask the owner to check the machine again before confirming. Removing the machine also revokes pairing. Both leave the remote service and files in place.

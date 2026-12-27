@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { type FileHandle, lstat, open, rename, rm } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
 import type { PairingOptions } from "./contract.ts";
-import { locked, slotOf } from "./grants.ts";
+import { type CheckAuthority, locked, readStateFile, slotOf, statePath, withStateDirectory } from "./grants.ts";
 import { validOrigin } from "./relay.ts";
 import { parseReleaseBase, verifiedBundleCommand } from "./release-download.ts";
 import { installerCommand, validExecutionUser } from "./setup.ts";
@@ -32,17 +31,13 @@ function mode(route: string) {
 	if (route.startsWith("auto+")) return "private-auto";
 	return route.includes("://") ? "private" : "direct";
 }
+const distributionLimit = 4096;
+
 export async function setupMode(dir: string) {
-	const file = await open(join(dir, "distribution"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-	try {
-		if (!(await file.stat()).isFile()) return "unavailable";
-		const contents = Buffer.alloc(4097);
-		const { bytesRead } = await file.read(contents);
-		if (bytesRead >= contents.length) return "unavailable";
-		return mode(contents.toString("utf8", 0, bytesRead).trim().split(/\s+/)[0] ?? "");
-	} finally {
-		await file.close();
-	}
+	return withStateDirectory(dir, async (root) => {
+		const contents = await readStateFile(statePath(root, "distribution"), distributionLimit);
+		return mode(contents.trim().split(/\s+/)[0] ?? "");
+	}).catch(() => "unavailable");
 }
 function clientRoute(parent: string, options?: PairingOptions) {
 	if (!options) return parent;
@@ -58,56 +53,107 @@ function clientRoute(parent: string, options?: PairingOptions) {
 	return relay ? `${route},${relay}` : route;
 }
 
-// The sidecar and Pi run under the same trusted account. Never derive paths or
-// shell syntax from machine names. No invitation travels to the download site.
-async function createInvitation(dir: string, machine: string, options?: PairingOptions) {
-	const executionUser = options?.executionUser ?? "";
-	if (!validExecutionUser(executionUser)) throw new Error("Invalid Hydra execution account.");
-	return locked(dir, async () => {
-		const slot = slotOf(machine);
-		const folder = join(dir, slot);
-		const peer = await readFile(join(dir, "public"), "utf8");
-		const [address, base, x64, arm64, extra] = (await readFile(join(dir, "distribution"), "utf8"))
-			.trim()
-			.split(/\s+/);
-		const release = base && parseReleaseBase(base);
-		if (
-			extra !== undefined ||
-			!address ||
-			!validRoute(address) ||
-			!release ||
-			![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
-		)
-			throw new Error("Invalid Hydra distribution settings.");
-		const route = clientRoute(address, options);
-		// A stale request after deletion must never recreate an authorised slot.
-		const info = await lstat(folder);
-		if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-			throw new Error("Invalid Hydra machine directory.");
+async function readDistribution(root: FileHandle, options?: PairingOptions) {
+	const peer = await readStateFile(statePath(root, "public"), 64);
+	const [address, base, x64, arm64, extra] = (await readStateFile(statePath(root, "distribution"), distributionLimit))
+		.trim()
+		.split(/\s+/);
+	const release = base && parseReleaseBase(base);
+	if (
+		extra !== undefined ||
+		!address ||
+		!validRoute(address) ||
+		!release ||
+		![peer, x64, arm64].every((v) => v?.length === 64 && /^[a-f0-9]+$/.test(v))
+	)
+		throw new Error("Invalid Hydra distribution settings.");
+	return { peer, route: clientRoute(address, options), release, x64, arm64 };
+}
+
+async function writeTicket(folder: FileHandle, authorize?: CheckAuthority) {
+	const file = statePath(folder, "invite");
+	const ticket = randomBytes(32).toString("hex");
+	const pending = statePath(folder, ".invite.pending");
+	await rm(pending, { force: true }); // Inactive staging from an interrupted rotation.
+	const handle = await open(pending, "wx", 0o600);
+	let published = false;
+	try {
 		try {
-			await lstat(join(folder, "peer"));
-			throw new Error("Already paired.");
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		const ticket = randomBytes(32).toString("hex");
-		const pending = join(folder, `pending-${randomBytes(8).toString("hex")}`);
-		await writeFile(pending, ticket, { mode: 0o600, flag: "wx" });
-		try {
-			await rename(pending, join(folder, "invite"));
+			await handle.writeFile(ticket);
+			await handle.sync();
 		} finally {
-			await rm(pending, { force: true });
+			await handle.close();
 		}
-		return { release, x64, arm64, executionUser, record: `${peer} ${route} ${slot} ${ticket}` };
+		await authorize?.();
+		await rename(pending, file);
+		published = true;
+		await folder.sync();
+		await authorize?.();
+		return ticket;
+	} catch (error) {
+		// Roll forward, never restore the ticket that this rotation superseded.
+		await rm(published ? file : pending, { force: true });
+		await folder.sync();
+		throw error;
+	}
+}
+
+async function retireTicket(dir: string, slot: string, expected: string) {
+	return locked(dir, (root) =>
+		withStateDirectory(statePath(root, slot), async (folder) => {
+			const file = statePath(folder, "invite");
+			if ((await readStateFile(file, 64)) === expected) {
+				await rm(file);
+				await folder.sync();
+			}
+		}),
+	).catch((error) => {
+		// Removal of the slot or consumption of the invitation is already safe.
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	});
 }
 
-export async function inviteRecord(dir: string, machine: string, options: PairingOptions) {
-	return (await createInvitation(dir, machine, options)).record;
+// The sidecar and Pi run under the same trusted account. Never derive paths or
+// shell syntax from machine names. No invitation travels to the download site.
+async function createInvitation(dir: string, machine: string, options?: PairingOptions, authorize?: CheckAuthority) {
+	const executionUser = options?.executionUser ?? "";
+	if (!validExecutionUser(executionUser)) throw new Error("Invalid Hydra execution account.");
+	const slot = slotOf(machine);
+	let issued: string | undefined;
+	try {
+		const result = await locked(dir, async (root) => {
+			await authorize?.();
+			const setup = await readDistribution(root, options);
+			// A stale request after deletion must never recreate an authorised slot.
+			const ticket = await withStateDirectory(statePath(root, slot), async (folder) => {
+				try {
+					await lstat(statePath(folder, "peer"));
+					throw new Error("Already paired.");
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				}
+				issued = await writeTicket(folder, authorize);
+				return issued;
+			});
+			return { ...setup, ticket };
+		});
+		// Closing the slot and lock descriptors can yield, too. Never deliver a
+		// record to a caller who has since lost access. Retire only our own grant.
+		await authorize?.();
+		const { peer, route, ticket, ...assets } = result;
+		return { ...assets, executionUser, record: `${peer} ${route} ${slot} ${ticket}` };
+	} catch (error) {
+		if (issued) await retireTicket(dir, slot, issued);
+		throw error;
+	}
 }
 
-export async function invite(dir: string, machine: string, options?: PairingOptions) {
-	const { release, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options);
+export async function inviteRecord(dir: string, machine: string, options: PairingOptions, authorize?: CheckAuthority) {
+	return (await createInvitation(dir, machine, options, authorize)).record;
+}
+
+export async function invite(dir: string, machine: string, options?: PairingOptions, authorize?: CheckAuthority) {
+	const { release, x64, arm64, executionUser, record } = await createInvitation(dir, machine, options, authorize);
 	return [
 		`(`,
 		`  set +x +v; set -eu; umask 077`,
