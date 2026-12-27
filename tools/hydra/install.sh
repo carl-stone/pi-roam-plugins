@@ -190,7 +190,7 @@ run_binding=
 current=-
 previous=-
 # The released template is also the managed-account unit. For a custom
-# binding, render only these directives. systemd resolves HOME and ~ itself
+# binding, render only these directives. systemd resolves HOME, SHELL and ~
 # for the named User; paths from NSS are never inserted into unit syntax.
 custom_unit() {
     awk -v mode="$2" -v user="$run_name" -v uid="$run_uid" -v gid="$run_gid" '
@@ -207,11 +207,12 @@ custom_unit() {
             directive(cmd, cmd " " uid " " gid, 4); next
         }
         /^Environment=HOME=/ { directive("Environment=HOME=/var/lib/pi-hydra", "", 5); next }
-        /^# Hydra execution account v1$/ { seen[6]++ }
+        /^Environment=SHELL=/ { directive("Environment=SHELL=/bin/sh", "", 6); next }
+        /^# Hydra execution account v1$/ { seen[7]++ }
         mode == "render" { print }
         END {
-            for (i = 1; i <= 6; i++)
-                if (seen[i] != (i == 5 && mode == "check" ? 0 : 1)) invalid = 1
+            for (i = 1; i <= 7; i++)
+                if (seen[i] != ((i == 5 || i == 6) && mode == "check" ? 0 : 1)) invalid = 1
             exit invalid
         }' "$1"
 }

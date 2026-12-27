@@ -28,7 +28,7 @@ Relay operators can observe endpoint IDs, network addresses, timing and traffic 
 
 For **Manual installation**, verify the matching archive against its release’s `SHA256SUMS` and extract it in a private directory. In the same settings, choose **Create pairing record** and **Copy pairing record**. Run the installer invocation shown there as root in a private terminal. Paste the record and press Enter only at the installer’s `Enter pairing record:` prompt. See **Manual installation** in `tools/hydra/installation.md` at the matching release tag for the terminal steps. Either method issues a single-use invitation that expires after ten minutes. Creating another replaces it. Keep commands and records out of chat and logs.
 
-The separate `pi-hydra-link` account holds the remote identity. Pi Roam commands use the execution account’s permissions; give it access only to the project folders it needs. Agents also need **Work** on the machine. A reconnect does not replay an interrupted command. Check what finished before trying again.
+The folder picker offers the execution account’s home. Terminals start in the selected folder and use the account’s login shell (or `/bin/sh` for managed `pi-hydra`). The separate `pi-hydra-link` account holds the remote identity. Pi Roam commands use the execution account’s permissions; give it access only to the project folders it needs. Agents also need **Work** on the machine. A reconnect does not replay an interrupted command. Check what finished before trying again.
 
 ## Provision with an agent
 

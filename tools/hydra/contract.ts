@@ -12,6 +12,51 @@ machineConnectorCases("Hydra over Iroh", async () => ({
 	machine: "fixture" as MachineId,
 }));
 
+it("uses the execution account's home and login shell through Hydra", { timeout: 8000 }, async (t) => {
+	const home = process.env.HYDRA_FIXTURE_HOME;
+	const shell = process.env.HYDRA_FIXTURE_SHELL;
+	assert.ok(home && shell);
+	const session = await connector(directory).connect("fixture" as MachineId, ctx);
+	t.after(() => session.close());
+	const { host } = session;
+	assert.equal(host.home, home);
+	const output: string[] = [];
+	const command = await host.env.exec(
+		["sh", "-c", 'printf "%s\\n" "$HOME" "$SHELL" "$PWD"'],
+		{ cwd: host.home, onOutput: (text) => void output.push(text) },
+		ctx,
+	);
+	assert.ok(command.ok);
+	assert.equal(command.value.exitCode, 0);
+	assert.equal(output.join(""), `${home}\n${shell}\n${home}\n`);
+
+	assert.ok(host.terminals);
+	const scope = "hydra-fixture-login";
+	let text = "";
+	const terminal = await host.terminals.open({
+		cwd: host.home,
+		cols: 80,
+		rows: 24,
+		keep: { scope },
+		onData: (bytes) => {
+			text += Buffer.from(bytes).toString();
+		},
+	});
+	const id = terminal.kept;
+	assert.ok(id);
+	try {
+		// No explicit argv: exercise pi-env's default login shell. The marker cannot
+		// be matched by the terminal echoing the command itself.
+		terminal.write(
+			'if test -n "$BASH_VERSION" && shopt -q login_shell && test "$PWD" = "$HOME"; then printf "HYDRA_%s\\n" "LOGIN_OK"; exit 0; fi; exit 1\r',
+		);
+		assert.equal(await terminal.exited, 0, text);
+		assert.match(text, /HYDRA_LOGIN_OK\r?\n/);
+	} finally {
+		await host.terminals.close(scope, id);
+	}
+});
+
 it("reattaches a kept terminal after closing its pi-env channel", { timeout: 10000 }, async (t) => {
 	const open = () => connector(directory).connect("fixture" as MachineId, ctx);
 	const first = await open();

@@ -15,6 +15,8 @@ import { readReport } from "../../plugins/hydra/metrics.server.ts";
 
 const dir = await mkdtemp(join(tmpdir(), "hydra-"));
 const socket = join(dir, "env");
+const home = join(dir, "execution home");
+const shell = "/bin/bash";
 const bundle = resolve(process.argv[2]);
 const binary = join(dir, "pi-roam-hydra");
 const children = new Set();
@@ -77,11 +79,14 @@ const server = createServer((s) => {
 		const line = buf.toString();
 		s.off("readable", hello);
 		assert.match(line, /^[a-f0-9]{32}\n$/);
-		const child = spawn(join(dir, "pi-env"), ["serve", "--token", line.trim()], {
-			cwd: dir,
-			env: { PATH: process.env.PATH, HOME: dir },
+		// Reproduce systemd's home, login shell and credentials for a selected account.
+		const child = spawn(join(dir, "run-env"), [String(process.getuid()), String(process.getgid())], {
+			cwd: home,
+			env: { PATH: process.env.PATH, HOME: home, SHELL: shell },
 			stdio: ["pipe", "pipe", "inherit"],
 		});
+		child.stdin.on("error", () => s.destroy());
+		child.stdin.write(buf);
 		s.pipe(child.stdin);
 		child.stdout.pipe(s);
 		s.on("close", () => child.stdin.end());
@@ -90,6 +95,7 @@ const server = createServer((s) => {
 });
 try {
 	execFileSync("tar", ["xzf", bundle, "-C", dir]);
+	await mkdir(home, { mode: 0o700 });
 	const addr = await testRoute();
 	const parent = join(dir, "p");
 	await mkdir(parent, { mode: 0o700 });
@@ -143,7 +149,7 @@ try {
 	await wait(async () => (await pathStatus(parent, slot)) === expected);
 	console.log(`Hydra package: selected Iroh path: ${expected}`);
 	const tests = spawn(process.execPath, ["--test", "tools/hydra/contract.ts"], {
-		env: { ...process.env, PI_HYDRA_DIR: parent },
+		env: { ...process.env, PI_HYDRA_DIR: parent, HYDRA_FIXTURE_HOME: home, HYDRA_FIXTURE_SHELL: shell },
 		stdio: "inherit",
 		timeout: 30000,
 	});

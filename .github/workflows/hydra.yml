@@ -84,6 +84,14 @@ jobs:
       - run: bun install --ignore-scripts --frozen-lockfile
       - name: Test release checks
         run: bun test tools/hydra/release.test.mjs
+      - name: Verify the selected user's login environment under systemd
+        run: |
+          set -euo pipefail
+          IFS=: read -r user _ _ gid _ home shell < <(getent passwd "$(id -un)")
+          sudo systemd-run --quiet --collect --wait --pipe \
+            --property="User=$user" --property="Group=$gid" --property='WorkingDirectory=~' \
+            /bin/sh -eu -c 'test "$HOME" = "$1" && test "$PWD" = "$1" && test "$SHELL" = "$2"' \
+            hydra-login-test "$home" "$shell"
       - name: Build and verify the native archive
         env:
           ARCH: ${{ matrix.arch }}

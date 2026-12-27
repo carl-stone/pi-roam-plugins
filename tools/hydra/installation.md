@@ -15,7 +15,7 @@ The bundle installer checks the native executable headers, runs version probes, 
 
 Leave **Linux execution account** blank for a new locked `pi-hydra` account, or to reuse a managed installation’s retained account. Enter the name of an existing local non-root account to use it for pi-env commands. Use 1–32 lowercase letters, digits, underscores or hyphens, starting with a letter or underscore. A matching archive with `--user` support is required for a custom account. Older archives still accept `sh ./install.sh` for the default account. Typing `pi-hydra` in Pi uses the same invocation as leaving the field blank.
 
-The installer keeps the bound account on enrolment retries and during maintenance. It rejects attempts to change the binding. Using an existing account leaves its identity and home unchanged. Agent work can access resources that account already has permission to use. Check its access before you choose it.
+The installer keeps the bound account on enrolment retries and during maintenance. It rejects attempts to change the binding and leaves the existing account and its home unchanged. Hydra offers that account’s home in Pi’s folder picker. Terminals use its configured login shell and start in the selected folder. Use an account with a working login shell if you need interactive terminals. Agent work can access resources that account already has permission to use; check its access before you choose it.
 
 The separate locked `pi-hydra-link` account holds the link identity and invitation in `/var/lib/pi-hydra-link`. The pi-env listener is a local Unix socket accessible to the link account.
 

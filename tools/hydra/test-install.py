@@ -379,7 +379,7 @@ exec "$@"
         self.assertIn("NoNewPrivileges=yes", unit)
         self.assertIn("CapabilityBoundingSet=", unit)
         self.assertIn("StandardInput=socket", unit)
-        self.assertFalse(any(line.startswith("Environment=HOME=") for line in unit))
+        self.assertFalse(any(line.startswith(("Environment=HOME=", "Environment=SHELL=")) for line in unit))
         self.assertEqual((self.units / "pi-hydra.service").read_bytes(), (SOURCES / "pi-hydra.service").read_bytes())
         self.assertEqual((self.units / "pi-hydra-env.socket").read_bytes(), (SOURCES / "pi-hydra-env.socket").read_bytes())
 
@@ -497,7 +497,7 @@ exec "$@"
         self.assertTrue(self.work.is_dir())
         unit = (self.units / service.name).read_text()
         for line in ("User=pi-hydra", "Group=pi-hydra", "WorkingDirectory=/var/lib/pi-hydra",
-                     "Environment=HOME=/var/lib/pi-hydra"):
+                     "Environment=HOME=/var/lib/pi-hydra", "Environment=SHELL=/bin/sh"):
             self.assertIn(line, unit.splitlines())
         self.assertIn("Omit --user", self.run_installer("--user", "work-user", code=1))
         service.write_text(template)
