@@ -18,8 +18,15 @@ export const ProvisionReceipt = obj({ operation: str({ min: 36, max: 36 }) });
 export const ProvisionStatus = oneOf("awaiting approval", "installing", "paired", "refused", "failed", "unknown");
 export type ProvisionStatus = Static<typeof ProvisionStatus>;
 
+// The SDK validates the migrated input and answer against the current schemas.
+function unchangedReview<T>(value: unknown): T {
+	return value as T;
+}
+
+// Existing Pis retain the earlier form fingerprint after their first review.
 export const ProvisionReview = hydraPlugin.request("provision-review", {
-	version: 1,
+	version: 2,
+	migrate: { input: unchangedReview, answer: unchangedReview },
 	input: obj({
 		machine: str(),
 		transport: opt(MachineId),

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.16] - 2026-12-27
+
+- Show a read-only Plan checklist after a successful Plan tool update in the conversation. The card follows the current revision, groups up to six steps by existing Markdown headings and keeps the in-progress step visible.
+- Keep an open draft when changing the Plan pane preference.
+
 ## [0.1.15] - 2026-12-26
 
 - Patch tasks in place without rewriting fenced examples, headings or surrounding prose. Add sibling tasks outside the anchor’s notes and children. If removing a task would orphan that content, use an exact Markdown edit.

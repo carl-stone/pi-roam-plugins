@@ -15,6 +15,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { Things } from "@earendil-works/pi-roam/v1/server";
 import { reconnectMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	owner,
@@ -436,3 +437,66 @@ printf '%s\n' "$record" >&2`;
 		await server.close(ctx);
 	}
 });
+
+it(
+	"opens an upgraded review after a native Inbox form was recorded under version one",
+	{ timeout: 90_000 },
+	async (t) => {
+		const root = await mkdtemp(join(tmpdir(), "hydra-review-upgrade-"));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const plugin = await stagePlugin(join(root, "source"), "hydra");
+		const file = join(plugin, "provision-contract.ts");
+		const current = await readFile(file, "utf8");
+		// Pi persists the first fingerprint under a form's version. Simulate a v1
+		// declaration that predates displaying the destination in the Inbox.
+		const previous = current
+			.replace(/(hydraPlugin\.request\("provision-review", \{\n\tversion: )\d+/, (_match, prefix) => `${prefix}1`)
+			.replace("\t\tdestination: opt(str()),\n", "")
+			.replace("\n\t\tdestination,", "")
+			.replace(/ → \$\{destination\}/, "")
+			.replace("\n\tmigrate: { input: unchangedReview, answer: unchangedReview },", "");
+		assert.notEqual(previous, current);
+		await writeFile(file, previous);
+		const server = await testServer({ plugins: [join(root, "source"), TEST_MODEL_PROVIDER] }, ctx);
+		try {
+			const harness = await testHarness(server, { plugins: [plugin] }, ctx);
+			try {
+				const by = await owner(server, ctx);
+				const raise = (input: { destination?: string }) =>
+					server.host.root(
+						async (c) =>
+							(await c.get(Things, {})).raise(
+								{
+									type: ProvisionReview.name,
+									workspace: harness.workspace,
+									input: {
+										machine: "fixture-machine",
+										machineName: "Hydra endpoint",
+										handoff: "fixture",
+										transportName: "Private handoff",
+										transportKind: "handoff",
+										...input,
+									},
+									by: { kind: "agent", session: harness.session },
+									to: [by.person],
+									why: "Check the review form across a reload.",
+								},
+								c,
+							),
+						ctx,
+					);
+				const old = await raise({});
+				assert.equal(old.status, "open");
+				await writeFile(file, current);
+				await server.apply(ctx);
+				const fresh = await raise({ destination: "Test target" });
+				assert.equal(fresh.status, "open");
+				assert.notEqual(fresh.request, old.request);
+			} finally {
+				await harness.close(ctx);
+			}
+		} finally {
+			await server.close(ctx);
+		}
+	},
+);

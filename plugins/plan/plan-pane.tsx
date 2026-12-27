@@ -18,6 +18,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { usePaneCloseProtection } from "../../shared/pane-close/protection.ts";
+import { ChecklistStatusGlyph } from "./checklist-preview.tsx";
 import {
 	type PlanItemStatus,
 	type PlanMutationResult,
@@ -49,36 +50,6 @@ function hasDraftConflict(draft: Draft, current: StructuredSessionPlan, markdown
 		current.revision !== draft.base.revision &&
 		current.markdown !== draft.base.markdown &&
 		current.markdown !== markdown
-	);
-}
-
-export function PlanStatusGlyph({ status }: { readonly status: PlanItemStatus }) {
-	if (status === "completed") {
-		return (
-			<svg aria-hidden="true" focusable="false" viewBox="0 0 16 16">
-				<path
-					d="M3.5 8.5l3 3 6-7"
-					fill="none"
-					stroke="currentColor"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					strokeWidth={1.8}
-				/>
-			</svg>
-		);
-	}
-	if (status === "in_progress") {
-		return (
-			<svg aria-hidden="true" focusable="false" viewBox="0 0 16 16">
-				<circle cx={8} cy={8} fill="none" r={5.5} stroke="currentColor" strokeWidth={1.5} />
-				<path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" />
-			</svg>
-		);
-	}
-	return (
-		<svg aria-hidden="true" focusable="false" viewBox="0 0 16 16">
-			<circle cx={8} cy={8} fill="none" r={5.5} stroke="currentColor" strokeWidth={1.5} />
-		</svg>
 	);
 }
 
@@ -438,7 +409,7 @@ export function PlanChecklistView({
 												title={statusLabelFor(item.status)}
 												type="button"
 											>
-												<PlanStatusGlyph status={item.status} />
+												<ChecklistStatusGlyph status={item.status} />
 											</button>
 											<span
 												className={

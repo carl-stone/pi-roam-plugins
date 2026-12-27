@@ -1,6 +1,7 @@
 // Pure session Plan Markdown parser, 3-state checklist normaliser, atomic edit/patch/update engine,
 // and prompt helpers for `rcarmo.plan`.
 
+import type { SyntaxNode } from "@lezer/common";
 import { parser, Table } from "@lezer/markdown";
 import { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS } from "../../shared/plan-contract.ts";
 export { MAX_PLAN_BYTES, MAX_PLAN_STEP_CHARS };
@@ -178,13 +179,36 @@ type MarkdownBlockRef = {
 	readonly owner: number | null;
 };
 
+type PlanHeading = { readonly from: number; readonly label: string };
+
+/** Use the parser's marker ranges; the remaining label is plain text in the preview. */
+function headingLabel(markdown: string, node: SyntaxNode): string {
+	let text = "";
+	let start = node.from;
+	for (let child = node.firstChild; child; child = child.nextSibling) {
+		if (child.name !== "HeaderMark" && child.name !== "Comment" && child.name !== "HTMLTag") continue;
+		text += markdown.slice(start, child.from);
+		start = child.to;
+	}
+	return (text + markdown.slice(start, node.to)).replace(/\s+/g, " ").trim();
+}
+
 /** Recognise Plan's markers only in the first paragraph of an actual Markdown list item. */
-function scanPlan(markdown: string, trackBlocks = false) {
+function scanPlan(markdown: string, { trackBlocks = false, trackHeadings = false } = {}) {
 	const items: ChecklistItemRef[] = [];
 	const notes: string[] = [];
 	const blocks: MarkdownBlockRef[] = [];
+	const headings: PlanHeading[] = [];
 	PLAN_MARKDOWN.parse(markdown).iterate({
 		enter(node) {
+			if (
+				trackHeadings &&
+				(node.name.startsWith("ATXHeading") || node.name.startsWith("SetextHeading")) &&
+				node.node.parent?.name === "Document"
+			) {
+				const label = headingLabel(markdown, node.node);
+				if (label) headings.push({ from: node.from, label });
+			}
 			if (trackBlocks && (node.type.is("LeafBlock") || node.name === "ListItem" || node.name === "Blockquote")) {
 				let parent = node.node.parent;
 				while (parent && parent.name !== "ListItem" && parent.name !== "Blockquote") parent = parent.parent;
@@ -233,7 +257,38 @@ function scanPlan(markdown: string, trackBlocks = false) {
 			});
 		},
 	});
-	return { items, blocks, explanation: notes.join("\n").trim() || null };
+	return { items, blocks, headings, explanation: notes.join("\n").trim() || null };
+}
+
+const PREVIEW_LIMIT = 6;
+
+type PreviewStep = PlanItem & { readonly from: number };
+type PreviewSection = { readonly heading: PlanHeading | undefined; readonly steps: PreviewStep[] };
+
+/** Bound the displayed rows, keeping the current step and the original source order. */
+export function previewPlanMarkdown(markdownInput: string): {
+	readonly sections: readonly PreviewSection[];
+	readonly summary: PlanProgressSummary;
+	readonly omitted: number;
+} {
+	const { items, headings } = scanPlan(normalizeLineEndings(markdownInput), { trackHeadings: true });
+	const shown = items.slice(0, PREVIEW_LIMIT);
+	const current = items.findIndex(({ status }) => status === "in_progress");
+	if (current >= PREVIEW_LIMIT) shown[PREVIEW_LIMIT - 1] = items[current]!;
+
+	const sections: PreviewSection[] = [];
+	let headingIndex = -1;
+	for (const { from, step, status } of shown) {
+		while (headings[headingIndex + 1] && headings[headingIndex + 1]!.from < from) headingIndex += 1;
+		const heading = headings[headingIndex];
+		let section = sections.at(-1);
+		if (!section || section.heading !== heading) {
+			section = { heading, steps: [] };
+			sections.push(section);
+		}
+		section.steps.push({ from, step, status });
+	}
+	return { sections, summary: summarisePlan(items), omitted: items.length - shown.length };
 }
 
 export function parsePlanMarkdown(markdownInput: unknown): {
@@ -551,7 +606,7 @@ export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown):
 	}
 	let markdown = normalizeLineEndings(markdownInput);
 	assertPlanByteLimit(markdown);
-	let { items, blocks } = scanPlan(markdown, true);
+	let { items, blocks } = scanPlan(markdown, { trackBlocks: true });
 
 	patches.forEach((raw, order) => {
 		const patch = raw && typeof raw === "object" ? (raw as Partial<PlanPatchBlock>) : {};
@@ -609,7 +664,7 @@ export function applyPlanPatches(markdownInput: unknown, patchesInput: unknown):
 		}
 		const next = replaceRange(markdown, from, to, text);
 		assertPlanByteLimit(next);
-		const parsed = scanPlan(next, true);
+		const parsed = scanPlan(next, { trackBlocks: true });
 		if (addedAt !== undefined) {
 			const added = parsed.items.find((item) => item.from === addedAt);
 			if (!added || added.itemEnd !== added.lineEnd) {
