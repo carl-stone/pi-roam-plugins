@@ -8,7 +8,7 @@ Open **Ghostty** from a session’s **+** menu to run a shell below the conversa
 
 To open the pane from the command palette, choose **Open Ghostty pane**. In the pane, choose **New…** or run **New Ghostty terminal…** from the palette. Pick the conversation’s working folder or the home folder of a machine you can **Use** in this session. The choice applies to the new shell only; it leaves the conversation’s location and existing windows unchanged. An unavailable machine cannot be picked.
 
-Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can run up to 12 Ghostty terminals. Select a window from the list. In narrow panes a dropdown appears when you have more than one window. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
+Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can run up to 12 Ghostty terminals. Select a window from the list. In narrow panes, use the dropdown to switch windows. If a link names a window that is no longer available, the pane waits for you to select another one. It sends no input or files to another shell. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
 
 Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
 
@@ -16,7 +16,9 @@ Ghostty keeps the 12 most recently ended windows per session, including their bu
 
 ## Watch a terminal or take control
 
-If you can read the session but have only **Read** access to the machine, the pane shows **Watching only**. You can search and export output, but you cannot type, resize the terminal or upload files.
+If you can read the session but have only **Read** access to the machine, the pane shows **Watching only**. You can search and export output without interrupting the person typing. You cannot type, resize the terminal, upload files or end the shell.
+
+Webterm checks session and machine access throughout the connection. If you lose the required access or Webterm cannot check it, the pane disconnects. If you lose **Use** but still have **Read**, choose **Retry connection** to watch.
 
 Only one browser tab at a time controls input and terminal size. If another tab on the same site has control, choose **Resume here** in the paused pane. **Take over** disconnects the active tab, even on another device.
 

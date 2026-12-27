@@ -52,8 +52,8 @@ const choices = [
 const EMPTY_PIECE: readonly string[] = [];
 const NOOP = () => {};
 
-function PaneHarness() {
-	const [piece, setPiece] = useState(EMPTY_PIECE);
+function PaneHarness({ initial = EMPTY_PIECE }: { initial?: readonly string[] }) {
+	const [piece, setPiece] = useState(initial);
 	const route = useHostedRoute(webtermRoute, piece, setPiece);
 	return (
 		<div style={{ width: "min(680px, 100vw)", height: "420px", display: "flex" }}>
@@ -95,6 +95,7 @@ async function openWebtermPane(
 		access = "use",
 		failFirstAttach = false,
 		secondAttach,
+		stream,
 		allowOpen = false,
 		allowUpload = false,
 		refuseFirstOpen = false,
@@ -104,6 +105,7 @@ async function openWebtermPane(
 		access?: "use" | "read";
 		failFirstAttach?: boolean;
 		secondAttach?: Promise<void>;
+		stream?: Promise<void>;
 		allowOpen?: boolean;
 		allowUpload?: boolean;
 		refuseFirstOpen?: boolean;
@@ -111,6 +113,7 @@ async function openWebtermPane(
 	} = {},
 ) {
 	const received: { method: string; args: unknown }[] = [];
+	const list = standInValue(rows);
 	const machines = standInValue({
 		rows: access === "read" ? choices.filter((row) => row.access === "read") : choices,
 		moreAfter: false,
@@ -178,7 +181,6 @@ async function openWebtermPane(
 						host.serve(
 							WebtermService,
 							(_params, _principal, _admitted, self) => {
-								const list = self.writable(rows);
 								let ticketCount = 0;
 								let openCount = 0;
 								const record = (method: string, args: unknown) => received.push({ method, args });
@@ -187,7 +189,7 @@ async function openWebtermPane(
 									throw invalid("args", "Unexpected Webterm pane action");
 								};
 								return {
-									terminals: self.derive([list], ([v]) => v),
+									terminals: list.watch(self),
 									openTerminal: async (args) => {
 										record("openTerminal", args);
 										if (!allowOpen) throw invalid("args", "Unexpected terminal open");
@@ -258,8 +260,8 @@ async function openWebtermPane(
 		context,
 	);
 	test.after(() => page.close(context));
-	terminalFixture(test);
-	return { ...page, terminalCalls: () => received, machines };
+	terminalFixture(test, access, stream);
+	return { ...page, terminalCalls: () => received, machines, list };
 }
 
 function attachCall(takeover = false, terminal = sampleSummary.id) {
@@ -274,6 +276,7 @@ it("retains terminal switching, bell and progress badges, and the find field's f
 
 	const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
 	assert.equal(document.querySelectorAll("[data-webterm-icon]").length, 2);
+	await waitFor(() => assert.ok(document.querySelector("[data-webterm-keybar]") !== null));
 	const upload = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
 	assert.ok(upload?.hidden && upload.multiple, "keeps the hidden file picker for use access");
 	assert.ok(document.querySelector("[data-webterm-key='C-c']") !== null, "keeps the touch keys for use access");
@@ -474,6 +477,115 @@ it("retries a refused attach into read-only mode without issuing terminal comman
 	assert.ok(document.activeElement === area, "Escape returns read-only focus without activating PTY input");
 	assert.equal(terminal.value, "");
 	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall()]);
+	assert.deepEqual(page.errors, []);
+});
+
+it("keeps explicit route segments distinct from the bare pane", () => {
+	assert.deepEqual(webtermRoute.format(""), []);
+	assert.equal(webtermRoute.parse([])?.value, undefined);
+	for (const piece of [[""], [" "], [" wt_demo_1"], ["wt_demo_1", "extra"]]) {
+		const id = webtermRoute.parse(piece)?.value;
+		assert.notEqual(id, undefined);
+		assert.notEqual(id, sampleSummary.id);
+	}
+});
+
+it("keeps observers out of same-site driver coordination, even while admission is pending", async (test) => {
+	const gate = Promise.withResolvers<void>();
+	const page = await openWebtermPane(test, { access: "read", stream: gate.promise });
+	const { screen } = page;
+	const peer = new BroadcastChannel(`rcarmo.webterm:driver:${testSession}:${sampleSummary.id}`);
+	test.after(() => peer.close());
+	const claims: unknown[] = [];
+	peer.onmessage = ({ data }) => claims.push(data);
+	page.render(<PaneHarness />);
+	const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
+	assert.ok(input.readOnly);
+	assert.equal(document.querySelector("[data-webterm-keybar], input[type=file]") !== null, false);
+	gate.resolve();
+	await screen.findByText("Watching only");
+	const barrier = new BroadcastChannel(peer.name);
+	test.after(() => barrier.close());
+	await new Promise<void>((resolve) => {
+		barrier.onmessage = () => resolve();
+		peer.postMessage({ type: "claim", id: "incumbent", at: Date.now() + 1000 });
+	});
+	assert.deepEqual(claims, []);
+	assert.ok(input.isConnected);
+	assert.deepEqual(page.terminalCalls(), [attachCall()]);
+	assert.deepEqual(page.errors, []);
+});
+
+for (const viewport of [PHONE, DESKTOP]) {
+	it(`leaves a missing explicit window unselected until a person picks a target at ${viewport.width}px`, async (test) => {
+		const page = await openWebtermPane(test, { viewport });
+		const { screen, user } = page;
+		page.render(<PaneHarness initial={["wt_absent"]} />);
+		await screen.findByText("This terminal is no longer available.");
+		const area = screen.getByRole("region", { name: "Terminal area" });
+		area.focus();
+		const dataTransfer = new DataTransfer();
+		dataTransfer.items.add(new File(["sample"], "sample.txt"));
+		fireEvent.drop(area, { dataTransfer });
+		fireEvent.paste(area, { clipboardData: dataTransfer });
+		await user.keyboard("x{Control>}k{/Control}");
+		await screen.findByRole("option", { name: "New Ghostty terminal…" });
+		for (const name of ["End Ghostty terminal", "Upload files to Ghostty…"])
+			assert.ok(!screen.queryByRole("option", { name }));
+		await user.keyboard("{Escape}");
+		await waitFor(() => assert.ok(!screen.queryByRole("dialog")));
+		assert.ok(
+			!document.querySelector(
+				"[data-webterm-stage], [data-webterm-keybar], input[type=file], [data-webterm-tab][aria-current]",
+			),
+		);
+		assert.deepEqual(page.terminalCalls(), []);
+		const pick = viewport.phone
+			? screen.getByRole<HTMLSelectElement>("combobox", { name: "Terminal windows" })
+			: screen.getByRole("button", { name: /^1: cargo test/ });
+		pick.focus();
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			await waitFor(() => assert.equal(matchMedia("(prefers-color-scheme: dark)").matches, scheme === "dark"));
+			assert.ok(document.activeElement === pick);
+			const box = pick.getBoundingClientRect();
+			assert.ok(box.width > 0 && box.left >= -1 && box.right <= viewport.width + 1);
+		}
+		if (viewport.phone) {
+			assert.equal((pick as HTMLSelectElement).value, "");
+			fireEvent.change(pick, { target: { value: sampleSummary.id } });
+		} else await user.keyboard("{Enter}");
+		await screen.findByRole("textbox", { name: "Webterm input" });
+		assert.deepEqual(page.terminalCalls(), [attachCall()]);
+		assert.deepEqual(page.errors, []);
+	});
+}
+
+it("detaches when the routed terminal disappears and cancels an unfinished upload", async (test) => {
+	const other = { ...sampleSummary, id: "wt_other", windowNumber: 2 };
+	const page = await openWebtermPane(test, { rows: [sampleSummary, other] });
+	page.render(<PaneHarness initial={[sampleSummary.id]} />);
+	const input = await page.screen.findByRole("textbox", { name: "Webterm input" });
+	await waitFor(() => assert.ok(document.querySelector("[data-webterm-pane] input[type=file]") !== null));
+	const picker = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
+	assert.ok(picker);
+	const file = new File(["data"], "sample.txt");
+	const data = Promise.withResolvers<ArrayBuffer>();
+	let started = false;
+	file.arrayBuffer = () => {
+		started = true;
+		return data.promise;
+	};
+	fireEvent.change(picker, { target: { files: [file] } });
+	assert.equal(started, true);
+	page.list.set([other]);
+	await page.screen.findByText("This terminal is no longer available.");
+	assert.ok(!input.isConnected);
+	assert.ok(!document.querySelector("[data-webterm-stage], [data-webterm-keybar], input[type=file]"));
+	data.resolve(new ArrayBuffer(4));
+	await page.user.click(page.screen.getByRole("button", { name: /^2: cargo test/ }));
+	await page.screen.findByRole("textbox", { name: "Webterm input" });
+	assert.deepEqual(page.terminalCalls(), [attachCall(), attachCall(false, other.id)]);
 	assert.deepEqual(page.errors, []);
 });
 
@@ -721,6 +833,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 		const { screen, user } = page;
 		page.render(<PaneHarness />);
 		const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
+		await waitFor(() => assert.ok(document.querySelector("[data-webterm-pane] input[type=file]") !== null));
 		const input = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
 		assert.ok(input);
 		const files = ["one.txt", "two.txt", "three.txt"].map((name) => {

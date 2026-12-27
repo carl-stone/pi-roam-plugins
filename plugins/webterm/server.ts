@@ -13,7 +13,6 @@ import { pluginFile } from "@earendil-works/chord/plugins";
 import {
 	allow,
 	appendedPath,
-	type Caller,
 	type Context,
 	type Ctx,
 	callerKeyOf,
@@ -42,7 +41,6 @@ import {
 	ServerRuntime,
 	SessionAccess,
 	Things,
-	type WebSocketHandle,
 } from "@earendil-works/pi-roam/v1/server";
 import {
 	checkMachine,
@@ -76,26 +74,12 @@ import {
 	type WebtermSummary,
 } from "./contract.ts";
 import { webtermPlugin } from "./plugin.ts";
+import { type AttachedSocketPeer, type AttachTicket, attachTerminalSocket } from "./socket.server.ts";
 import { saveWebtermUploads } from "./upload.server.ts";
 
 const TICKET_TTL_MS = 60_000;
 const MAX_TERMINALS_PER_SESSION = 12;
 const MAX_EXITED_PER_SESSION = 12;
-
-interface AttachTicket {
-	readonly ticket: string;
-	readonly session: SessionId;
-	readonly terminalId: string;
-	readonly caller: Caller;
-	readonly access: "use" | "read";
-	readonly takeover: boolean;
-	readonly expiresAt: number;
-}
-
-interface AttachedSocketPeer {
-	readonly socket: WebSocketHandle;
-	readonly access: "use" | "read";
-}
 
 interface ManagedTerminal {
 	readonly id: string;
@@ -109,7 +93,7 @@ interface ManagedTerminal {
 	readonly ring: RetainedByteRing;
 	readonly scanner: VtMetadataScanner;
 	readonly peers: Set<AttachedSocketPeer>;
-	driverSocket: WebSocketHandle | null;
+	driver: AttachedSocketPeer | null;
 	keptId: string | null;
 	cols: number;
 	rows: number;
@@ -398,13 +382,7 @@ export default defineFacet((host, self) => {
 						if (disposed || chunk.byteLength === 0) return;
 						ring.append(chunk);
 						const metaChanged = scanner.feed(chunk);
-						for (const peer of peers) {
-							if (peer.socket.readyState === 1) {
-								try {
-									peer.socket.send(chunk);
-								} catch {}
-							}
-						}
+						for (const peer of peers) peer.send(chunk);
 						if (metaChanged) schedulePublish();
 					};
 
@@ -429,7 +407,7 @@ export default defineFacet((host, self) => {
 						ring,
 						scanner,
 						peers,
-						driverSocket: null,
+						driver: null,
 						keptId: remoteHandle.kept ?? null,
 						cols: initCols,
 						rows: initRows,
@@ -455,11 +433,11 @@ export default defineFacet((host, self) => {
 							} catch {}
 							for (const peer of peers) {
 								try {
-									peer.socket.close(1000, "closed");
+									peer.close(1000, "closed");
 								} catch {}
 							}
 							peers.clear();
-							managed.driverSocket = null;
+							managed.driver = null;
 						},
 						async forgetExited() {
 							// A failed attachment can leave its PTY running. Forget only a confirmed exit,
@@ -475,13 +453,7 @@ export default defineFacet((host, self) => {
 						managed.running = false;
 						managed.exitCode = code;
 						const exitFrame = JSON.stringify(["exit", { code }]);
-						for (const peer of peers) {
-							if (peer.socket.readyState === 1) {
-								try {
-									peer.socket.send(exitFrame);
-								} catch {}
-							}
-						}
+						for (const peer of peers) peer.send(exitFrame);
 						retainEnded(managed);
 						publishSummaries(session);
 					};
@@ -662,7 +634,6 @@ export default defineFacet((host, self) => {
 	);
 
 	contribute(host, webtermPlugin.id("http-runtime"), (httpSelf) => {
-		const things = httpSelf.get(Things, {});
 		const runtime = httpSelf.registry(ServerRuntime);
 
 		httpSelf.contribute(Http, {
@@ -703,7 +674,7 @@ export default defineFacet((host, self) => {
 						const rawTicket = request.params.ticket ?? "";
 						const ticket = tickets.get(rawTicket);
 						tickets.delete(rawTicket);
-						if (!ticket || Date.now() > ticket.expiresAt) {
+						if (!ticket || Date.now() >= ticket.expiresAt) {
 							socket.close(4003, "invalid or expired ticket");
 							return;
 						}
@@ -713,117 +684,22 @@ export default defineFacet((host, self) => {
 							return;
 						}
 
-						// The socket carries only the ticket, not the browser's Pi Roam sign-in. Ask as the server about
-						// the issuer established when the ticket was minted, not as the anonymous HTTP caller.
-						if (ticket.caller.kind === "person") {
-							const canReadSession = await runtime.value.host.root(async (root) => {
-								const access = await root.get(SessionAccess, {
-									session: ticket.session,
-									callerKey: callerKeyOf(ticket.caller),
-								});
-								const given = await valueOnce(access.answer, root);
-								return given?.ticks.includes("read") === true;
-							}, ctx);
-							if (!canReadSession) {
-								socket.close(4003, "forbidden");
-								return;
-							}
-						}
-						const answer = await machineAnswer(things, ticket.session, managed.machine, ticket.caller, ctx);
-						const liveAccess = machineAccess(ticket.caller, answer);
-						if (liveAccess === "none") {
-							socket.close(4003, "forbidden");
-							return;
-						}
-						if (sessions.get(ticket.session)?.get(managed.id) !== managed || socket.readyState !== socket.OPEN) {
-							socket.close(4004, "terminal gone");
-							return;
-						}
-						const effectiveAccess: "use" | "read" =
-							ticket.access === "use" && liveAccess === "use" ? "use" : "read";
-
-						if (effectiveAccess === "use") {
-							if (managed.driverSocket && managed.driverSocket !== socket) {
-								if (ticket.takeover) {
-									try {
-										managed.driverSocket.close(4001, "taken over by another tab");
-									} catch {}
-									managed.driverSocket = socket;
-								} else if (managed.driverSocket.readyState === 1) {
-									socket.close(4001, "active in another tab");
-									return;
-								} else {
-									managed.driverSocket = socket;
-								}
-							} else {
-								managed.driverSocket = socket;
-							}
-						}
-
-						const peer: AttachedSocketPeer = { socket, access: effectiveAccess };
-						managed.peers.add(peer);
-
-						const replay = managed.ring.snapshotFrom(0);
-						socket.send(
-							JSON.stringify([
-								"stream",
-								{
-									offset: replay.offset,
-									cols: managed.cols,
-									rows: managed.rows,
-									access: effectiveAccess,
-								},
-							]),
-						);
-						if (replay.bytes.byteLength > 0) {
-							socket.send(replay.bytes);
-						}
-						socket.send(JSON.stringify(["ready", { offset: managed.ring.endOffset }]));
-						if (!managed.running) {
-							socket.send(JSON.stringify(["exit", { code: managed.exitCode }]));
-						}
-
-						socket.on("message", (rawData: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
-							if (socket.readyState !== socket.OPEN) return;
-							if (isBinary) {
-								if (effectiveAccess === "use" && managed.driverSocket === socket) {
-									const buf = Buffer.isBuffer(rawData)
-										? new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength)
-										: Array.isArray(rawData)
-											? new Uint8Array(Buffer.concat(rawData))
-											: new Uint8Array(rawData);
-									managed.write(buf);
-								}
-								return;
-							}
-							try {
-								const parsed = JSON.parse(String(rawData)) as [string, unknown];
-								if (!Array.isArray(parsed)) return;
-								const [kind, payload] = parsed;
-								if (kind === "ping") {
-									socket.send(JSON.stringify(["pong", payload]));
-									return;
-								}
-								if (effectiveAccess !== "use" || managed.driverSocket !== socket) return;
-								if (kind === "stdin" && typeof payload === "string") {
-									managed.write(new TextEncoder().encode(payload));
-								} else if (kind === "resize" && typeof payload === "object" && payload !== null) {
-									const dims = payload as { width?: unknown; height?: unknown };
-									const c = Number(dims.width);
-									const r = Number(dims.height);
-									if (Number.isInteger(c) && Number.isInteger(r) && c >= 2 && c <= 500 && r >= 1 && r <= 300) {
-										managed.resize(c, r);
-									}
-								}
-							} catch {
-								// Ignore malformed client frames.
-							}
-						});
-
-						await untilAborted(ctx);
-						managed.peers.delete(peer);
-						if (managed.driverSocket === socket) {
-							managed.driverSocket = null;
+						// Follow the ticket issuer, never the anonymous HTTP caller. Hold the references
+						// for the entire socket, including replay, live traffic and idle periods.
+						try {
+							await runtime.value.host.root(
+								(root) =>
+									attachTerminalSocket(
+										socket,
+										ticket,
+										managed,
+										() => sessions.get(ticket.session)?.get(managed.id) === managed,
+										root,
+									),
+								ctx,
+							);
+						} catch {
+							if (socket.readyState === socket.OPEN) socket.close(4003, "forbidden");
 						}
 					},
 				},

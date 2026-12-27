@@ -8,7 +8,9 @@ Inspect `api("rcarmo__webterm")` in Code Mode. `rcarmo__webterm__pane__open({})`
 
 ## Work in the intended window
 
-Agent terminal operations require Work on the machine.
+Agent terminal operations require Work on the machine. If a window disappears or access changes, list the windows again and confirm the intended ID. Never substitute another shell by window number or recency.
+
+A pane opened for an unavailable ID waits for a person to choose a window. Only a person can use **Resume here** or **Take over**. Read-only viewers leave the driver in control. A loss of session Read or the required machine access disconnects the viewer without ending the shell.
 
 1. Call `rcarmo__webterm__terminal__list({})`. Match the machine, window number and working folder. Pass the window’s `id` as `terminal`. For a requested new shell, use `rcarmo__webterm__terminal__open({})` to start at the conversation’s location. Pass `machine` to choose another machine and optionally pass `cwd`; without `cwd` a different machine starts in its own home folder. The target must provide native kept terminals. An optional `command` runs immediately.
 2. Get permission before capturing scrollback with `rcarmo__webterm__terminal__read({ terminal })`. Pass the returned byte `cursor` on the next read. Redact secrets before sharing.

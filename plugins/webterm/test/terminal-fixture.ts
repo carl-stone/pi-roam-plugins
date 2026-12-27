@@ -4,7 +4,7 @@ import { WEBTERM_RUNTIME_WASM_PATH } from "../contract.ts";
 import type { GhosttyRuntimeGlobal } from "../ghostty-client.ts";
 
 /** A local renderer/PTY boundary. Exercises browser focus and the real pane controller, without a daemon or WASM. */
-export function terminalFixture(test: TestContext) {
+export function terminalFixture(test: TestContext, access: "use" | "read", stream?: Promise<void>) {
 	class Terminal {
 		readonly input = document.createElement("textarea");
 		readonly options: { theme?: unknown } = {};
@@ -20,6 +20,7 @@ export function terminalFixture(test: TestContext) {
 			this.input.addEventListener("input", () => send(this.input.value));
 		}
 		onResize() {}
+		resize() {}
 		getSelectionPosition() {
 			return undefined;
 		}
@@ -84,9 +85,13 @@ export function terminalFixture(test: TestContext) {
 					socket.readyState = NativeSocket.CLOSED;
 				},
 			};
-			queueMicrotask(() => {
-				if (socket.readyState === NativeSocket.OPEN)
-					socket.onmessage?.(new MessageEvent("message", { data: '["ready",{}]' }));
+			queueMicrotask(async () => {
+				await stream;
+				if (socket.readyState !== NativeSocket.OPEN) return;
+				socket.onmessage?.(
+					new MessageEvent("message", { data: JSON.stringify(["stream", { access, cols: 100, rows: 30 }]) }),
+				);
+				socket.onmessage?.(new MessageEvent("message", { data: '["ready",{}]' }));
 			});
 			return socket;
 		},
