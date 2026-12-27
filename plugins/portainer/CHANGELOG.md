@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.10] - 2026-12-27
+
+- Show Send to Agent on standalone resource dashboards. Choose a session and conversation before reviewing the snapshot. Session panes continue to use their own conversation.
+
 ## [0.2.9] - 2026-12-26
 
 - Require destructive opt-in for container execution.

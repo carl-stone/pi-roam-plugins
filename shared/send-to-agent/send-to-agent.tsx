@@ -7,12 +7,13 @@ import {
 	ChatBubbleIcon,
 	ErrorLine,
 	Popover,
+	RowNote,
 	useAction,
 	useHeld,
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { useMainConversation } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { sendLabels } from "./messages.ts";
 import styles from "./send-to-agent.module.css";
 
@@ -28,6 +29,17 @@ type Props = {
 	readonly expiresAt?: number;
 };
 type Sender = Access<typeof AgentConversation, "send">;
+
+type Recipient = {
+	readonly target: SendTarget;
+	readonly label: string;
+	readonly change: () => void;
+	readonly changeLabel: string;
+	readonly loading: ReactNode;
+	readonly unavailableLabel: string;
+};
+export type ChooseSendRecipient = (review: (recipient: Recipient) => ReactNode) => ReactNode;
+type Destination = { target: SendTarget; sender: Sender } | { chooseRecipient: ChooseSendRecipient };
 const NO_READ = [] as const;
 const MAX = 4000;
 
@@ -55,8 +67,13 @@ export function usePaneSend(target: SendTarget | undefined) {
 
 const expired = (expiresAt: number | undefined) => expiresAt !== undefined && Date.now() >= expiresAt;
 
-function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
-	const { target, compact, disabled, t, sender } = props;
+/** Detached views opt in explicitly; the selection exists only for this open preview. */
+export function SendToChosenAgent(props: Omit<Props, "target"> & { chooseRecipient: ChooseSendRecipient }) {
+	return <SendPopup key={String(Boolean(props.disabled))} {...props} />;
+}
+
+function SendPopup(props: Omit<Props, "target"> & Destination) {
+	const { compact, disabled, t } = props;
 	const popup = usePopup();
 	const opening = useRef(0);
 	// Pointer focus can collapse a selection before the trigger's click reaches Base UI.
@@ -109,14 +126,15 @@ function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
 				<Popover.Portal>
 					<Popover.Positioner align="end" sideOffset={4}>
 						<Popover.Popup aria-label={title} className={styles.popup}>
-							<Preview
-								{...snapshot}
-								target={target}
-								t={t}
-								sender={sender}
-								expiresAt={props.expiresAt}
-								close={() => {
-									if (opening.current === snapshot.id) onOpenChange(false);
+							<SendReview
+								destination={props}
+								preview={{
+									...snapshot,
+									t,
+									expiresAt: props.expiresAt,
+									close: () => {
+										if (opening.current === snapshot.id) onOpenChange(false);
+									},
 								}}
 							/>
 						</Popover.Popup>
@@ -125,6 +143,42 @@ function SendPopup(props: Props & { target: SendTarget; sender: Sender }) {
 			)}
 		</Popover.Root>
 	);
+}
+
+type PreviewData = Pick<Props, "source" | "t" | "expiresAt"> & {
+	text: string;
+	truncated: boolean;
+	close: () => void;
+};
+
+function SendReview({ destination, preview }: { destination: Destination; preview: PreviewData }) {
+	if ("chooseRecipient" in destination) {
+		return destination.chooseRecipient((recipient) => (
+			<ChosenPreview key={JSON.stringify(recipient.target)} recipient={recipient} preview={preview} />
+		));
+	}
+	return <Preview {...preview} target={destination.target} sender={destination.sender} />;
+}
+
+function ChosenPreview({ recipient, preview }: { recipient: Recipient; preview: PreviewData }) {
+	const hold = useHeld(AgentConversation, recipient.target, NO_READ);
+	const sender = hold.kind === "ready" ? hold.held.can.send : undefined;
+	const previouslyAdmitted = useRef(false);
+	useLayoutEffect(() => {
+		if (sender) previouslyAdmitted.current = true;
+		else if (previouslyAdmitted.current) recipient.change();
+	}, [sender, recipient.change]);
+	if (!sender)
+		return (
+			<>
+				<RowNote>{recipient.label}</RowNote>
+				{hold.kind === "loading" ? recipient.loading : <RowNote>{recipient.unavailableLabel}</RowNote>}
+				<Button density="compact" hierarchy="tertiary" onClick={recipient.change}>
+					{recipient.changeLabel}
+				</Button>
+			</>
+		);
+	return <Preview {...preview} target={recipient.target} sender={sender} recipient={recipient} />;
 }
 
 function Preview({
@@ -136,17 +190,19 @@ function Preview({
 	expiresAt,
 	t,
 	close,
-}: Pick<Props, "source" | "t" | "expiresAt"> & {
-	text: string;
-	truncated: boolean;
-	target: SendTarget;
-	sender: Sender;
-	close: () => void;
-}) {
+	recipient,
+}: PreviewData & { target: SendTarget; sender: Sender; recipient?: Recipient }) {
 	const action = useAction(sender);
 	const main = useMainConversation(target.session);
 	const chat = main.kind === "ready" && main.main === target.conversation;
 	const [note, setNote] = useState("");
+	const mounted = useRef(false);
+	useLayoutEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
 	const request = useRef<{ id: string; message: string; to: SendTo }>(undefined);
 	async function submit(to: SendTo) {
 		if (expired(expiresAt)) {
@@ -165,11 +221,19 @@ function Preview({
 		const result = await action.run((ctx) =>
 			sender.submit({ requestId, parts: [message], to, whenBusy: "followUp" }, ctx),
 		);
-		if (result.kind === "done") close();
+		if (result.kind === "done" && mounted.current) close();
 	}
 	return (
 		<>
 			<strong>{source}</strong>
+			{recipient && (
+				<div className={styles.recipient}>
+					<span>{recipient.label}</span>
+					<Button density="compact" hierarchy="tertiary" disabled={action.pending} onClick={recipient.change}>
+						{recipient.changeLabel}
+					</Button>
+				</div>
+			)}
 			{text.trim() ? (
 				<>
 					{/* biome-ignore lint/a11y/noNoninteractiveTabindex: Long snapshots need a keyboard scroll target. */}

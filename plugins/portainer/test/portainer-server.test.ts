@@ -1218,11 +1218,12 @@ it(
 			const card = '[data-portainer-container="gitea-web"]';
 			const search = "[data-portainer-container-search]";
 			const stats = `${card} [data-portainer-stats]`;
+			const details = `${card} button[aria-controls][aria-expanded]`;
 			const countStats = () => mock.seenUrls.filter((request) => request.includes("/stats?stream=false")).length;
 			await browser.wait(`document.querySelector('${card}') && window.testRefreshTimers() === 1`);
 			assert.equal(countStats(), 0);
 			await browser.type(search, "gitea");
-			await browser.click(`${card} button`);
+			await browser.click(details);
 			await browser.wait(`document.querySelector('${stats} time')`);
 			assert.equal(countStats(), 1);
 			assert.match(await browser.text(stats), /268\.44 MB/);
@@ -1243,7 +1244,7 @@ it(
 			assert.equal(countStats(), 2);
 			assert.equal(await browser.evaluate(`document.querySelector('${search}')?.value`), "gitea");
 			assert.equal(
-				await browser.evaluate(`document.querySelector('${card} button')?.getAttribute('aria-expanded')`),
+				await browser.evaluate(`document.querySelector('${details}')?.getAttribute('aria-expanded')`),
 				"true",
 			);
 
@@ -1284,12 +1285,13 @@ it(
 					}
 				}
 			}
-			await browser.click('[data-portainer-env="2"] button');
+			await browser.click('[data-portainer-env="2"] button[aria-label^="View host"]');
 			await browser.wait(
 				`document.querySelector('[aria-label="Host: backup-docker"]')?.innerText.includes('This Docker host is offline')`,
 			);
 			assert.ok(!(await browser.evaluate(`Boolean(document.querySelector('${card}'))`)));
 			assert.equal(countStats(), 2);
+			await browser.click('[data-portainer-env="1"] button[aria-label^="View host"]');
 			await checkCardPreview(
 				page,
 				pi,

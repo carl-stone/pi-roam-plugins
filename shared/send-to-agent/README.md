@@ -4,7 +4,7 @@ Let a person review a snapshot from a session pane and add a note before sending
 
 ## Choose the destination
 
-Use the `session` and `conversation` from the side part. A dashboard can inspect a different conversation. That does not change the recipient. A file path, selected record or active browser tab cannot identify the destination. Omit the control when the host does not supply one. For a session-local Thing, verify its placement and resolve the main conversation first, as in [Sample counter](../../plugins/sample/web.tsx).
+Use the `session` and `conversation` from the side part. A dashboard can inspect a different conversation. That does not change the recipient. A file path, selected record or active browser tab cannot identify the destination. Omit the control when the host does not supply one, unless the surface explicitly offers a recipient picker. The Proxmox and Portainer dashboards use `SendToChosenAgent` with `RecipientPicker`: it opens a session and conversation chooser before the preview and checks live Send access on the selected conversation. Reopening starts with no selection. For a session-local Thing, verify its placement and resolve the main conversation first, as in [Sample counter](../../plugins/sample/web.tsx).
 
 The web component holds `AgentConversation` without reading the transcript. It needs the current person’s `send` permission. It never uses an agent’s credentials. Your plugin must separately check access to the source and decide what the person may share. When losing access, remove the control or set `disabled`. Changing the target, disabling the control or losing send access discards the preview. Key the component by item ID if switching items should also discard it.
 

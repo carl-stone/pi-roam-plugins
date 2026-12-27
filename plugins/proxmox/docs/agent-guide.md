@@ -17,3 +17,5 @@ New clusters default to read-only. People with Edit manage the token and guardra
 Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. Use `backup.restore` for backups, with the source storage, backup volume, and QEMU or LXC guest type when needed. Leave `force` off unless the person explicitly approved replacing a guest. Read the task status before retrying an interrupted operation.
 
 People with Edit can test a saved LAN connection in Settings. Draft tests only dial public addresses. After a credential or guardrail change, inspect the service before retrying: it may already have acted on a dispatched request.
+
+A person can share resource cards from the standalone dashboard or session pane using **Send to Agent**. The standalone dashboard asks for a session and conversation; the session pane uses its own conversation. The person reviews the reference before sending.

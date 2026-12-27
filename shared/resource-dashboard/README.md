@@ -20,7 +20,7 @@ For example, `formatRamBytes(312_000_000)` shows `312 MB`; `formatByteRate(1024)
 
 ## Share one resource
 
-Call [`useDashboardSend`](resource-send.tsx) once per dashboard. Pass the session pane’s own target, or `undefined` on a detached page. The plugin checks source access and formats the summary and reference separately. The [sender](../send-to-agent/README.md) checks conversation access and handles review and submission.
+Call [`useDashboardSend`](resource-send.tsx) once per dashboard. Pass the session pane’s own target. On a standalone dashboard, pass `undefined` to ask the person to choose a session and conversation before the preview. Only sessions in the person’s live workspace list appear; the selected conversation checks Send access separately. The plugin checks source access and formats the summary and reference separately. The [sender](../send-to-agent/README.md) checks conversation access and handles review and submission.
 
 ```tsx
 const { summaryButton, reference } = useDashboardSend({

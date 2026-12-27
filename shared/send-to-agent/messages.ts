@@ -10,3 +10,23 @@ export const sendLabels = {
 	paneSendMissing: "Select something to share, then reopen this preview.",
 	paneSendTruncated: "Only the excerpt shown will be sent.",
 };
+
+/** Include only where a detached surface lets the person explicitly choose a recipient. */
+export const recipientLabels = {
+	paneSendRecipient: "Choose a recipient",
+	paneSendSession: "Session",
+	paneSendPickSession: "Choose a session",
+	paneSendConversation: "Conversation",
+	paneSendPickConversation: "Choose a conversation",
+	paneSendMainConversation: "Main conversation",
+	paneSendSubagent: "Subagent",
+	paneSendSearchSessions: "Search sessions",
+	paneSendClearSearch: "Clear session search",
+	paneSendNoSessions: "No sessions available.",
+	paneSendNoSessionMatches: "No matching sessions.",
+	paneSendSessionsUnavailable: "Sessions are unavailable.",
+	paneSendConversationsUnavailable: "Conversations are unavailable.",
+	paneSendLoadingRecipients: "Loading recipients…",
+	paneSendRecipientUnavailable: "You can’t send to this conversation.",
+	paneSendChangeRecipient: "Change recipient",
+};

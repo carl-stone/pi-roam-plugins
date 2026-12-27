@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.13] - 2026-12-27
+
+- Show Send to Agent on standalone resource dashboards. Choose a session and conversation before reviewing the snapshot. Session panes continue to use their own conversation.
+
 ## [0.2.12] - 2026-12-27
 
 - Require destructive opt-in before a node downloads a URL into storage.
