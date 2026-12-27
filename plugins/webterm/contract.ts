@@ -23,6 +23,8 @@ import {
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { webtermPlugin } from "./plugin.ts";
 
+import { WEBTERM_UPLOAD_MAX_BASE64_LENGTH, WEBTERM_UPLOAD_MAX_FILES } from "./vt-parser.ts";
+
 export { messages } from "./messages.ts";
 export {
 	buildWebtermSpawnEnv,
@@ -37,6 +39,7 @@ export {
 	type VtMetadataState,
 	WEBTERM_EXPORT_MAX_BYTES,
 	WEBTERM_RING_MAX_BYTES,
+	WEBTERM_UPLOAD_MAX_BATCH_BYTES,
 	WEBTERM_UPLOAD_MAX_BYTES,
 	WEBTERM_UPLOAD_MAX_FILES,
 } from "./vt-parser.ts";
@@ -106,7 +109,7 @@ export type WebtermSummary = Static<typeof WebtermSummarySchema>;
 export const WebtermUploadFileSchema = obj({
 	name: str({ min: 1, max: 255 }),
 	mime: str({ max: 128 }),
-	base64: str({ max: 24 * 1024 * 1024 }),
+	base64: str({ max: WEBTERM_UPLOAD_MAX_BASE64_LENGTH }),
 });
 export type WebtermUploadFile = Static<typeof WebtermUploadFileSchema>;
 
@@ -213,11 +216,12 @@ export const WebtermService = webtermPlugin.remote("service", {
 			obj({
 				session: SessionId,
 				terminal: str({ min: 1, max: 128 }),
-				files: arr(WebtermUploadFileSchema, { min: 1, max: 8 }),
+				files: arr(WebtermUploadFileSchema, { min: 1, max: WEBTERM_UPLOAD_MAX_FILES }),
 			}),
 			obj({
 				paths: arr(str()),
 				quotedText: str(),
+				inserted: bool(),
 			}),
 		),
 		closeTerminal: method(

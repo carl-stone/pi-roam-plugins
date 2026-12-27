@@ -61,7 +61,6 @@ import {
 	formatTerminalExport,
 	quoteWebtermUploadPaths,
 	RetainedByteRing,
-	sanitizeWebtermUploadName,
 	stripVtToPlainText,
 	VtMetadataScanner,
 	WEBTERM_RUNTIME_JS_PATH,
@@ -69,8 +68,6 @@ import {
 	WEBTERM_RUNTIME_WASM_PATH,
 	WEBTERM_SCOPE,
 	WEBTERM_SOCKET_PATH,
-	WEBTERM_UPLOAD_MAX_BYTES,
-	WEBTERM_UPLOAD_MAX_FILES,
 	WebtermBidiPreference,
 	WebtermFontSizePreference,
 	WebtermPanePreference,
@@ -79,9 +76,11 @@ import {
 	type WebtermSummary,
 } from "./contract.ts";
 import { webtermPlugin } from "./plugin.ts";
+import { saveWebtermUploads } from "./upload.server.ts";
 
 const TICKET_TTL_MS = 60_000;
 const MAX_TERMINALS_PER_SESSION = 12;
+const MAX_EXITED_PER_SESSION = 12;
 
 interface AttachTicket {
 	readonly ticket: string;
@@ -119,6 +118,7 @@ interface ManagedTerminal {
 	write(bytes: Uint8Array): void;
 	resize(cols: number, rows: number): void;
 	dispose(): void;
+	forgetExited(): Promise<void>;
 }
 
 let cachedGhosttyBundle: Promise<string> | undefined;
@@ -240,14 +240,40 @@ export default defineFacet((host, self) => {
 		WebtermBidiPreference,
 	]);
 
-	const terminalsById = new Map<string, ManagedTerminal>();
+	const sessions = new Map<SessionId, Map<string, ManagedTerminal>>();
+	const ended = new Map<SessionId, Set<ManagedTerminal>>();
+	const terminalsOf = (session: SessionId) => Array.from(sessions.get(session)?.values() ?? []);
 	const tickets = new Map<string, AttachTicket>();
 	const summaryListeners = new Map<SessionId, Set<(rows: WebtermSummary[]) => void>>();
 	const summariesOf = (session: SessionId) =>
-		Array.from(terminalsById.values())
-			.filter((terminal) => terminal.session === session)
+		terminalsOf(session)
 			.sort((a, b) => a.createdAtMs - b.createdAtMs)
 			.map(summaryOf);
+	const removeTerminal = (terminal: ManagedTerminal) => {
+		const { session, id } = terminal;
+		const windows = sessions.get(session);
+		if (windows?.get(id) !== terminal) return;
+		windows.delete(id);
+		if (!windows.size) sessions.delete(session);
+		const exited = ended.get(session);
+		exited?.delete(terminal);
+		if (!exited?.size) ended.delete(session);
+		for (const [key, ticket] of tickets) {
+			if (ticket.session === session && ticket.terminalId === id) tickets.delete(key);
+		}
+		terminal.dispose();
+	};
+	const retainEnded = (terminal: ManagedTerminal) => {
+		const { session } = terminal;
+		const exited = ended.get(session) ?? new Set<ManagedTerminal>();
+		exited.add(terminal);
+		ended.set(session, exited);
+		if (exited.size > MAX_EXITED_PER_SESSION) {
+			const oldest = exited.values().next().value!;
+			removeTerminal(oldest);
+			void oldest.forgetExited().catch(() => {});
+		}
+	};
 	const publishSummaries = (session: SessionId) => {
 		const listeners = summaryListeners.get(session);
 		if (!listeners?.size) return;
@@ -264,9 +290,7 @@ export default defineFacet((host, self) => {
 
 	const lowestFreeWindowNumber = (session: SessionId): number => {
 		const used = new Set<number>();
-		for (const t of terminalsById.values()) {
-			if (t.session === session) used.add(t.windowNumber);
-		}
+		for (const t of terminalsOf(session)) used.add(t.windowNumber);
 		let n = 1;
 		while (used.has(n)) n += 1;
 		return n;
@@ -319,9 +343,7 @@ export default defineFacet((host, self) => {
 					callCtx,
 				) => {
 					checkSession(session);
-					const sessionCount = Array.from(terminalsById.values()).filter(
-						(t) => t.session === session && t.running,
-					).length;
+					const sessionCount = terminalsOf(session).filter((t) => t.running).length;
 					if (sessionCount >= MAX_TERMINALS_PER_SESSION) {
 						throw invalid("args", `At most ${MAX_TERMINALS_PER_SESSION} active Webterm windows per session.`);
 					}
@@ -357,11 +379,11 @@ export default defineFacet((host, self) => {
 					const initRows = rows ?? 30;
 					const spawnEnv = buildWebtermSpawnEnv(scheme ?? "dark", ghosttyResourcesDir);
 					const id = `wt_${uuidv7()}`;
-					const windowNumber = lowestFreeWindowNumber(session);
 					const ring = new RetainedByteRing();
 					const scanner = new VtMetadataScanner();
 					const peers = new Set<AttachedSocketPeer>();
 
+					let disposed = false;
 					let notifyTimer: ReturnType<typeof setTimeout> | undefined;
 					const schedulePublish = () => {
 						if (notifyTimer !== undefined) return;
@@ -373,7 +395,7 @@ export default defineFacet((host, self) => {
 					};
 
 					const onOutputChunk = (chunk: Uint8Array) => {
-						if (chunk.byteLength === 0) return;
+						if (disposed || chunk.byteLength === 0) return;
 						ring.append(chunk);
 						const metaChanged = scanner.feed(chunk);
 						for (const peer of peers) {
@@ -398,7 +420,7 @@ export default defineFacet((host, self) => {
 					const managed: ManagedTerminal = {
 						id,
 						session,
-						windowNumber,
+						windowNumber: lowestFreeWindowNumber(session),
 						name: name?.trim() ?? "",
 						machine,
 						cwd: resolvedCwd,
@@ -418,21 +440,33 @@ export default defineFacet((host, self) => {
 							remoteHandle.write(bytes);
 						},
 						resize(nextCols: number, nextRows: number) {
+							if (!managed.running) return;
 							managed.cols = nextCols;
 							managed.rows = nextRows;
 							remoteHandle.resize(nextCols, nextRows);
 							schedulePublish();
 						},
 						dispose() {
+							disposed = true;
 							managed.running = false;
 							if (notifyTimer !== undefined) clearTimeout(notifyTimer);
-							remoteHandle.detach();
+							try {
+								remoteHandle.detach();
+							} catch {}
 							for (const peer of peers) {
 								try {
 									peer.socket.close(1000, "closed");
 								} catch {}
 							}
 							peers.clear();
+							managed.driverSocket = null;
+						},
+						async forgetExited() {
+							// A failed attachment can leave its PTY running. Forget only a confirmed exit,
+							// by the exact kept ID on the connector that opened it (never by a workspace sweep).
+							if (managed.exitCode !== null && managed.keptId) {
+								await terminals.close(WEBTERM_SCOPE, managed.keptId);
+							}
 						},
 					};
 
@@ -448,6 +482,7 @@ export default defineFacet((host, self) => {
 								} catch {}
 							}
 						}
+						retainEnded(managed);
 						publishSummaries(session);
 					};
 
@@ -456,7 +491,9 @@ export default defineFacet((host, self) => {
 						() => markExited(null),
 					);
 
-					terminalsById.set(id, managed);
+					const windows = sessions.get(session) ?? new Map<string, ManagedTerminal>();
+					windows.set(id, managed);
+					sessions.set(session, windows);
 					if (command?.trim()) {
 						managed.write(new TextEncoder().encode(`${command}\n`));
 					}
@@ -466,8 +503,8 @@ export default defineFacet((host, self) => {
 
 				mintAttachTicket: async ({ session, terminal, takeover }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
@@ -476,6 +513,9 @@ export default defineFacet((host, self) => {
 						throw forbidden("rcarmo.webterm: no access to this terminal's machine.");
 					}
 
+					if (sessions.get(session)?.get(terminal) !== managed) {
+						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
+					}
 					pruneTickets();
 					const ticket = randomBytes(18).toString("base64url");
 					tickets.set(ticket, {
@@ -498,8 +538,8 @@ export default defineFacet((host, self) => {
 
 				sendInput: async ({ session, terminal, text, keys }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
@@ -516,8 +556,8 @@ export default defineFacet((host, self) => {
 
 				readOutput: async ({ session, terminal, cursor }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
@@ -538,8 +578,8 @@ export default defineFacet((host, self) => {
 
 				exportCapture: async ({ session, terminal, format }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
@@ -562,12 +602,9 @@ export default defineFacet((host, self) => {
 
 				uploadFiles: async ({ session, terminal, files }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
-					}
-					if (files.length === 0 || files.length > WEBTERM_UPLOAD_MAX_FILES) {
-						throw invalid("args", `At most ${WEBTERM_UPLOAD_MAX_FILES} files may be uploaded at once.`);
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
 					checkMachine(managed.machine, caller, answer);
@@ -576,55 +613,28 @@ export default defineFacet((host, self) => {
 					if (!machineHost) {
 						throw invalid("args", "rcarmo.webterm: machine cannot be reached.");
 					}
+					if (!managed.running) throw invalid("args", "Webterm uploads require a running terminal.");
 
-					const uploadDir = joinMachinePath(machineHost.uploads, session, machineHost.platform);
-					const mkRes = await machineHost.env.createDir(uploadDir, { recursive: true }, callCtx);
-					if (!mkRes.ok) {
-						throw invalid("args", `Failed creating uploads directory: ${mkRes.error.message}`);
-					}
-
-					const paths: string[] = [];
-					for (const f of files) {
-						const rawBytes = new Uint8Array(Buffer.from(f.base64, "base64"));
-						if (rawBytes.byteLength > WEBTERM_UPLOAD_MAX_BYTES) {
-							throw invalid("args", `File "${f.name}" exceeds 16 MiB upload limit.`);
-						}
-						const safeBase = sanitizeWebtermUploadName(f.name, f.mime.split("/")[1] ?? "bin");
-						let target = "";
-						for (let attempt = 0; attempt < 16; attempt += 1) {
-							const prefix = randomBytes(4).toString("hex");
-							const cand = joinMachinePath(uploadDir, `${prefix}-${safeBase}`, machineHost.platform);
-							const st = await machineHost.env.fileInfo(cand, callCtx);
-							if (!st.ok && st.error.code === "not_found") {
-								target = cand;
-								break;
-							}
-						}
-						if (!target) throw invalid("args", "Could not allocate unique upload filename.");
-						const wr = await machineHost.env.writeFile(target, rawBytes, callCtx);
-						if (!wr.ok) throw invalid("args", `Failed saving "${safeBase}": ${wr.error.message}`);
-						paths.push(target);
-					}
-
+					const paths = await saveWebtermUploads(machineHost, session, files, callCtx);
 					const quotedText = quoteWebtermUploadPaths(paths, machineHost.platform);
-					if (managed.running) {
-						managed.write(new TextEncoder().encode(quotedText));
-					}
-					return { paths, quotedText };
+					// The Windows connector may start a different shell; never inject PowerShell syntax into it.
+					const inserted = managed.running && machineHost.platform === "posix";
+					if (inserted) managed.write(new TextEncoder().encode(quotedText));
+					return { paths, quotedText, inserted };
 				},
 
 				closeTerminal: async ({ session, terminal }, callCtx) => {
 					checkSession(session);
-					const managed = terminalsById.get(terminal);
-					if (!managed || managed.session !== session) {
+					const managed = sessions.get(session)?.get(terminal);
+					if (!managed) {
 						return { closed: true as const };
 					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
 					checkMachine(managed.machine, caller, answer);
 
 					callCtx.abortSignal?.throwIfAborted();
-					terminalsById.delete(terminal);
-					managed.dispose();
+					if (sessions.get(session)?.get(terminal) !== managed) return { closed: true as const };
+					removeTerminal(managed);
 					publishSummaries(session);
 					if (managed.keptId) {
 						const machineHost = await reachMachine(things, keep.value, session, managed.machine, callCtx).catch(
@@ -697,8 +707,8 @@ export default defineFacet((host, self) => {
 							socket.close(4003, "invalid or expired ticket");
 							return;
 						}
-						const managed = terminalsById.get(ticket.terminalId);
-						if (!managed || managed.session !== ticket.session) {
+						const managed = sessions.get(ticket.session)?.get(ticket.terminalId);
+						if (!managed) {
 							socket.close(4004, "terminal gone");
 							return;
 						}
@@ -725,7 +735,7 @@ export default defineFacet((host, self) => {
 							socket.close(4003, "forbidden");
 							return;
 						}
-						if (terminalsById.get(managed.id) !== managed || socket.readyState !== socket.OPEN) {
+						if (sessions.get(ticket.session)?.get(managed.id) !== managed || socket.readyState !== socket.OPEN) {
 							socket.close(4004, "terminal gone");
 							return;
 						}

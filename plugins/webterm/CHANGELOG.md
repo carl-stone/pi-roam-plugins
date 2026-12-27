@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.10] - 2026-12-27
+
+- Check the whole upload before writing files. Allow up to 32 MiB per batch, and keep destinations inside the session’s uploads folder. On Windows, copy PowerShell-quoted paths explicitly.
+- Retain the 12 most recently ended windows per session without touching running shells.
+
 ## [0.1.9] - 2026-12-26
 
 - Hide the browser’s editing caret without changing Ghostty’s cursor or keyboard input. Apply Pi Roam’s selection colours immediately when the theme changes.

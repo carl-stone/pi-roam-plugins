@@ -27,7 +27,7 @@ import {
 import { pluginsByLastChange } from "./scripts/lib/catalog-order.ts";
 import { CATALOG_COLOURS, CATALOG_FONTS, publishCatalogFonts } from "./scripts/lib/catalog-theme.ts";
 import { OG_HEIGHT, OG_WIDTH, type SocialCard, writeSocialCards } from "./scripts/lib/social-cards.ts";
-import { collectComponents, publishExamples } from "./scripts/site/components.ts";
+import { collectComponents, exampleStyles, publishExamples } from "./scripts/site/components.ts";
 import { catalogMarkdown } from "./scripts/site/markdown.ts";
 import { componentPage, designPage } from "./scripts/site/pages.ts";
 import type { Catalog, CatalogEntry, CatalogPerson } from "./scripts/sync-catalog.ts";
@@ -1073,7 +1073,7 @@ for (const plugin of catalog.plugins) {
 
 // Keep the interactive examples out of plugin pages and the main catalogue.
 const script = await publishExamples(gallery, OUT);
-const examples = gallery.entries.map(item => item.css).join("\n");
+const examples = await exampleStyles(gallery);
 const previewCss = `examples-${createHash("sha256").update(examples).digest("hex").slice(0, 10)}.css`;
 writeFileSync(join(OUT, "assets", previewCss), examples);
 writeFileSync(join(OUT, "design", "index.html"), renderShell({

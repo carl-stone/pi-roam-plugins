@@ -15,3 +15,9 @@ Agent terminal operations require Work on the machine.
 3. Check the active program before sending input, and confirm before taking over a person’s shell. Use `rcarmo__webterm__terminal__send({ terminal, text })` or pass `keys` such as `["Enter"]`. Check output before retrying. `sent: true` cannot establish command success.
 
 Confirm the exact window before `rcarmo__webterm__terminal__close({ terminal })`: this terminates the shell.
+
+Ghostty keeps at most 12 ended windows per session. Older ended windows disappear from the list and can no longer be read or exported. Losing a terminal attachment does not prove that the remote process stopped.
+
+## Upload files
+
+File upload is a person-only Ghostty action. Use **Upload files to Ghostty…**, drop files or paste an image into a running terminal with Use on its machine. A batch can contain up to eight files, 16 MiB per file and 32 MiB in total. It saves files under that session’s uploads folder on the terminal’s machine. POSIX receives quoted paths without `Enter`. On Windows the person can choose **Copy quoted paths** for PowerShell; Ghostty sends no input.
