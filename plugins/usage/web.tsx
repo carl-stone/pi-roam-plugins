@@ -42,6 +42,7 @@ import {
 	type SideCommandsProps,
 	type SidePartProps,
 	sidePart,
+	WorkingMark,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
@@ -256,8 +257,10 @@ export function UsageSidePane(props?: Partial<SidePartProps<undefined>>) {
 }
 
 type UsageClient = Held<typeof UsageAdmin, typeof STATUS_READ>["plain"];
+type QuerySlot = `${UsageScope}:${UsageWindowDays}`;
 type CachedReport = {
 	readonly report: UsageReport;
+	readonly slot: QuerySlot;
 	readonly queryKey: string;
 	readonly expiresAt: number;
 	readonly client: UsageClient;
@@ -282,14 +285,15 @@ export function UsageChartsView({
 	const client = held.plain;
 	const [result, setResult] = useState<CachedReport | null>(null);
 	const report = result?.client === client && result.owner === owner ? result.report : undefined;
-	const cache = useRef<{ client: UsageClient; owner: boolean; rows: Map<string, CachedReport> }>(null);
-	const [loading, setLoading] = useState(false);
-	const [queryError, setQueryError] = useState<string | null>(null);
+	const cache = useRef<{ client: UsageClient; owner: boolean; rows: Map<QuerySlot, CachedReport> }>(null);
+	const [pending, setPending] = useState<"manual" | "automatic" | null>(null);
+	const [queryError, setQueryError] = useState<{ slot: QuerySlot; text: string } | null>(null);
 	const inflightRef = useRef<AbortController | null>(null);
 
 	// Only allow `all` scope when `rcarmo.telemetry` is installed and active!
 	const telemetryInstalled = status.remoteAvailable;
 	const effectiveScope: UsageScope = telemetryInstalled && status.remoteConfigured ? storedScope : "instance";
+	const selectedSlot: QuerySlot = `${effectiveScope}:${windowDays}`;
 	const queryKey = JSON.stringify([
 		effectiveScope,
 		windowDays,
@@ -307,18 +311,20 @@ export function UsageChartsView({
 			}
 			const rows = cache.current.rows;
 			const now = Date.now();
-			const slot = `${targetScope}:${targetWindow}`;
+			const slot: QuerySlot = `${targetScope}:${targetWindow}`;
 			const prior = rows.get(slot);
-			setQueryError(null);
+			// Keep an error visible during automatic retries of the same selection.
+			setQueryError((error) => (!force && error?.slot === slot ? error : null));
 			if (!force && prior?.queryKey === targetKey && prior.expiresAt > now) {
 				setResult(prior);
-				setLoading(false);
+				setQueryError(null);
+				setPending(null);
 				return;
 			}
 			rows.delete(slot);
 			const controller = new AbortController();
 			inflightRef.current = controller;
-			setLoading(true);
+			setPending(force ? "manual" : "automatic");
 			void client
 				.queryUsage(
 					{ scope: targetScope, windowDays: targetWindow },
@@ -331,6 +337,7 @@ export function UsageChartsView({
 						const day = 86_400_000;
 						const entry = {
 							report: result,
+							slot,
 							queryKey: targetKey,
 							expiresAt: Math.min(refreshedAt + REPORT_TTL_MS, (Math.floor(refreshedAt / day) + 1) * day),
 							client,
@@ -340,12 +347,13 @@ export function UsageChartsView({
 							rows.set(slot, entry);
 						}
 						setResult(entry);
-						setLoading(false);
+						setQueryError(null);
+						setPending(null);
 					},
 					(err: unknown) => {
 						if (controller.signal.aborted) return;
-						setQueryError(err instanceof Error ? err.message : String(err));
-						setLoading(false);
+						setQueryError({ slot, text: err instanceof Error ? err.message : String(err) });
+						setPending(null);
 					},
 				);
 		},
@@ -363,6 +371,12 @@ export function UsageChartsView({
 			inflightRef.current?.abort();
 		};
 	}, [effectiveScope, queryKey, runQuery, windowDays]);
+
+	const loading = pending !== null;
+	// A revision of the displayed report is background work. For a manual refresh or a
+	// different window/scope, show progress in the existing button rather than moving the charts.
+	const refreshBusy = loading && (!report || pending === "manual" || result?.slot !== selectedSlot);
+	const showRefreshProgress = report !== undefined && refreshBusy;
 
 	// A previous report can remain visible during a refresh. Share only the current result,
 	// using its actual scope (the server can fall back to a local report).
@@ -487,23 +501,26 @@ export function UsageChartsView({
 
 							<span data-usage-refresh="" style={{ display: "contents" }}>
 								<IconButton
+									aria-busy={refreshBusy}
 									aria-label={t("refreshAction")}
 									density="compact"
-									disabled={loading}
+									disabled={refreshBusy}
+									focusableWhenDisabled
 									hierarchy="tertiary"
 									onClick={() => runQuery(effectiveScope, windowDays, queryKey, true)}
 									title={t("refreshAction")}
 								>
-									<RefreshIcon />
+									{showRefreshProgress ? <WorkingMark working /> : <RefreshIcon />}
 								</IconButton>
 							</span>
 						</div>
 					</div>
 				</header>
 
-				{queryError ? <ErrorLine text={queryError} /> : null}
+				{queryError ? <ErrorLine text={queryError.text} /> : null}
 
-				<LoadingStatus label={loading ? t(report ? "refreshing" : "loading") : undefined} />
+				<LoadingStatus label={!report && loading ? t("loading") : undefined} />
+				<output className={styles.refreshAnnouncement}>{showRefreshProgress ? t("refreshing") : null}</output>
 				<div aria-busy={loading} className={styles.report} data-usage-report="">
 					{report ? (
 						<UsageCardActions.Provider

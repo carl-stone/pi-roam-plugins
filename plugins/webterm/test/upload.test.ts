@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { win32 } from "node:path";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { FileError } from "@earendil-works/pi-roam/v1/server";
 import type { WebtermUploadFile } from "../contract.ts";
 import { saveWebtermUploads } from "../upload.server.ts";
@@ -125,4 +125,20 @@ it("uses portable basenames and PowerShell literals for ordinary punctuation", (
 		quoteWebtermUploadPaths(["C:\\Demo files\\Pat's $budget.txt", "C:\\Demo files\\Pat’s notes.txt"], "windows"),
 		"'C:\\Demo files\\Pat''s $budget.txt' 'C:\\Demo files\\Pat’’s notes.txt'",
 	);
+});
+
+it("removes a confirmed write if cancellation arrives before the upload returns", async () => {
+	const at = machine();
+	const controller = new AbortController();
+	const write = at.env.writeFile;
+	at.env.writeFile = async (...args) => {
+		const outcome = await write(...args);
+		controller.abort();
+		return outcome;
+	};
+	await assert.rejects(saveWebtermUploads(at, session, [file()], withAbortSignal(controller.signal, context)), {
+		name: "AbortError",
+	});
+	assert.equal(at.saved.size, 0);
+	assert.deepEqual(at.events.slice(-3), ["write", "directory?", "remove"]);
 });

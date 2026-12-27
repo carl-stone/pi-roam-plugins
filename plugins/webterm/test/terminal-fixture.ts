@@ -4,7 +4,7 @@ import { WEBTERM_RUNTIME_WASM_PATH } from "../contract.ts";
 import type { GhosttyRuntimeGlobal } from "../ghostty-client.ts";
 
 /** A local renderer/PTY boundary. Exercises browser focus and the real pane controller, without a daemon or WASM. */
-export function terminalFixture(test: TestContext) {
+export function terminalFixture(test: TestContext, access: "use" | "read", stream?: Promise<void>, inputs?: string[]) {
 	class Terminal {
 		readonly input = document.createElement("textarea");
 		readonly options: { theme?: unknown } = {};
@@ -20,6 +20,7 @@ export function terminalFixture(test: TestContext) {
 			this.input.addEventListener("input", () => send(this.input.value));
 		}
 		onResize() {}
+		resize() {}
 		getSelectionPosition() {
 			return undefined;
 		}
@@ -78,15 +79,21 @@ export function terminalFixture(test: TestContext) {
 				readyState: NativeSocket.OPEN as number,
 				onmessage: undefined as ((event: MessageEvent<string>) => void) | undefined,
 				send(text: string) {
-					assert.equal(JSON.parse(text)[0], "resize", "the pane must not send terminal input in these cases");
+					const [kind, value] = JSON.parse(text) as [string, string];
+					if (kind === "stdin" && inputs) inputs.push(value);
+					else assert.equal(kind, "resize", "the pane must not send terminal input in these cases");
 				},
 				close() {
 					socket.readyState = NativeSocket.CLOSED;
 				},
 			};
-			queueMicrotask(() => {
-				if (socket.readyState === NativeSocket.OPEN)
-					socket.onmessage?.(new MessageEvent("message", { data: '["ready",{}]' }));
+			queueMicrotask(async () => {
+				await stream;
+				if (socket.readyState !== NativeSocket.OPEN) return;
+				socket.onmessage?.(
+					new MessageEvent("message", { data: JSON.stringify(["stream", { access, cols: 100, rows: 30 }]) }),
+				);
+				socket.onmessage?.(new MessageEvent("message", { data: '["ready",{}]' }));
 			});
 			return socket;
 		},

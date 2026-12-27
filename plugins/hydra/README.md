@@ -32,7 +32,9 @@ The folder picker offers the execution account’s home. Terminals start in the 
 
 ## Provision with an agent
 
-Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection before you grant wider access. An agent can prepare a verified archive for manual installation. The owner handles the installation command or pairing record privately.
+Give the agent the unpaired Hydra machine and the existing remote machine for installation. The transport must already have root access to the intended Linux systemd host through a trusted native Pi Roam Machine connection, such as SSH. Check both machines and the transport’s current destination before approving in the Pi owner’s **Inbox**. The installation relies on the transport’s existing authentication and trust, including its handling of private stdin.
+
+This path uses the same verified HTTPS archive and download limits as the installation command in settings. Rendezvous lookup stays off. The installer uses `pi-hydra` on a fresh install or the retained account. To select a different account on a fresh install, or if you lack a suitable trusted connection, use the machine settings above. The agent cannot create a root login, elevate privileges or use Proxmox guest-agent or Portainer exec for this operation. Ask the agent to read `rcarmo.hydra:hydra-provision` in Pi Docs for prerequisites and recovery.
 
 For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 

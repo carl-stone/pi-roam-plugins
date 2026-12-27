@@ -8,11 +8,10 @@ export { encodeShowTerminalId };
 const webtermWeb = plugin("rcarmo.webterm");
 
 export const webtermRoute: RouteShape<string | undefined> = {
-	parse: (segments) => {
-		const id = segments[0]?.trim();
-		return { value: id ? id : undefined, inner: [] };
-	},
-	format: (terminalId) => (terminalId?.trim() ? [terminalId.trim()] : []),
+	// Only the bare route requests the default. Malformed explicit routes stay unselected.
+	parse: (segments) => ({ value: segments.length > 1 ? "" : segments[0], inner: [] }),
+	// Shows uses the empty string to request the bare pane.
+	format: (terminalId) => (terminalId ? [terminalId] : []),
 };
 
 export const WebtermPane = webtermWeb.sidePart<string | undefined>("pane");

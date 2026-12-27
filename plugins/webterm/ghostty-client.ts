@@ -40,7 +40,7 @@ export interface MountedWebtermHandle {
 	visibleSelection(): string | null;
 	scrollToPrompt(older: boolean): boolean;
 	pasteText(text: string): void;
-	sendRaw(text: string): void;
+	sendRaw(text: string): boolean;
 	setFontSize(size: WebtermFontSize): void;
 	focus(): void;
 	dispose(): void;
@@ -79,6 +79,7 @@ export interface MountWebtermOptions {
 	readonly signal?: AbortSignal;
 	readonly onConnectionError?: () => void;
 	readonly onSearchResult?: (res: SearchResults) => void;
+	readonly onDriverGranted?: () => void;
 	readonly onRemoteTakenOver?: () => void;
 	readonly onStateChange?: (state: "connecting" | "ready" | "paused" | "ended" | "fallback") => void;
 }
@@ -288,9 +289,7 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			pasteText(text) {
 				if (access === "use") fallbackInput.value += text;
 			},
-			sendRaw(text) {
-				if (access === "use") fallbackInput.value += text;
-			},
+			sendRaw: () => false,
 			setFontSize() {},
 			focus() {
 				if (access === "use") fallbackInput.focus();
@@ -358,11 +357,12 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 	}
 	ws.binaryType = "arraybuffer";
 
+	let admitted = false;
 	let streamReady = false;
 	let terminalEnded = false;
 	let failed = false;
 	const fail = () => {
-		if (disposed || failed || terminalEnded) return;
+		if (disposed || failed) return;
 		failed = true;
 		streamReady = false;
 		clearTimeout(connectTimeout);
@@ -374,27 +374,35 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 	}, 15_000);
 
 	ws.onmessage = (ev) => {
-		if (disposed) return;
-		if (ev.data instanceof ArrayBuffer) {
+		if (disposed || failed || signal?.aborted) return;
+		if (ev.data instanceof ArrayBuffer && admitted) {
 			terminal.write(new Uint8Array(ev.data));
 			return;
 		}
 		if (typeof ev.data === "string") {
 			try {
 				const [kind, payload] = JSON.parse(ev.data) as [string, Record<string, unknown>];
-				if (kind === "stream") {
+				if (kind === "claim" && access === "use") {
+					opts.onDriverGranted?.();
+				} else if (kind === "stream") {
+					if (payload?.access !== access) {
+						fail();
+						ws.close();
+						return;
+					}
+					admitted = true;
+					if (access === "use") opts.onDriverGranted?.();
 					const c = Number(payload?.cols);
 					const r = Number(payload?.rows);
 					if (c >= 2 && r >= 1) terminal.resize(c, r);
-				} else if (kind === "ready") {
-					if (failed) return;
+				} else if (kind === "ready" && admitted) {
 					clearTimeout(connectTimeout);
 					streamReady = true;
 					try {
 						fitAddon.fit();
 					} catch {}
 					onStateChange?.("ready");
-				} else if (kind === "exit") {
+				} else if (kind === "exit" && admitted) {
 					terminalEnded = true;
 					streamReady = false;
 					clearTimeout(connectTimeout);
@@ -407,7 +415,7 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 	ws.onerror = fail;
 	ws.onclose = (ev) => {
 		clearTimeout(connectTimeout);
-		if (disposed || terminalEnded) return;
+		if (disposed || (terminalEnded && ev.code !== 4003)) return;
 		if (ev.code === 4001) {
 			onStateChange?.("paused");
 			onRemoteTakenOver?.();
@@ -417,12 +425,12 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 	};
 
 	terminal.onData((data) => {
-		if (access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
+		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
 		ws.send(JSON.stringify(["stdin", data]));
 	});
 
 	terminal.onResize(({ cols, rows }) => {
-		if (access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
+		if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
 		ws.send(JSON.stringify(["resize", { width: cols, height: rows }]));
 	});
 
@@ -466,8 +474,13 @@ export async function mountGhosttySession(opts: MountWebtermOptions): Promise<Mo
 			terminal.paste(text);
 		},
 		sendRaw(text) {
-			if (access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return;
-			ws.send(JSON.stringify(["stdin", text]));
+			if (signal?.aborted || access !== "use" || !streamReady || ws.readyState !== WebSocket.OPEN) return false;
+			try {
+				ws.send(JSON.stringify(["stdin", text]));
+				return true;
+			} catch {
+				return false;
+			}
 		},
 		setFontSize(size) {
 			terminal.options.fontSize = size;

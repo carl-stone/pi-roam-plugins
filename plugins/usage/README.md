@@ -6,7 +6,7 @@ Open **Usage** in a session to compare token counts, estimated costs and prompt 
 
 ## Compare models
 
-Choose **+ → Usage** in a session or run **Open usage pane** from `Cmd+K` / `Ctrl+K`. Select **7d** or **30d**. Each bar covers one UTC day. An asterisk marks today’s incomplete total. The pane keeps the previous charts visible while it loads a new report. Returning to a scope and window reuses its report for up to one minute unless the ledger changes. **Refresh usage charts** always asks for current data.
+Choose **+ → Usage** in a session or run **Open usage pane** from `Cmd+K` / `Ctrl+K`. Select **7d** or **30d**. Each bar covers one UTC day. An asterisk marks today’s incomplete total. While a report updates, the pane keeps the previous charts in place. The toolbar shows progress when you request a refresh or an uncached scope or window. Returning to a scope and window reuses its report for up to one minute unless the ledger changes. **Refresh usage charts** always asks for current data.
 
 Providers use different theme colours. Shades of the same colour distinguish models from one provider by varying OKLCH lightness. Hover over a bar segment to find its model in the legend. Hover over or focus a legend entry to highlight that model in the charts. Expand **Provider / model** for token counts, cache hit rates and estimated costs in US dollars. For account limits and prepaid balances, use **Subscriptions**.
 

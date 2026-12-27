@@ -56,6 +56,7 @@ import { Targets } from "./own.ts";
 import { HydraPanePreference, HydraTimeframePreference } from "./pane-contract.ts";
 import { readPath } from "./path.server.ts";
 import { hydraPlugin } from "./plugin.ts";
+import { serveProvision } from "./provision.server.ts";
 import { supervise } from "./supervisor.ts";
 
 async function pairingAuthority(
@@ -101,6 +102,7 @@ function targetWork(self: AdmitSelf, workspace: WorkspaceId, machine: string, pr
 }
 
 export default defineFacet((host, self) => {
+	serveProvision(host, self);
 	// Close local streams under the same lock as owner revocation. Work can
 	// remain granted, and the Rust parent's periodic sweep may be delayed.
 	const brokers = new Map<string, Set<() => Promise<void>>>();

@@ -512,6 +512,94 @@ it("shows a loading status until the first Usage report settles, including after
 	}
 });
 
+it("keeps a tablet report still across ledger updates and manual refresh", async (t) => {
+	const requests: PromiseWithResolvers<UsageReport>[] = [];
+	let total = 400_000;
+	const updatedReport = () => {
+		const report = sampleFor(configured, { scope: "instance", windowDays: 7 });
+		return { ...report, totals: { ...report.totals, total } };
+	};
+	let defer = false;
+	const { screen, setStatus, behavior, errors } = await mountUsage(
+		t,
+		configured,
+		async () => {
+			if (!defer) return updatedReport();
+			const request = Promise.withResolvers<UsageReport>();
+			requests.push(request);
+			return request.promise;
+		},
+		<div style={{ inlineSize: "55vw", blockSize: "55vh" }}>
+			<UsageSidePane conversation={ROOT_CONVERSATION} />
+		</div>,
+	);
+	const pane = await screen.findByRole("region", { name: "Usage" });
+	const report = pane.querySelector("[data-usage-report]")!;
+	await screen.findByText("400K tokens");
+	const chart = report.querySelector<HTMLElement>('[data-usage-chart="tokens"]')!;
+	const graph = within(chart).getByRole("img");
+	const details = chart.querySelector("details")!;
+	const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh usage charts" });
+	const swatch = within(chart).getByRole<HTMLButtonElement>("button", { name: /chat-geppetto 200K/ });
+	const position = () => [pane.scrollTop, chart.getBoundingClientRect().top, graph.getBoundingClientRect().height];
+	const narrow = { width: 768, height: 1024, phone: true };
+	const wide = { width: 1180, height: 820, phone: true };
+	const displays = [
+		[narrow, "light"],
+		[narrow, "dark"],
+		[wide, "dark"],
+		[wide, "light"],
+	] as const;
+	defer = true;
+	try {
+		details.open = false;
+		for (const [index, [viewport, scheme]] of displays.entries()) {
+			await behavior.setViewport(viewport, scheme);
+			pane.scrollTop = index === 0 ? 0 : 80;
+			swatch.focus({ preventScroll: true });
+			await waitFor(() => assert.ok(swatch.hasAttribute("data-usage-highlighted")));
+			const before = position();
+			if (index > 0) assert.ok(pane.scrollTop > 0, "test must scroll inside the pane");
+			setStatus({ ...configured, revision: configured.revision + index + 1 });
+			await waitFor(() => assert.equal(report.getAttribute("aria-busy"), "true"));
+			assert.deepEqual(position(), before, "a pending ledger update must not move or resize the chart");
+			assert.notEqual(refresh.getAttribute("aria-disabled"), "true", "automatic updates leave Refresh usable");
+			assert.ok(!refresh.querySelector("[data-working]"), "automatic updates also leave its icon alone");
+			assert.ok(document.activeElement === swatch);
+			assert.equal(details.open, false);
+			const request = requests[index];
+			assert.ok(request);
+			total += 100_000;
+			request.resolve(updatedReport());
+			await screen.findByText(`${total / 1000}K tokens`);
+			assert.deepEqual(position(), before, "settling the update must not move or resize the chart");
+			assert.ok(document.activeElement === swatch);
+			assert.ok(swatch.hasAttribute("data-usage-highlighted"));
+			assert.equal(details.open, false);
+		}
+
+		pane.scrollTop = 0;
+		refresh.focus({ preventScroll: true });
+		const before = position();
+		refresh.click();
+		await screen.findByText("Refreshing usage ledger…");
+		assert.ok(refresh.querySelector("[data-working]"), "show progress in the existing Refresh button");
+		assert.deepEqual(position(), before, "manual refresh progress must not move the chart");
+		assert.ok(document.activeElement === refresh);
+		await waitFor(() => assert.equal(requests.length, displays.length + 1));
+		refresh.click();
+		assert.equal(requests.length, displays.length + 1, "a repeated click does not restart a manual refresh");
+		requests[displays.length]!.resolve(updatedReport());
+		await waitFor(() => assert.equal(report.getAttribute("aria-busy"), "false"));
+		assert.ok(!refresh.querySelector("[data-working]"));
+		assert.ok(document.activeElement === refresh);
+		assert.deepEqual(position(), before);
+		assert.deepEqual(errors, []);
+	} finally {
+		for (const request of requests) request.resolve(updatedReport());
+	}
+});
+
 it("cancels superseded queries and ignores late successes and failures during rapid switches", async (t) => {
 	const calls: { query: Query; signal: AbortSignal | undefined; report: PromiseWithResolvers<UsageReport> }[] = [];
 	let deferQueries = false;
@@ -578,13 +666,14 @@ it("shows an empty window, reports configured remote query failure, and retries 
 	const queries: Query[] = [];
 	const failure = "Could not reach query endpoint https://metrics.example.test";
 	const retry = Promise.withResolvers<UsageReport>();
+	const automaticRetry = Promise.withResolvers<UsageReport>();
 	const empty = (windowDays: UsageWindowDays) =>
 		emptyUsageReport({ ...configured, now: Date.UTC(2026, 11, 24), windowDays });
-	const { screen, user, errors } = await mountUsage(t, configured, async (query) => {
+	const { screen, user, setStatus, errors } = await mountUsage(t, configured, async (query) => {
 		if (query.scope === "instance") return empty(query.windowDays);
 		queries.push(query);
 		if (queries.length === 1) throw new PluginError("rcarmo.telemetry.query-unreachable", failure);
-		return retry.promise;
+		return queries.length === 2 ? automaticRetry.promise : retry.promise;
 	});
 	try {
 		await screen.findByText("No token usage recorded in this window yet.");
@@ -593,19 +682,25 @@ it("shows an empty window, reports configured remote query failure, and retries 
 		await screen.findByText(failure, { exact: false });
 		assert.ok(screen.getByRole("button", { name: "All instances", pressed: true }));
 
-		const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh usage charts" });
-		await user.click(refresh);
+		setStatus({ ...configured, revision: configured.revision + 1 });
 		await waitFor(() => assert.equal(queries.length, 2));
+		assert.ok(screen.getByText(failure, { exact: false }), "automatic retries keep the visible error in place");
+		automaticRetry.reject(new PluginError("rcarmo.telemetry.query-unreachable", failure));
+		const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh usage charts" });
+		await waitFor(() => assert.notEqual(refresh.getAttribute("aria-disabled"), "true"));
+		await user.click(refresh);
+		await waitFor(() => assert.equal(queries.length, 3));
 		const requested = { scope: "all", windowDays: 30 } as const;
-		assert.deepEqual(queries, [requested, requested]);
-		assert.equal(refresh.disabled, true);
+		assert.deepEqual(queries, [requested, requested, requested]);
+		assert.equal(refresh.getAttribute("aria-disabled"), "true");
 		assert.ok(!screen.queryByText(failure, { exact: false }));
 		retry.resolve(sampleFor(configured, requested));
 		await screen.findByText("Compatible instances in this metric prefix");
-		assert.equal(refresh.disabled, false);
+		assert.notEqual(refresh.getAttribute("aria-disabled"), "true");
 		assert.ok(!screen.queryByText("No token usage recorded in this window yet."));
 		assert.deepEqual(errors, []);
 	} finally {
+		automaticRetry.resolve(empty(30));
 		retry.resolve(empty(30));
 	}
 });

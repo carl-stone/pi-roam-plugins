@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.11] - 2026-12-27
+
+- Disconnect the terminal when session or machine access is lost or can no longer be checked. Watching a terminal leaves the active driver in control.
+- If a requested window disappears, wait for a new selection instead of switching to another shell.
+- Send quick keys and uploaded POSIX paths through the attached driver. Cancel an upload if its pane moves or loses its connection.
+
 ## [0.1.10] - 2026-12-27
 
 - Check the whole upload before writing files. Allow up to 32 MiB per batch, and keep destinations inside the session’s uploads folder. On Windows, copy PowerShell-quoted paths explicitly.

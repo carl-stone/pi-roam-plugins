@@ -1,8 +1,12 @@
 # Changelog
 
-## [0.1.10] - 2026-12-27
+## [0.1.11] - 2026-12-27
 
 - Share the Usage feed contract with Dream so it can report consolidation tokens. Existing Usage worker messages are unchanged.
+
+## [0.1.10] - 2026-12-27
+
+- Keep charts in place while the Usage pane refreshes. The refresh indicator stays in the toolbar once a report is visible.
 
 ## [0.1.9] - 2026-12-26
 
