@@ -77,6 +77,14 @@ Before upgrading, drain active sessions and stop the supervisor. Back up the pri
 - Treat the state directory and the local Pi service account as trusted. The Unix socket is not a security boundary between programs running as this account. Keep agents that are not trusted on separate hosts. The plugin checks Work for each worker connection and closes its channels on loss of Work or owner revocation.
 - Each stream starts a separate `pi-env serve` via a private systemd socket. A lost stream fails outstanding work. Reconnecting does not repeat it. Check `journalctl -u pi-hydra` for connection problems. A different parent or slot requires an intentional reinstall, not a second pairing command.
 
+### Admission under load
+
+The parent handles up to 32 simultaneous QUIC handshakes. After Iroh authenticates the connection, 16 slots are available to pinned identities and 16 to other identities, with one pending admission per key. A cached pin only selects a queue; the parent still checks the current slot on disk. A saturated handshake stage can delay any connection because the parent does not yet know the peer's identity. First-time pairing also shares the newcomer slots, even with a valid invitation.
+
+Newcomers have up to three seconds after the handshake to send the pairing frame. Admission and acknowledgement must fit within ten seconds of accepting the handshake, with up to one second for the final state check, claim and acknowledgement. These limits release stalled slots without changing the 0.3.0 wire format. A cancelled request cannot claim later from the queue. An already-issued disk commit can finish; if the acknowledgement is lost, the same key can reconnect.
+
+The parent checks up to 128 active pins every 250 milliseconds when the state filesystem is responsive. This check uses a separate worker and does not wait for admission, diagnostic jobs or the writer lock.
+
 ## Check the selected path
 
 The private parent socket accepts `?` followed by the 32 hexadecimal characters of a slot name. It returns `direct`, `relay`, `connecting` or `offline`, then closes. The query checks the live pin but neither starts `pi-env` nor returns peer IDs, URLs or addresses. It reports the selected Iroh path, not whether a command will succeed. With `socat` installed, run this as the parent user:
