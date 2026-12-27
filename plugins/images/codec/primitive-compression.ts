@@ -7,7 +7,8 @@ const methods = {
 	zip: CompressionMethod.Zip,
 } as const;
 export const compressionHandlers: PrimitiveHandlers = {
-	"image.setCompression": ({ image }, args) => {
+	"image.setCompression": ({ collection, image }, args) => {
+		if (collection().length !== 1) throw Error("TIFF compression selection requires exactly one frame");
 		const frame = image();
 		frame.setCompression(methods[s(args, "method") as keyof typeof methods]);
 		// The TIFF writer otherwise drops a compression preference copied from the active frame.

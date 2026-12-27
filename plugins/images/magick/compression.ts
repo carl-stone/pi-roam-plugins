@@ -7,9 +7,9 @@ export const compressionSpecs: readonly PrimitiveSpec[] = [
 		args: object({ method: choice("none", "lzw", "zip") }),
 		outputFormats: ["tiff"],
 		result: nil,
-		description: "Select none, LZW or ZIP compression for the active TIFF frame.",
+		description: "Select none, LZW or ZIP compression for single-frame TIFF output.",
 		example: { method: "lzw" },
 		restrictions:
-			"Requires TIFF output. The selection applies to the active frame and may be lost if a later primitive replaces that frame.",
+			"Requires TIFF output and exactly one frame. Set compression after any step that replaces the frame.",
 	},
 ];

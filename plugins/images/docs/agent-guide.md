@@ -28,7 +28,7 @@ return await tools.rcarmo__images__tools__magick({
 });
 ```
 
-For drawing, use `image.draw` with a `commands` list, or `image.annotate` for literal text. For example, look up `drawing.line` in help and copy its `callAs` example. Font choices are `regular` and `bold`; `drawables.fontTypeMetrics` reports Inter measurements. For TIFF output, `image.setCompression` accepts `none`, `lzw` or `zip` and applies to the active frame. Set it after any step that replaces that frame.
+For drawing, use `image.draw` with a `commands` list, or `image.annotate` for literal text. For example, look up `drawing.line` in help and copy its `callAs` example. Font choices are `regular` and `bold`; `drawables.fontTypeMetrics` reports Inter measurements. For single-frame TIFF output, `image.setCompression` accepts `none`, `lzw` or `zip`. Set it after any step that replaces the frame.
 
 A failed step stops the pipeline before publication. Codec and argument failures return a small structured error; tool admission and cancellation may reject the call. A replacement made from a callback-owned image uses a bounded PNG copy before the binding releases it. Native-only state such as artifacts, write masks and compression preferences may be lost at that boundary. Visible measurements and output format settings are subject to codec limits.
 

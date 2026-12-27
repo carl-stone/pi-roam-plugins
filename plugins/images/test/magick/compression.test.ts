@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { PNG } from "pngjs";
 import { magickRunner } from "../../run-codec.ts";
 
 it("selects TIFF compression in the final encoded output without enabling arbitrary defines", async () => {
@@ -27,5 +28,21 @@ it("selects TIFF compression in the final encoded output without enabling arbitr
 	}
 	await assert.rejects(
 		run({ ...job, format: "png", steps: [{ op: "image.setCompression", args: { method: "lzw" } }] }, [], undefined),
+	);
+	const png = PNG.sync.write(new PNG({ width: 8, height: 8 }));
+	const input = { type: "png" as const, length: png.length };
+	await assert.rejects(
+		run(
+			{
+				action: "magick",
+				format: "tiff",
+				inputs: [input, input],
+				sources: [],
+				frame: 1,
+				steps: [{ op: "image.setCompression", args: { method: "lzw" } }],
+			},
+			[png, png],
+			undefined,
+		),
 	);
 });
