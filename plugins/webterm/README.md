@@ -6,9 +6,9 @@ Open **Ghostty** from a session’s **+** menu to run a shell below the conversa
 
 ## Start a shell or return to one
 
-To open the pane from the command palette, choose **Open Ghostty pane**. Select **New** to start a shell on the session’s local or SSH machine. You need **Use** access to that machine. Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells.
+To open the pane from the command palette, choose **Open Ghostty pane**. In the pane, choose **New…** or run **New Ghostty terminal…** from the palette. Pick the conversation’s working folder or the home folder of a machine you can **Use** in this session. The choice applies to the new shell only; it leaves the conversation’s location and existing windows unchanged. An unavailable machine cannot be picked.
 
-A session can run up to 12 Ghostty terminals. Use **New Ghostty terminal** in the command palette to add one. Select a window from the list. In narrow panes a dropdown appears when you have more than one window. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
+Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shells. A session can run up to 12 Ghostty terminals. Select a window from the list. In narrow panes a dropdown appears when you have more than one window. Turn on **Use horizontal terminal tabs** in **Your preferences → PowerToys** to put the list above the terminal.
 
 Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
 
@@ -56,7 +56,7 @@ Choose **Send to Agent** in the window controls to preview the window number and
 
 ## Where terminal output goes
 
-On the target machine, `pi-env` keeps the shell’s pseudo-terminal (PTY) open through `KeptTerminals` (`scope: "rcarmo.webterm"`). On the Pi Roam server, `WebtermService` tracks progress and bells and buffers the latest output for replay and export. The browser connects over a WebSocket with a single-use ticket. The `ghostty-web` WebAssembly (WASM) renderer displays the replay, then live output.
+Ghostty uses Pi Roam’s native machine connections, including This device, SSH and Hydra. The selected machine must provide kept terminals; Ghostty reports an error if it cannot start the shell there. On that machine, `pi-env` keeps the shell’s pseudo-terminal (PTY) open through `KeptTerminals` (`scope: "rcarmo.webterm"`). On the Pi Roam server, `WebtermService` tracks progress and bells and buffers the latest output for replay and export. The browser connects over a WebSocket with a single-use ticket. The `ghostty-web` WebAssembly (WASM) renderer displays the replay, then live output.
 
 ```mermaid
 ---
@@ -66,7 +66,7 @@ config:
 ---
 flowchart LR
   Daemon["`**pi-env KeptTerminals**
-Local or SSH shell`"] --> Svc["`**WebtermService**
+Shell on selected machine`"] --> Svc["`**WebtermService**
 512 KiB per terminal`"]
   Tools["`**Code Mode tools**
 open · send · capture`"] --> Svc

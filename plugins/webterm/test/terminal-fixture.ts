@@ -7,6 +7,7 @@ import type { GhosttyRuntimeGlobal } from "../ghostty-client.ts";
 export function terminalFixture(test: TestContext) {
 	class Terminal {
 		readonly input = document.createElement("textarea");
+		readonly options: { theme?: unknown } = {};
 		constructor(options: { disableStdin: boolean }) {
 			this.input.setAttribute("aria-label", "Webterm input");
 			this.input.readOnly = options.disableStdin;
