@@ -114,7 +114,13 @@ export async function publishExamples(gallery: Gallery, out: string) {
 				'import "./examples.ts";',
 				...clients.map(
 					({ name }, i) =>
-						`import mount${i} from "../../shared/${name}/preview/client.ts";\nmount${i}(document.querySelector('[data-example="${name}"]'));`,
+						`import mount${i} from "../../shared/${name}/preview/client.ts";
+{
+	const specimen = document.querySelector('[data-example="${name}"]');
+	mount${i}(specimen);
+	specimen.querySelector('fieldset.demo').disabled = false;
+	specimen.querySelector('figcaption > strong').textContent = 'Try it';
+}`,
 				),
 			].join("\n"),
 		},

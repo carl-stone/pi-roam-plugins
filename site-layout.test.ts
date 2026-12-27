@@ -121,6 +121,9 @@ describe("static catalog site layout & copy hygiene", () => {
 			const ids = [...doc.querySelectorAll(".demo [id]")].map(node => node.id);
 			expect(new Set(ids).size).toBe(ids.length);
 			expect(doc.querySelectorAll("#workspace-finder button:not([hidden]) mark").length).toBe(2);
+			expect(doc.querySelector("#resource-dashboard .demo button:disabled")).not.toBeNull();
+			expect(doc.querySelector("#resource-dashboard .demo li")?.textContent).toContain("Harbour");
+			expect(doc.querySelector("#resource-dashboard figcaption strong")?.textContent).toBe("Example");
 			expect(doc.querySelector("#loading-status output")?.textContent).toBe("Loading usage ledger…");
 			expect(doc.querySelector("#loading-status .demo svg")).toBeNull();
 		} finally { window.close(); }
@@ -133,6 +136,8 @@ describe("static catalog site layout & copy hygiene", () => {
 			const doc=window.document;
 			const script=doc.querySelector('script[src*="examples-"]')!.getAttribute("src")!;
 			window.eval(readFileSync(join(DOCS,"components",script),"utf8"));
+			expect(doc.querySelector("fieldset.demo:disabled")).toBeNull();
+			expect(doc.querySelector("#resource-dashboard figcaption strong")?.textContent).toBe("Try it");
 			const search=doc.querySelector<HTMLInputElement>("#component-filter")!;
 			search.value="Proxmox";
 			search.dispatchEvent(new window.Event("input"));
