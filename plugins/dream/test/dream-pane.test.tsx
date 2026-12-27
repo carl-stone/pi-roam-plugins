@@ -706,7 +706,7 @@ it("edits labelled Dream settings, retains refused drafts, and saves through Pre
 	} finally {
 		refusedSave.resolve();
 	}
-	assert.match((await settings.findByRole("alert")).textContent ?? "", /Notes directory is unavailable/);
+	await waitFor(() => assert.match(settings.getByRole("alert").textContent ?? "", /Notes directory is unavailable/));
 	assert.equal(currentStatus.notesDir, "/data/dream/notes");
 	assert.equal(notesDir.value, "  /fixture/new-notes  ");
 	assert.equal(storageSave()?.disabled, false);
