@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type LinkPreview, LinkPreviewsPreference, LocalImagesPreference, PowertoysLinkPreviews } from "./contract.ts";
 import styles from "./link-previews.module.css";
-import { LocalFiles, localPaths } from "./local-images.tsx";
+import { LocalFiles, localPathChecks, localPaths } from "./local-images.tsx";
 import { PreviewTooltip } from "./preview-tooltip.tsx";
 import { previewUrl } from "./preview-url.ts";
 
@@ -59,6 +59,12 @@ type Target = { row: Element; id: number; links: string[]; files: HTMLButtonElem
 function watchRows(update: (targets: Target[]) => void, remote: boolean, local: boolean) {
 	const tracked = new Map<Element, Target>();
 	const visible = new Set<Element>();
+	const checks = localPathChecks();
+	function onChipPress(event: MouseEvent) {
+		const button = event.target instanceof Element ? event.target.closest("button") : null;
+		const row = button?.closest("[data-transcript-answer]");
+		if (row && button && tracked.get(row)?.files.includes(button)) checks.press(row, button);
+	}
 	let serial = 0;
 	let changed = false;
 	function flush() {
@@ -70,7 +76,7 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 		const previous = tracked.get(row);
 		if (!previous || !visible.has(row)) return;
 		const links = remote ? rowLinks(row) : [];
-		const files = local ? localPaths(row) : [];
+		const files = local ? localPaths(row, checks) : [];
 		if (!previous.height && previous.links.join("\n") === links.join("\n") && !files.length && !previous.files.length)
 			return;
 		tracked.set(row, { row, id: previous.id, links, files });
@@ -114,6 +120,7 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 		}
 	}
 	const observer = new MutationObserver((records) => {
+		checks.refresh();
 		const dirty = new Set<Element>();
 		for (const record of records) {
 			const target = record.target instanceof Element ? record.target : record.target.parentElement;
@@ -151,11 +158,13 @@ function watchRows(update: (targets: Target[]) => void, remote: boolean, local: 
 		subtree: true,
 		childList: true,
 		characterData: true,
-		attributeFilter: ["href", "data-pending", "data-transcript-answer", "data-transcript-user"],
+		attributeFilter: ["href", "data-pending", "data-transcript-answer", "data-transcript-user", "data-mention-look"],
 	});
+	if (local) document.body.addEventListener("click", onChipPress, true);
 	for (const row of document.querySelectorAll(ROW)) watch(row);
 	flush();
 	return () => {
+		if (local) document.body.removeEventListener("click", onChipPress, true);
 		observer.disconnect();
 		intersection?.disconnect();
 		tracked.clear();

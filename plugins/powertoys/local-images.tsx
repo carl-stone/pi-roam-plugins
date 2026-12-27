@@ -18,16 +18,70 @@ const EMPTY = [] as const;
 function label(button: HTMLButtonElement) {
 	return button.querySelector('[data-file-chip="name"]')?.textContent?.trim() ?? "";
 }
-export function localPaths(row: Element) {
+const FILE_BUTTON = 'button[data-mention-open="pi.files.file"]';
+
+// A checked answer path swaps its button for a native quick-look button. A known mention also has
+// quick look, but its label need not name that file in the working folder. Only carry eligibility
+// across the exact slot of a previously accepted path chip after a press, never by name alone.
+export function localPathChecks() {
+	const checked = new WeakMap<HTMLButtonElement, { row: Element; written: string }>();
+	let pressed:
+		| {
+				button: HTMLButtonElement;
+				row: Element;
+				written: string;
+				parent: Element;
+				before: ChildNode | null;
+				after: ChildNode | null;
+		  }
+		| undefined;
+	return {
+		press(row: Element, button: HTMLButtonElement) {
+			const parent = button.parentElement;
+			pressed =
+				parent && !button.hasAttribute("data-mention-look")
+					? {
+							button,
+							row,
+							written: said(button),
+							parent,
+							before: button.previousSibling,
+							after: button.nextSibling,
+						}
+					: undefined;
+		},
+		refresh() {
+			if (!pressed || (pressed.button.isConnected && !pressed.button.hasAttribute("data-mention-look"))) return;
+			const { row, written, parent, before, after } = pressed;
+			pressed = undefined;
+			const next = before === null ? parent.firstChild : before.nextSibling;
+			if (
+				(!before || before.parentNode === parent) &&
+				next instanceof HTMLButtonElement &&
+				next.parentNode === parent &&
+				next.nextSibling === after &&
+				next.closest("[data-transcript-answer]") === row &&
+				next.matches(`${FILE_BUTTON}[data-mention-look]`) &&
+				said(next) === written
+			)
+				checked.set(next, { row, written });
+		},
+		allows(row: Element, button: HTMLButtonElement) {
+			const previous = checked.get(button);
+			return previous?.row === row && previous.written === said(button);
+		},
+	};
+}
+
+export function localPaths(row: Element, checks: ReturnType<typeof localPathChecks>) {
 	const answer = row.hasAttribute("data-transcript-answer");
 	if (row.hasAttribute("data-pending") || (answer && !row.querySelector("[data-transcript-answer-foot]"))) return [];
 	const files = new Map<string, HTMLButtonElement>();
-	const selector = answer
-		? '[data-transcript-markdown] button[data-mention-open="pi.files.file"]:not([data-mention-look])'
-		: 'p button[data-mention-open="pi.files.file"]';
+	const selector = `${answer ? "[data-transcript-markdown]" : "p"} ${FILE_BUTTON}`;
 	for (const button of row.querySelectorAll<HTMLButtonElement>(selector)) {
 		const path = label(button);
 		if (
+			(!answer || !button.hasAttribute("data-mention-look") || checks.allows(row, button)) &&
 			!button.closest(
 				"blockquote,pre,[data-transcript-quoted],[data-transcript-drawn],[data-transcript-agent-output]",
 			) &&

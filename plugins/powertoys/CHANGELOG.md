@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.21] - 2026-12-27
+
+- Keep local image thumbnails and adjacent previews in place when opening and closing quick look from an answer.
+
 ## [0.7.20] - 2026-12-26
 
 - Add **Use horizontal terminal tabs** to put the windows above the output in Terminals and Ghostty. The native Terminals switcher stays on phones.

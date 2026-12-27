@@ -83,6 +83,67 @@ async function press(browser: Browser, key: "Tab" | "PageDown" | "PageUp") {
 	await browser.call("Input.dispatchKeyEvent", { ...fields, type: "keyUp" });
 }
 
+async function checkAnswerQuickLook(browser: Browser, phone: boolean) {
+	const row = '[data-transcript-answer="final"]';
+	const group = `${row} > [data-powertoys-previews]`;
+	const thumbnail = `${group} > button:has(img[alt="local.jpg"])`;
+	const viewer = '[data-files-viewer][role="dialog"]';
+	const chips = `${row} [data-transcript-markdown] button[data-mention-open="pi.files.file"]`;
+	const chip = (name: string) => `[...document.querySelectorAll(${JSON.stringify(chips)})].find(
+		button => button.querySelector('[data-file-chip="name"]')?.textContent === ${JSON.stringify(name)})`;
+	await browser.evaluate(`${select(thumbnail)}.scrollIntoView({block: 'center'})`);
+	await browser.settled(thumbnail);
+	assert.equal(await browser.evaluate(`${chip("local.jpg")}.hasAttribute('data-mention-look')`), false);
+	assert.equal(await browser.evaluate(`${chip("sent.jpg")}.hasAttribute('data-mention-look')`), true);
+	assert.equal(
+		await browser.evaluate(`!!${select(`${group} img[alt="sent.jpg"]`)}`),
+		false,
+		"an existing mention must not preview an unrelated file that shares its label",
+	);
+	const before = await browser.evaluate(`(() => {
+		const group = ${JSON.stringify(group)};
+		const images = () => [...document.querySelectorAll(group + ' img')];
+		const original = images();
+		window.readAnswerPreviews = () => ({
+			connected: original.map(img => img.isConnected),
+			same: images().map((img, i) => img === original[i]),
+			images: images().map(img => {
+				const { x, y, width, height } = img.getBoundingClientRect();
+				return { src: img.currentSrc, x, y, width, height,
+					paintable: img.complete && img.naturalWidth > 0 && img.checkVisibility({opacityProperty: true, visibilityProperty: true}) };
+			}),
+			links: [...document.querySelectorAll(group + ' a')].map(a => a.href),
+		});
+		return window.readAnswerPreviews();
+	})()`);
+	for (let visit = 0; visit < 2; visit++) {
+		if (phone) {
+			const { x, y, width, height } = await browser.box(thumbnail);
+			await browser.call("Input.dispatchTouchEvent", {
+				type: "touchStart",
+				touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
+			});
+			await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+		} else {
+			await browser.click(thumbnail);
+		}
+		await browser.settled(viewer);
+		await browser.wait(`${chip("local.jpg")}?.hasAttribute('data-mention-look')`);
+		assert.equal(
+			await browser.evaluate(`!!${select("[data-files-pane-file]")}`),
+			false,
+			"opens quick look, not a tab",
+		);
+		const whileOpen = await browser.evaluate("window.readAnswerPreviews()");
+		await browser.escape();
+		await browser.wait(`!${select(viewer)}`);
+		const after = await browser.evaluate("window.readAnswerPreviews()");
+		assert.deepEqual(whileOpen, before, "resolving the answer's file chip does not remove or reflow its previews");
+		assert.deepEqual(after, before, "closing quick look leaves the answer previews in place without reloading");
+	}
+	await browser.evaluate("delete window.readAnswerPreviews");
+}
+
 async function checkPageDetails(browser: Browser, cover: string, mode: string) {
 	await browser.settled(openDetails);
 	const view = await browser.evaluate<{
@@ -195,9 +256,18 @@ it(
 			const file = join(folder, "local.jpg");
 			await mkdir(folder);
 			await writeFile(file, jpeg);
+			// The answer's sent.jpg chip names the mention below, not this same-labelled workspace file.
+			for (const name of ["sent.jpg", "quoted.jpg", "unsupported.gif"]) await writeFile(join(folder, name), jpeg);
 			const provider = await testModelProvider(
 				server,
-				{ workspace: pi, by: as, script: ["See `local.jpg` and ![remote](https://img.example.org/image)."] },
+				{
+					workspace: pi,
+					by: as,
+					script: [
+						"See `local.jpg`, `sent.jpg` and ![remote](https://img.example.org/image). " +
+							"Other paths: `missing.jpg` and `unsupported.gif`.\n\n> Quoted: `quoted.jpg`",
+					],
+				},
 				ctx,
 			);
 			const { workspace } = await server.host.root(
@@ -408,8 +478,14 @@ it(
 				),
 				[directUrl, "_blank", ""],
 			);
-			// The sent thumbnail's label differs from the original file name.
+			// The initial answer chip checks its path on first press, then becomes a native quick-look chip.
+			await checkAnswerQuickLook(browser, true);
 			await browser.size(DESKTOP);
+			await browser.colorScheme("light");
+			await browser.reload();
+			await browser.wait(previewsLoaded);
+			await checkAnswerQuickLook(browser, false);
+			// The sent thumbnail's label differs from the original file name.
 			await browser.click(sentThumbnail);
 			await browser.click("[data-files-viewer-open]");
 			await browser.wait(
