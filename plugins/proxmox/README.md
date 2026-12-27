@@ -45,7 +45,7 @@ People with **Edit** manage the connection, token and **Workflow guardrails**. C
 
 - New clusters have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the cluster and make raw `GET` requests.
 - Turning off **Read-only mode** allows actions such as starting a VM (`vm.start`).
-- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`), running commands through the QEMU guest agent (`vm.agent.exec`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`), running commands through the QEMU guest agent (`vm.agent.exec`), downloading directly into node storage (`storage.download_url`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
 - Create workflows (`vm.create`, `lxc.create`, `storage.create`) accept only allowlisted `config` keys, with identity fields winning over `config`. Host-passthrough and backend-location keys (bind mounts, device passthrough, hookscripts, raw QEMU args, storage paths, privileged containers) also require **Allow destructive workflows**, and restore keys are refused there — use `backup.restore`, which restores QEMU guests via `archive` and LXC guests via `ostemplate` with `restore=1`, overwriting an existing guest only with `force: true`.
 - Clearing or replacing the token, or changing the safety settings, stops further local requests and discards stale results. Inspect the service before retrying: it may already have accepted the last request.
 
