@@ -9,13 +9,14 @@
 //! deletes/recreates a slot outside this contract cannot redirect a pending pin
 //! to the new slot. Full ordering with management requires the shared lock.
 use anyhow::{Context, Result, bail, ensure};
-use iroh::SecretKey;
+use iroh::{EndpointId, SecretKey};
 use rustix::{
     fs::{self, AtFlags, Mode, OFlags, RenameFlags},
     io::Errno,
     process::geteuid,
 };
 use std::{
+    collections::HashSet,
     fs::{File, Metadata, TryLockError},
     io::{Read, Write},
     os::unix::fs::MetadataExt,
@@ -124,6 +125,44 @@ impl State {
         Ok(Some(Entry { file, meta, bytes }))
     }
 
+    pub(crate) fn pinned_peers(&self) -> Result<HashSet<EndpointId>> {
+        let mut peers = HashSet::new();
+        for entry in fs::Dir::read_from(&self.0)? {
+            let entry = entry?;
+            let Ok(id) = slot(entry.file_name().to_bytes()) else {
+                continue;
+            };
+            if let Ok(dir) = self.subdir(id)
+                && let Ok(Some(peer)) = dir.read(PEER, 64)
+                && let Ok(key) = std::str::from_utf8(&peer.bytes)
+                && let Ok(peer) = key.parse()
+            {
+                peers.insert(peer);
+            }
+        }
+        Ok(peers)
+    }
+
+    // Ineligible requests never take the management flock. The proof is
+    // checked again under that flock before it can change any state.
+    pub(crate) fn prepare(&self, id: &str, peer: &str, ticket: &[u8]) -> Result<Prepared> {
+        let dir = self.subdir(slot(id.as_bytes())?)?;
+        if let Some(entry) = dir.read(PEER, 64)? {
+            ensure!(entry.bytes == peer.as_bytes(), "wrong peer");
+            // Same authenticated key may reconnect after a lost ack with
+            // either the spent ticket or the no-ticket frame.
+            Ok(Prepared(Proof::Resume(Pin { dir, entry })))
+        } else {
+            let invite = dir.read(INVITE, TICKET_LEN)?.context("no invitation")?;
+            ensure!(
+                invite_format(&invite.bytes) && bool::from(invite.bytes.ct_eq(ticket)),
+                "bad invitation"
+            );
+            check_ttl(&invite)?;
+            Ok(Prepared(Proof::First { dir, invite }))
+        }
+    }
+
     pub(crate) fn metrics(&self, id: &str) -> Result<Option<(File, u64)>> {
         let dir = self.subdir(slot(id.as_bytes())?)?;
         let peer = dir.read(PEER, 64)?.context("missing peer")?;
@@ -180,7 +219,7 @@ impl State {
         }
     }
 
-    fn publish(&self, temp: &str, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
+    fn stage(&self, temp: &str, bytes: &[u8]) -> Result<()> {
         self.remove(temp)?; // Left by a previous interrupted transaction.
         let mut file: File = fs::openat(
             &self.0,
@@ -189,9 +228,16 @@ impl State {
             Mode::RUSR | Mode::WUSR,
         )?
         .into();
+        let result = file.write_all(bytes).and_then(|_| file.sync_all());
+        if result.is_err() {
+            let _ = self.remove(temp);
+        }
+        Ok(result?)
+    }
+
+    fn publish(&self, temp: &str, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
+        self.stage(temp, bytes)?;
         let result = (|| {
-            file.write_all(bytes)?;
-            file.sync_all()?;
             if replace {
                 fs::renameat(&self.0, temp, &self.0, name)?;
             } else {
@@ -210,26 +256,57 @@ impl State {
         fs::renameat_with(&self.0, from, &self.0, to, RenameFlags::NOREPLACE)
     }
 
-    fn burn(&self, invite: &Entry) -> Result<()> {
-        // Verify the exact file moved. A legacy atomic rotator that wins the
-        // rename race keeps its ticket unless superseded by another rotation.
+    fn restore_invite(&self) -> Result<()> {
+        match self.rename_vacant(CLAIM, INVITE) {
+            Ok(()) | Err(Errno::NOENT) => {}
+            Err(Errno::EXIST) => self.remove(CLAIM)?,
+            Err(err) => return Err(err.into()),
+        }
+        self.0.sync_all()?;
+        Ok(())
+    }
+
+    fn hold_invite(&self, invite: &Entry) -> Result<()> {
+        // Verify the exact file moved. Never restore over a newer rotation.
         self.remove(CLAIM)?;
         self.rename_vacant(INVITE, CLAIM)?;
         let claimed = self.read(CLAIM, TICKET_LEN);
         let matches = matches!(&claimed, Ok(Some(entry)) if invite.same(entry) && entry.meta.modified().ok() == invite.meta.modified().ok());
         if !matches {
-            match self.rename_vacant(CLAIM, INVITE) {
-                Ok(()) | Err(Errno::NOENT) => {}
-                Err(Errno::EXIST) => self.remove(CLAIM)?,
-                Err(err) => return Err(err.into()),
-            }
-            self.0.sync_all()?;
+            self.restore_invite()?;
             bail!("invitation changed");
         }
-        // Durably burn before publishing the pin. A crash in this gap
-        // fails closed and needs a fresh invitation, not a replay.
-        self.remove(CLAIM)?;
-        self.0.sync_all()?;
+        Ok(())
+    }
+}
+
+fn check_ttl(invite: &Entry) -> Result<()> {
+    ensure!(
+        SystemTime::now().duration_since(invite.meta.modified()?)? < TTL,
+        "expired invitation"
+    );
+    Ok(())
+}
+
+pub(crate) struct Prepared(Proof);
+
+enum Proof {
+    Resume(Pin),
+    First { dir: State, invite: Entry },
+}
+
+impl Prepared {
+    pub(crate) fn is_first(&self) -> bool {
+        matches!(self.0, Proof::First { .. })
+    }
+
+    pub(crate) fn sync_resume(&self, root: &State) -> Result<()> {
+        if let Proof::Resume(pin) = &self.0 {
+            // Recover a pin published before an interrupted directory sync.
+            // Do the possibly slow syncs before acquiring the writer flock.
+            pin.dir.0.sync_all()?;
+            root.0.sync_all()?;
+        }
         Ok(())
     }
 }
@@ -269,40 +346,85 @@ impl Transaction<'_> {
             .publish(".public.tmp", PUBLIC, id.as_bytes(), true)
     }
 
+    #[cfg(test)]
     pub(crate) fn admit(&self, id: &str, peer: &str, ticket: &[u8]) -> Result<Pin> {
-        let dir = self.root.subdir(slot(id.as_bytes())?)?;
-        if let Some(pin) = dir.read(PEER, 64)? {
-            ensure!(pin.bytes == peer.as_bytes(), "wrong peer");
-            // The same authenticated key may reconnect after a lost ack;
-            // neither the original nor a different ticket is claimed again.
-            dir.0.sync_all()?;
-        } else {
-            let invite = dir.read(INVITE, TICKET_LEN)?.context("no invitation")?;
-            ensure!(
-                invite_format(&invite.bytes) && bool::from(invite.bytes.ct_eq(ticket)),
-                "bad invitation"
-            );
-            ensure!(
-                SystemTime::now().duration_since(invite.meta.modified()?)? < TTL,
-                "expired invitation"
-            );
-            dir.burn(&invite)?;
+        let proof = self.root.prepare(id, peer, ticket)?;
+        proof.sync_resume(self.root)?;
+        self.commit(id, peer, proof, || Ok(()))
+    }
+
+    pub(crate) fn commit(
+        &self,
+        id: &str,
+        peer: &str,
+        proof: Prepared,
+        live: impl Fn() -> Result<()>,
+    ) -> Result<Pin> {
+        live()?;
+        let (dir, invite) = match proof.0 {
+            Proof::Resume(pin) => {
+                ensure!(pin.entry.bytes == peer.as_bytes(), "wrong peer");
+                pin.check(self.root, id)?;
+                live()?;
+                return Ok(pin);
+            }
+            Proof::First { dir, invite } => (dir, invite),
+        };
+        let check_slot = || -> Result<()> {
             ensure!(
                 same_inode(&dir.0.metadata()?, &self.root.subdir(id)?.0.metadata()?),
                 "slot replaced"
             );
-            // A new pairing must never inherit an old pin’s counters, even
-            // if the filesystem later reuses the same inode.
+            ensure!(dir.read(PEER, 64)?.is_none(), "slot already paired");
+            Ok(())
+        };
+        check_slot()?;
+        ensure!(
+            dir.read(INVITE, TICKET_LEN)?
+                .is_some_and(|current| invite.same(&current)),
+            "invitation changed"
+        );
+        // Do not touch the invitation after expensive preflight if the
+        // client has already given up. Stage the new pin before moving it.
+        live()?;
+        const STAGED: &str = ".peer.tmp";
+        dir.stage(STAGED, peer.as_bytes())?;
+        let mut held = false;
+        let mut committed = false;
+        let result = (|| -> Result<()> {
+            live()?;
+            check_ttl(&invite)?;
+            dir.hold_invite(&invite)?;
+            held = true;
+            // Durably hide the invitation before publishing the pin. A
+            // crash before publish remains fail closed.
+            dir.0.sync_all()?;
+            check_slot()?;
+            live()?;
             dir.remove("history.v1")?;
-            dir.publish(".peer.tmp", PEER, peer.as_bytes(), false)?;
+            check_ttl(&invite)?;
+            live()?;
+            // Commit boundary. An already-issued rename cannot be cancelled;
+            // if it succeeds, never restore this ticket even if the ack is lost.
+            dir.rename_vacant(STAGED, PEER)?;
+            committed = true;
+            dir.remove(CLAIM)?;
+            dir.0.sync_all()?;
+            self.root.0.sync_all()?;
+            Ok(())
+        })();
+        if !committed {
+            let cleanup = dir.remove(STAGED);
+            if held {
+                dir.restore_invite()?;
+            }
+            cleanup?;
         }
+        result?;
         let entry = dir.read(PEER, 64)?.context("missing pin")?;
         ensure!(entry.bytes == peer.as_bytes(), "peer changed");
         let pin = Pin { dir, entry };
         pin.check(self.root, id)?;
-        // The slot directory itself may have been created by management just
-        // before enrolment. Persist its name as well as the contents.
-        self.root.0.sync_all()?;
         Ok(pin)
     }
 }
@@ -361,8 +483,117 @@ impl Pin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{NEXT, SLOT, TICKET, TestDir, mkdir_private};
-    use std::{fs, sync::Barrier, thread};
+    use crate::{
+        admission::Attempt,
+        tests::{NEXT, SLOT, TICKET, TestDir, mkdir_private},
+    };
+    use std::{cell::RefCell, fs, sync::Barrier, thread};
+    use tokio::time::Instant;
+
+    #[test]
+    fn expired_prepared_claim_never_burns_invitation() -> Result<()> {
+        let tmp = TestDir::new();
+        let folder = tmp.slot(TICKET);
+        let state = State::open(&tmp.0)?;
+        let peer = SecretKey::generate().public().to_string();
+        let prepared = state.prepare(SLOT, &peer, TICKET)?;
+        let (attempt, _cancel) = Attempt::new(Instant::now());
+        let result = state
+            .transaction()?
+            .commit(SLOT, &peer, prepared, || attempt.check());
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "admission deadline passed"
+        );
+        assert_eq!(fs::read(folder.join(INVITE))?, TICKET);
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_during_precommit_restores_the_exact_invitation() -> Result<()> {
+        let tmp = TestDir::new();
+        let folder = tmp.slot(TICKET);
+        let state = State::open(&tmp.0)?;
+        let peer = SecretKey::generate().public().to_string();
+        let original = fs::metadata(folder.join(INVITE))?;
+        let prepared = state.prepare(SLOT, &peer, TICKET)?;
+        let (attempt, cancel) = Attempt::new(Instant::now() + Duration::from_secs(60));
+        let cancel = RefCell::new(Some(cancel));
+        let txn = state.transaction()?;
+        let result = txn.commit(SLOT, &peer, prepared, || {
+            if folder.join(CLAIM).exists() {
+                drop(cancel.borrow_mut().take());
+            }
+            attempt.check()
+        });
+        assert_eq!(result.err().unwrap().to_string(), "admission cancelled");
+        assert_eq!(fs::read(folder.join(INVITE))?, TICKET);
+        assert!(same_inode(&fs::metadata(folder.join(INVITE))?, &original));
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        txn.admit(SLOT, &peer, TICKET)?.check(&state, SLOT)?;
+        Ok(())
+    }
+
+    #[test]
+    fn rollback_cannot_replace_a_successor_invitation() -> Result<()> {
+        let tmp = TestDir::new();
+        let folder = tmp.slot(TICKET);
+        let state = State::open(&tmp.0)?;
+        let peer = SecretKey::generate().public().to_string();
+        let prepared = state.prepare(SLOT, &peer, TICKET)?;
+        let txn = state.transaction()?;
+        let result = txn.commit(SLOT, &peer, prepared, || {
+            if folder.join(CLAIM).exists() {
+                // A fixture for a legacy writer that did not take the flock.
+                fs::write(folder.join(INVITE), NEXT)?;
+                bail!("admission cancelled");
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(folder.join(INVITE))?, NEXT);
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_first_use_cannot_claim_after_rotation() -> Result<()> {
+        let tmp = TestDir::new();
+        let folder = tmp.slot(TICKET);
+        let state = State::open(&tmp.0)?;
+        let peer = SecretKey::generate().public().to_string();
+        let prepared = state.prepare(SLOT, &peer, TICKET)?;
+        {
+            let _management = state.transaction()?;
+            fs::write(folder.join("next"), NEXT)?;
+            fs::rename(folder.join("next"), folder.join(INVITE))?;
+        }
+        let txn = state.transaction()?;
+        assert!(txn.commit(SLOT, &peer, prepared, || Ok(())).is_err());
+        assert_eq!(fs::read(folder.join(INVITE))?, NEXT);
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_resume_cannot_use_a_replaced_pin_for_the_same_key() -> Result<()> {
+        let tmp = TestDir::new();
+        let folder = tmp.slot(TICKET);
+        let state = State::open(&tmp.0)?;
+        let peer = SecretKey::generate().public().to_string();
+        state.transaction()?.admit(SLOT, &peer, TICKET)?;
+        let resume = state.prepare(SLOT, &peer, &RESUME)?;
+        {
+            let _management = state.transaction()?;
+            fs::write(folder.join("replacement"), &peer)?;
+            fs::rename(folder.join("replacement"), folder.join(PEER))?;
+        }
+        let txn = state.transaction()?;
+        assert!(txn.commit(SLOT, &peer, resume, || Ok(())).is_err());
+        txn.admit(SLOT, &peer, &RESUME)?.check(&state, SLOT)?;
+        Ok(())
+    }
 
     #[test]
     fn competing_first_use_binds_exactly_one_identity() {
@@ -415,7 +646,7 @@ mod tests {
         fs::rename(folder.join("next"), folder.join(INVITE)).unwrap();
         drop(lock);
         let txn = root.transaction().unwrap();
-        assert!(dir.burn(&old).is_err()); // Snapshot lost the rename race.
+        assert!(dir.hold_invite(&old).is_err()); // Snapshot lost the rename race.
         assert_eq!(fs::read(folder.join(INVITE)).unwrap(), NEXT);
         let peer = SecretKey::generate().public().to_string();
         assert!(txn.admit(SLOT, &peer, TICKET).is_err());

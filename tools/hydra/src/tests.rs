@@ -136,7 +136,7 @@ async fn loopback() -> Result<()> {
     let addr = EndpointAddr::new(server.id()).with_ip_addr(server.bound_sockets()[0]);
     let loc = tmp.0.join("connect");
     let socket = UnixListener::bind(&loc)?;
-    let parent = Arc::new(Parent::new(State::open(&tmp.0)?));
+    let parent = Arc::new(Parent::new(State::open(&tmp.0)?)?);
     let parent_task = tokio::spawn(run_parent(server.clone(), socket, parent.clone()));
 
     let service_path = tmp.0.join("service");
@@ -221,10 +221,11 @@ async fn probes_do_not_compete_with_command_streams() -> Result<()> {
     state
         .transaction()?
         .admit(SLOT, &SecretKey::generate().public().to_string(), TICKET)?;
-    let parent = Arc::new(Parent::new(state));
+    let parent = Arc::new(Parent::new(state)?);
     let channels = Arc::new(Semaphore::new(1));
     let _occupied = channels.clone().try_acquire_owned()?;
     let headers = Arc::new(Semaphore::new(1));
+    let probes = Arc::new(Semaphore::new(1));
     for prefix in ["?", "H"] {
         let (mut client, server) = UnixStream::pair()?;
         client
@@ -235,11 +236,86 @@ async fn probes_do_not_compete_with_command_streams() -> Result<()> {
             parent.clone(),
             headers.clone().try_acquire_owned()?,
             channels.clone(),
+            probes.clone(),
         )
         .await?;
         let mut reply = String::new();
         client.read_to_string(&mut reply).await?;
         assert_eq!(reply, "offline\n");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinned_peer_hints_survive_restart_and_follow_revocation() -> Result<()> {
+    let tmp = TestDir::new();
+    let folder = tmp.slot(TICKET);
+    let peer = SecretKey::generate().public();
+    let state = State::open(&tmp.0)?;
+    state
+        .transaction()?
+        .admit(SLOT, &peer.to_string(), TICKET)?;
+    drop(state);
+    let parent = Parent::new(State::open(&tmp.0)?)?;
+    assert!(parent.hints.lock().unwrap().peers.contains(&peer));
+    {
+        let _management = parent.state.transaction()?;
+        fs::remove_file(folder.join("peer"))?;
+    }
+    parent.refresh_hints();
+    assert!(!parent.hints.lock().unwrap().peers.contains(&peer));
+    Ok(())
+}
+
+#[tokio::test]
+async fn watchdog_and_reconnect_io_do_not_wait_for_unknown_work() -> Result<()> {
+    use std::sync::mpsc;
+    use tokio::sync::oneshot;
+
+    let tmp = TestDir::new();
+    let folder = tmp.slot(TICKET);
+    let state = State::open(&tmp.0)?;
+    let peer = SecretKey::generate().public().to_string();
+    let pin = state.transaction()?.admit(SLOT, &peer, TICKET)?;
+    let parent = Arc::new(Parent::new(state)?);
+    let occupy = |probe: bool| {
+        let (started, observed) = oneshot::channel();
+        let (release, stalled) = mpsc::channel();
+        let p = parent.clone();
+        let task = tokio::spawn(async move {
+            let lane = if probe { &p.diagnostic_io } else { &p.pair_io };
+            lane.run(move || {
+                let _ = started.send(());
+                let _ = stalled.recv();
+            })
+            .await
+        });
+        (observed, release, task)
+    };
+    let (a, release_admission, admit) = occupy(false);
+    let (b, release_diagnostics, diag) = occupy(true);
+    a.await?;
+    b.await?;
+
+    let p = parent.clone();
+    let slot_pin = parent
+        .reconnect_io
+        .run(move || p.state.prepare(SLOT, &peer, &state::RESUME).is_ok())
+        .await?;
+    assert!(slot_pin);
+
+    // The watch read must proceed even while management still has the flock.
+    let _management = parent.state.transaction()?;
+    fs::remove_file(folder.join("peer"))?;
+    let p = parent.clone();
+    let invalid = parent
+        .watch_io
+        .run(move || pin.check(&p.state, SLOT).is_err())
+        .await?;
+    assert!(invalid);
+    release_admission.send(())?;
+    release_diagnostics.send(())?;
+    admit.await??;
+    diag.await??;
     Ok(())
 }

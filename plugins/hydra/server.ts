@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
 	type AdmitSelf,
 	allow,
+	BACKGROUND_CONTEXT,
 	bool,
 	type Ctx,
 	constant,
@@ -24,6 +25,7 @@ import {
 	Gives,
 	OwnerAccess,
 	ServerRuntime,
+	Things,
 	thingServer,
 } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -36,8 +38,16 @@ import {
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { broker } from "./broker.ts";
 import { connector } from "./connector.ts";
-import { Hydra, LinkPath } from "./contract.ts";
-import { forgetSlot, makeSlot, pinVersion, revokePairing } from "./grants.ts";
+import { Hydra, type HydraId, LinkPath } from "./contract.ts";
+import {
+	forgetSlot,
+	makeSlot,
+	pairingPin,
+	pinVersion,
+	revokePairing,
+	statePath,
+	withStateDirectory,
+} from "./grants.ts";
 import { directory, invite, inviteRecord, setupMode, slotOf } from "./invite.ts";
 import { messages } from "./messages.ts";
 import { emptyReport, followReports } from "./metrics.server.ts";
@@ -49,13 +59,27 @@ import { hydraPlugin } from "./plugin.ts";
 import { serveProvision } from "./provision.server.ts";
 import { supervise } from "./supervisor.ts";
 
-async function owner(person: PersonId | undefined, ctx: Ctx<PiRoamPrincipal>) {
+async function pairingAuthority(
+	person: PersonId | undefined,
+	workspace: WorkspaceId,
+	ctx: Ctx<PiRoamPrincipal>,
+	machine?: HydraId,
+) {
+	const ownerRequired = () => forbidden("Hydra pairing requires a Pi owner", { message: messages.message("owner") });
+	ctx.abortSignal?.throwIfAborted();
+	if (!person) throw ownerRequired();
+	const key = callerKey({ kind: "person", person, name: "" });
+	const access = await ctx.get(OwnerAccess, { callerKey: key });
+	const things = await ctx.get(Things, {});
+	const answer = await things.answerOf({ workspace, thing: machine ?? workspace, callerKey: key }, ctx);
+	if (access.state.value.kind !== "live" || !access.owner.value) throw ownerRequired();
 	if (
-		person &&
-		(await ctx.get(OwnerAccess, { callerKey: callerKey({ kind: "person", person, name: "" }) })).owner.value
+		machine
+			? answer?.kind !== Hydra.name || answer.version !== Hydra.contract.version || !answer.ticks.includes("pair")
+			: !answer?.makes?.includes(Hydra.name)
 	)
-		return;
-	throw forbidden("Hydra pairing requires a Pi owner", { message: messages.message("owner") });
+		throw forbidden("Hydra pairing requires edit access here", { message: messages.message("denied") });
+	ctx.abortSignal?.throwIfAborted();
 }
 const Parent = hydraPlugin.local("parent", { version: 1, params: {}, members: { path: str() } });
 const Pairing = hydraPlugin.local("pairing", {
@@ -120,21 +144,31 @@ export default defineFacet((host, self) => {
 					clearTimeout(timer);
 					running = true;
 					try {
-						const pin = pinVersion(dir, machine) ?? "";
+						const entry = await pairingPin(dir, machine);
+						if (life.signal.aborted) return;
+						const pin = entry?.generation ?? "";
 						if (snapshot.value.pin !== pin) {
 							snapshot.set({ pin, revision: pin ? randomInt(1, 2 ** 48 - 1) : 0 });
-							path.set(pin ? "loading" : "unpaired");
+							path.set(entry ? (entry.usable ? "loading" : "unavailable") : "unpaired");
 						}
 						const [next, nextMode] = await Promise.all([
-							pin ? readPath(dir, machine, life.signal) : ("unpaired" as const),
-							setupMode(dir).catch(() => "unavailable"),
+							entry
+								? entry.usable
+									? readPath(dir, machine, life.signal)
+									: ("unavailable" as const)
+								: ("unpaired" as const),
+							setupMode(dir),
 						]);
+						const current = (await pairingPin(dir, machine))?.generation ?? "";
 						if (life.signal.aborted) return;
 						mode.set(nextMode);
-						if ((pinVersion(dir, machine) ?? "") !== pin) changed = true;
+						if (current !== pin) changed = true;
 						else path.set(next);
 					} catch {
-						if (!life.signal.aborted) path.set("unavailable");
+						if (!life.signal.aborted) {
+							snapshot.set({ pin: "", revision: 0 });
+							path.set("unavailable");
+						}
 					} finally {
 						running = false;
 						if (!life.signal.aborted) {
@@ -146,10 +180,14 @@ export default defineFacet((host, self) => {
 				}
 				let watcher: ReturnType<typeof watch> | undefined;
 				try {
-					watcher = watch(join(dir, slotOf(machine)), (_event, file) => {
-						if (!file || file === "peer") void refresh();
-					});
-					watcher.on("error", () => watcher?.close());
+					await withStateDirectory(dir, (root) =>
+						withStateDirectory(statePath(root, slotOf(machine)), async (folder) => {
+							watcher = watch(statePath(folder, "."), (_event, file) => {
+								if (!file || file === "peer") void refresh();
+							});
+							watcher.on("error", () => watcher?.close());
+						}),
+					);
 				} catch {
 					/* polling still reports status */
 				}
@@ -172,12 +210,16 @@ export default defineFacet((host, self) => {
 	});
 	thingServer(host, Hydra, {
 		policy: { restrict: {} },
-		making: async ({ by, thing }, ctx) => {
-			await owner(by.kind === "person" ? by.person : undefined, ctx);
-			await makeSlot((await ctx.get(Parent, {})).path.value, thing);
+		making: async ({ by, thing, workspace }, ctx) => {
+			const authorize = () => pairingAuthority(by.kind === "person" ? by.person : undefined, workspace, ctx);
+			await authorize();
+			await makeSlot((await ctx.get(Parent, {})).path.value, thing, authorize);
 		},
-		implement: ({ thing, self, caller }) => {
+		implement: ({ thing, workspace, self, caller }) => {
 			const parent = self.get(Parent, {});
+			const runtime = self.registry(ServerRuntime);
+			const authorize = (ctx: Ctx<PiRoamPrincipal>) =>
+				pairingAuthority(caller.kind === "person" ? caller.person : undefined, workspace, ctx, thing);
 			const { paired, setupMode: mode, linkPath, revision, pin } = self.get(Pairing, { machine: thing });
 			const access =
 				caller.kind === "person"
@@ -192,33 +234,42 @@ export default defineFacet((host, self) => {
 					ready ? status : ("unavailable" as const),
 				),
 				revoke: async (expected, ctx) => {
-					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
+					await authorize(ctx);
 					const pinAtConfirmation = pin.value;
 					const stale = () => forbidden("Hydra pairing changed", { message: messages.message("pairingChanged") });
 					if (!expected || expected !== revision.value || !pinAtConfirmation) throw stale();
-					const revoked = await revokePairing(parent.path.value, thing, pinAtConfirmation, async () => {
-						try {
-							await closeBrokers(thing);
-						} finally {
-							await reconnectMachine(thing, ctx);
-						}
-					}).catch(() => {
+					const revoked = await revokePairing(
+						parent.path.value,
+						thing,
+						pinAtConfirmation,
+						async () => {
+							try {
+								await closeBrokers(thing);
+							} finally {
+								await runtime.value.host.root(
+									(cleanup) => reconnectMachine(thing, cleanup),
+									BACKGROUND_CONTEXT,
+								);
+							}
+						},
+						() => authorize(ctx),
+					).catch(() => {
 						throw forbidden("Hydra revocation failed", { message: messages.message("revokeFailed") });
 					});
 					if (!revoked) throw stale();
 					return null;
 				},
 				inviteWith: async (options, ctx) => {
-					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
-					return invite(parent.path.value, thing, options);
+					await authorize(ctx);
+					return invite(parent.path.value, thing, options, () => authorize(ctx));
 				},
 				inviteRecord: async (options, ctx) => {
-					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
-					return inviteRecord(parent.path.value, thing, options);
+					await authorize(ctx);
+					return inviteRecord(parent.path.value, thing, options, () => authorize(ctx));
 				},
 				invite: async (ctx) => {
-					await owner(caller.kind === "person" ? caller.person : undefined, ctx);
-					return invite(parent.path.value, thing);
+					await authorize(ctx);
+					return invite(parent.path.value, thing, undefined, () => authorize(ctx));
 				},
 			};
 		},

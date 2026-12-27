@@ -21,15 +21,15 @@ it("runs the automatic paste block with the pinned architecture and passes the p
 	await writeFile(
 		join(bin, "curl"),
 		`#!/bin/sh
-[ "$1" = -q ] && [ "$2" = -fsSL ] && [ "$3" = --proto ] && [ "$4" = '=http,https' ] &&
-[ "$5" = --proto-redir ] && [ "$6" = '=http,https' ] && [ "$8" = -o ] && [ "$9" = bundle ] || exit 1
-if IFS= read -r line; then exit 1; fi
-case "$7" in
+[ "$1" = --disable ] || exit 1
+for url do :; done
+case "$url" in
 https://fixture.invalid/release/pi-roam-hydra-linux-x64.tar.gz) asset=x64;;
 https://fixture.invalid/release/pi-roam-hydra-linux-arm64.tar.gz) asset=arm64;;
 *) exit 1;;
 esac
-cp "$FIXTURE_DIR/$asset" "$9"
+if IFS= read -r line; then exit 1; fi
+cp "$FIXTURE_DIR/$asset" bundle && printf 200
 `,
 		{ mode: 0o700 },
 	);
@@ -69,12 +69,13 @@ cat > "$FIXTURE_DIR/stdin"
 		[{ ...opts, executionUser: "lab_user-2" }, "arm64", "arm64\n2\n--user\nlab_user-2\n"],
 	] as const) {
 		const paste = await invite(dir, "test", options);
-		const expected = `${parent} public ${slot} ${await readFile(join(dir, slot, "invite"), "utf8")}\n`;
+		const ticket = await readFile(join(dir, slot, "invite"), "utf8");
+		const expected = `${parent} public ${slot} ${ticket}\n`;
 		const result = run(paste, arch);
 		assert.equal(result.status, 0);
 		assert.equal((await readFile(join(dir, "stdin"), "utf8")) === expected, true);
 		assert.equal(await readFile(join(dir, "args"), "utf8"), args);
-		assert.equal(`${result.stdout}${result.stderr}`.includes(expected.trim()), false);
+		assert.equal(`${result.stdout}${result.stderr}`.includes(ticket), false);
 		assert.deepEqual(await readdir(tmp), []);
 	}
 	await rm(join(dir, "args"));
@@ -84,4 +85,10 @@ cat > "$FIXTURE_DIR/stdin"
 	assert.equal(run(paste, "x86_64").status, 1);
 	await assert.rejects(readFile(join(dir, "args")), { code: "ENOENT" });
 	assert.deepEqual(await readdir(tmp), []);
+
+	const ticketPath = join(dir, slot, "invite");
+	const before = await readFile(ticketPath, "utf8");
+	await writeFile(join(dir, "distribution"), `public http://127.0.0.1:8431/release ${x64} ${arm64}`);
+	await assert.rejects(invite(dir, "test", opts), /Invalid Hydra distribution settings/);
+	assert.equal((await readFile(ticketPath, "utf8")) === before, true);
 });

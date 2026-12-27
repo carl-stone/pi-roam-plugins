@@ -78,7 +78,7 @@ export default defineFacet((host, self) => {
 									}
 									if (valid && mode === "ok") {
 										unlinkSync(join(folder, "invite"));
-										writeFileSync(join(folder, "peer"), "fixture peer", { mode: 0o600 });
+										writeFileSync(join(folder, "peer"), "3".repeat(64), { mode: 0o600 });
 									}
 									// An untrusted remote could echo the invitation. It must not reach results or logs.
 									send(4, processId, { kind: "output", stream: "stderr" }, Buffer.from(record));

@@ -1,3 +1,5 @@
+import { verifiedBundleCommand } from "./release-download.ts";
+
 export function validExecutionUser(user: string) {
 	return user === "" || (/^[a-z_][a-z0-9_-]{0,31}$/.test(user) && user !== "root" && user !== "pi-hydra-link");
 }
@@ -22,12 +24,7 @@ export function archivePreparation({ base, x64, arm64 }: ArchiveDistribution) {
 		`esac`,
 		`d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT`,
 		`cd "$d"`,
-		`url="${base}/pi-roam-hydra-linux-$a.tar.gz"`,
-		`{`,
-		`  if command -v curl >/dev/null; then curl -q -fsSL --proto '=http,https' --proto-redir '=http,https' "$url" -o bundle`,
-		`  else wget --no-config -qO bundle "$url"; fi`,
-		`  printf '%s  bundle\\n' "$h" | sha256sum -c -`,
-		`  tar --no-same-owner --no-same-permissions -xzf bundle`,
-		`} </dev/null`,
+		`base="${base}"`,
+		...verifiedBundleCommand("https"),
 	];
 }

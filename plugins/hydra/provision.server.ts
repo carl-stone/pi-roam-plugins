@@ -30,14 +30,8 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { Hydra } from "./contract.ts";
-import { pinVersion } from "./grants.ts";
-import {
-	checkProvisionDistribution,
-	directory,
-	type ProvisionDistribution,
-	provisionDistribution,
-	provisionInvitation,
-} from "./invite.ts";
+import { pairingPin } from "./grants.ts";
+import { directory, type ProvisionDistribution, provisionDistribution, provisionInvitation } from "./invite.ts";
 import { hydraPlugin } from "./plugin.ts";
 import { type Proposal, Provision, ProvisionReview, type ProvisionStatus, reviewMs } from "./provision-contract.ts";
 import { type InstallTransport, machineInstaller } from "./provision-transport.server.ts";
@@ -62,7 +56,7 @@ export async function executeInstall(
 	let invitation: Awaited<ReturnType<typeof provisionInvitation>>;
 	try {
 		ctx.abortSignal?.throwIfAborted();
-		invitation = await provisionInvitation(dir, machine, setup);
+		invitation = await provisionInvitation(dir, machine, setup, authorise);
 	} catch {
 		return "refused";
 	}
@@ -76,7 +70,7 @@ export async function executeInstall(
 		const ok = await install(
 			{ base, x64, arm64 },
 			async () => {
-				await checkProvisionDistribution(dir, machine, setup);
+				await invitation.validate();
 				await authorise();
 				ctx.abortSignal?.throwIfAborted();
 				if (handedOff) throw refused();
@@ -87,7 +81,7 @@ export async function executeInstall(
 		);
 		// An exit without parent confirmation does not establish a pairing.
 		if (handedOff) {
-			const pinned = Boolean(pinVersion(dir, machine));
+			const pinned = (await pairingPin(dir, machine))?.usable === true;
 			status = ok && pinned ? "paired" : ok || pinned ? "unknown" : "failed";
 		}
 	} catch {
@@ -143,19 +137,23 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			things.archivedOf({ workspaces: [workspace] }, ctx),
 		]);
 		if (
+			ownerAccess.state.value.kind !== "live" ||
 			!ownerAccess.owner.value ||
 			things.restoring.value ||
 			places[0]?.workspace !== workspace ||
 			places[0].archived ||
 			slot?.kind !== Hydra.name ||
+			slot.version !== Hydra.contract.version ||
 			!slot.ticks.includes("pair") ||
 			workerSlot?.kind !== Hydra.name ||
+			workerSlot.version !== slot.version ||
 			!workerSlot.ticks.includes("work") ||
 			target?.implements !== Machine.name ||
 			target.kind === ThisDevice.name ||
 			!target.ticks.includes("use") ||
 			workerTarget?.kind !== target.kind ||
 			workerTarget.implements !== Machine.name ||
+			workerTarget.version !== target.version ||
 			!workerTarget.ticks.includes("work") ||
 			String(machine) === String(transport)
 		)

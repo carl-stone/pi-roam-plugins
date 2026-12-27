@@ -6,7 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { admin, BACKGROUND_CONTEXT as ctx, Request, RequestInbox, type SessionId } from "@earendil-works/pi-roam/v1";
+import {
+	admin,
+	BACKGROUND_CONTEXT as ctx,
+	Request,
+	RequestInbox,
+	type SessionId,
+	withAbortSignal,
+} from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import {
 	owner,
@@ -20,11 +27,12 @@ import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendi
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
 import { Hydra, type HydraId } from "../contract.ts";
 import { invite, inviteRecord, provisionDistribution, provisionInvitation, slotOf } from "../invite.ts";
+import { executeInstall } from "../provision.server.ts";
 import { Provision, ProvisionReview, type ProvisionStatus } from "../provision-contract.ts";
 import { archivePreparation } from "../setup.ts";
 import { Fixture } from "./fixtures/provision-machine.ts";
 
-it("requires a live owner approval, then installs once via private native stdin", { timeout: 45_000 }, async (t) => {
+it("requires a live owner approval, then installs once via private native stdin", { timeout: 90_000 }, async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "hydra-provision-"));
 	const previous = process.env.PI_HYDRA_DIR;
 	process.env.PI_HYDRA_DIR = dir;
@@ -187,6 +195,18 @@ it("requires a live owner approval, then installs once via private native stdin"
 			assert.equal((await trace()).length, 4, "no process on a non-Linux endpoint");
 			await assert.rejects(stat(join(dir, slotOf(stale), "invite")), { code: "ENOENT" });
 
+			for (const malformed of [
+				distribution.replace("https://", "http://"),
+				distribution.replace("release.invalid", "account@release.invalid"),
+				distribution.replace("1".repeat(64), "1".repeat(63)),
+				`${distribution}${" ".repeat(4096)}`,
+			]) {
+				await writeFile(join(dir, "distribution"), malformed);
+				await assert.rejects(propose(stale));
+				await assert.rejects(invite(dir, stale));
+				await assert.rejects(stat(join(dir, slotOf(stale), "invite")), { code: "ENOENT" });
+			}
+			await writeFile(join(dir, "distribution"), distribution);
 			const staleDistribution = await propose(stale);
 			await writeFile(join(dir, "distribution"), distribution.replace("1".repeat(64), "3".repeat(64)));
 			await answer((await review()).request, true);
@@ -237,15 +257,10 @@ it("requires a live owner approval, then installs once via private native stdin"
 			await assert.rejects(stat(join(dir, slotOf(revoked), "invite")), { code: "ENOENT" });
 
 			// An automatic install cannot replace a live manual invite or be displaced mid-run by one.
-			// The short setup and private-stdin operation accept the same configured archive input.
-			const mirror = distribution.replace("https://", "http://");
-			await writeFile(join(dir, "distribution"), mirror);
 			const setup = await provisionDistribution(dir, revoked);
-			assert.equal(setup.base, "http://release.invalid/hydra");
 			assert.equal(setup.route, "public");
-			assert.equal((await invite(dir, revoked)).includes(`url="${setup.base}/`), true);
-			await rm(join(dir, slotOf(revoked), "invite"));
-			const automated = await provisionInvitation(dir, revoked, setup);
+			const allowed = async () => {};
+			const automated = await provisionInvitation(dir, revoked, setup, allowed);
 			await assert.rejects(invite(dir, revoked), /installation is in progress/);
 			await assert.rejects(inviteRecord(dir, revoked, manualOptions), /installation is in progress/);
 			const expired = new Date(Date.now() - 11 * 60_000);
@@ -255,8 +270,52 @@ it("requires a live owner approval, then installs once via private native stdin"
 			const newer = await readFile(join(dir, slotOf(revoked), "invite"), "utf8");
 			await automated.retire();
 			assert.equal((await readFile(join(dir, slotOf(revoked), "invite"), "utf8")) === newer, true);
-			await assert.rejects(provisionInvitation(dir, revoked, setup), /invitation is already pending/);
+			await assert.rejects(provisionInvitation(dir, revoked, setup, allowed), /invitation is already pending/);
+			const folder = join(dir, slotOf(revoked));
+			await rm(join(folder, "invite"));
 
+			// Cancellation at the hand-off burns our invitation and releases the durable lease.
+			const abort = new AbortController();
+			let recordRequested = false;
+			assert.equal(
+				await executeInstall(
+					dir,
+					revoked,
+					setup,
+					async (_archive, stdin) => {
+						abort.abort();
+						await assert.rejects(stdin());
+						recordRequested = true;
+						abort.signal.throwIfAborted();
+						return true;
+					},
+					allowed,
+					withAbortSignal(abort.signal, ctx),
+				),
+				"failed",
+			);
+			assert.equal(recordRequested, true);
+			for (const name of ["invite", ".provisioning"]) {
+				await assert.rejects(stat(join(folder, name)), { code: "ENOENT" });
+			}
+
+			// Losing authority after durable publication cannot leave a redeemable record.
+			let authorityChecks = 0;
+			await assert.rejects(
+				provisionInvitation(dir, revoked, setup, async () => {
+					if (++authorityChecks === 3) throw new Error("fixture revoked authority");
+				}),
+				/fixture revoked authority/,
+			);
+			for (const name of ["invite", ".provisioning"]) {
+				await assert.rejects(stat(join(folder, name)), { code: "ENOENT" });
+			}
+
+			const thatAttempt = await provisionInvitation(dir, revoked, setup, allowed);
+			await thatAttempt.validate();
+			await utimes(join(folder, ".provisioning"), expired, expired);
+			await assert.rejects(thatAttempt.validate());
+			await thatAttempt.retire();
 			assert.equal((await trace()).length, 5, "no extra dispatch or replay");
 		} finally {
 			await harness.close(ctx);

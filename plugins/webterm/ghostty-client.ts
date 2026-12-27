@@ -201,15 +201,19 @@ function hexPixel(rgb: ArrayLike<number>): string {
 	return `#${[rgb[0]!, rgb[1]!, rgb[2]!].map((component) => component.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export function buildThemeFromHost(host: HTMLElement): ITheme {
+export function isDarkTerminal(host: HTMLElement): boolean {
 	const win = host.ownerDocument.defaultView;
 	const override = host.ownerDocument.documentElement.dataset.colorScheme;
 	const scheme = win?.getComputedStyle(host).colorScheme;
-	const isDark =
+	return (
 		scheme === "dark" ||
 		(scheme !== "light" &&
-			(override === "dark" ||
-				(override !== "light" && !!win?.matchMedia?.("(prefers-color-scheme: dark)").matches)));
+			(override === "dark" || (override !== "light" && !!win?.matchMedia?.("(prefers-color-scheme: dark)").matches)))
+	);
+}
+
+export function buildThemeFromHost(host: HTMLElement): ITheme {
+	const isDark = isDarkTerminal(host);
 	return {
 		...themeColors(host, isDark),
 		black: isDark ? "#1d2330" : "#24292f",

@@ -44,7 +44,7 @@ tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$PI_HYDRA_DIR" pi-
 printf '%s %s %s %s\n' "$route" "$base" "$(awk '$2 == "pi-roam-hydra-linux-x64.tar.gz" {print $1}' SHA256SUMS)" "$(awk '$2 == "pi-roam-hydra-linux-arm64.tar.gz" {print $1}' SHA256SUMS)" > "$PI_HYDRA_DIR/distribution"
 ```
 
-If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Pick one of the following ways to run the parent.
+If you mirror the release, use its HTTPS base URL in `distribution` with the same filenames and checksums. Leave credentials, queries and fragments out of the base URL. GitHub’s HTTPS redirects to release assets work without changing the configured base. Pick one of the following ways to run the parent.
 
 ### Let Pi supervise the parent
 
@@ -76,6 +76,14 @@ Before upgrading, drain active sessions and stop the supervisor. Back up the pri
 - The command includes a parent public key, a slot derived from the Pi machine ID, and a ten-minute invitation. Do not log it or save it in shell history. Only the archive name goes to the download server. The remote generates its own key and pins the parent. The first valid claim pins the machine key. A restart uses that key, never a new invitation.
 - Treat the state directory and the local Pi service account as trusted. The Unix socket is not a security boundary between programs running as this account. Keep agents that are not trusted on separate hosts. The plugin checks Work for each worker connection and closes its channels on loss of Work or owner revocation.
 - Each stream starts a separate `pi-env serve` via a private systemd socket. A lost stream fails outstanding work. Reconnecting does not repeat it. Check `journalctl -u pi-hydra` for connection problems. A different parent or slot requires an intentional reinstall, not a second pairing command.
+
+### Admission under load
+
+The parent handles up to 32 simultaneous QUIC handshakes. After Iroh authenticates the connection, 16 slots are available to pinned identities and 16 to other identities, with one pending admission per key. A cached pin only selects a queue; the parent still checks the current slot on disk. A saturated handshake stage can delay any connection because the parent does not yet know the peer's identity. First-time pairing also shares the newcomer slots, even with a valid invitation.
+
+Newcomers have up to three seconds after the handshake to send the pairing frame. Admission and acknowledgement must fit within ten seconds of accepting the handshake, with up to one second for the final state check, claim and acknowledgement. These limits release stalled slots without changing the 0.3.0 wire format. A cancelled request cannot claim later from the queue. An already-issued disk commit can finish; if the acknowledgement is lost, the same key can reconnect.
+
+The parent checks up to 128 active pins every 250 milliseconds when the state filesystem is responsive. This check uses a separate worker and does not wait for admission, diagnostic jobs or the writer lock.
 
 ## Check the selected path
 

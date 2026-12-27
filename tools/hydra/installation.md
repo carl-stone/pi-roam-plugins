@@ -1,15 +1,17 @@
 # Install and maintain a Hydra machine
 
-Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. For automatic installation, use **Create installation command** and **Copy installation command** in the machine’s settings. The command checks the archive against the hash pinned by your Pi operator, extracts it into a private temporary directory and passes the pairing record to `install.sh` on stdin. Run it in a private root shell on the remote Linux host with history, verbose input and tracing disabled before you paste. Keep the command out of transcripts and logs.
+Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. For automatic installation, use **Create installation command** and **Copy installation command** in the machine’s settings. Run it in a private root shell on the remote Linux host with history, verbose input and tracing disabled before you paste. Keep the command out of transcripts and logs.
+
+The command follows up to five HTTPS redirects, including those used by GitHub release assets. It allows up to 128 MiB of archive data and times out after 120 seconds across the entire download, with two seconds for forced termination. It checks the archive against the hash pinned by your Pi operator before extracting into a private temporary directory. Only `install.sh` receives the pairing record, on stdin. Use manual installation if the host lacks the download tools or exceeds a download limit.
 
 ## Host requirements
 
 - Linux x86-64 or ARM64, a running systemd system manager version 250 or later, and executable storage for the temporary bundle.
-- Standard GNU/Linux utilities: coreutils, `awk`, glibc `getent`, util-linux `flock` and `runuser`, and shadow-utils `groupadd` and `useradd`. The pairing command also needs `curl` or `wget`, `sha256sum` and `tar`.
+- Standard GNU/Linux utilities: coreutils, `awk`, glibc `getent`, util-linux `flock` and `runuser`, and shadow-utils `groupadd` and `useradd`. Archive verification and extraction use `sha256sum` and `tar`. Automatic downloads also need `curl`, GNU `timeout` and util-linux `prlimit`.
 - Root-owned system directories at `/usr/local/lib`, `/var/lib`, `/etc/systemd/system` and `/run`. The installer rejects symlinks or group- or world-writable ancestors at these destinations. It does not install missing dependencies or change the firewall.
 - Outbound connectivity for the selected route. The agent uses an ephemeral UDP port. The installer does not require opening an inbound firewall port on the remote.
 
-The bundle installer checks the native executable headers, runs version probes, and requires the packaged `pi-env` version 1.12.0. Its input is one line containing the parent key, route, machine slot and invitation. Use `public` or `auto` for public relays, an HTTPS relay origin with or without the `auto+` prefix for private relays, or a reachable IPv4 address and port for direct mode. A relay route can end with a comma and an alternative client HTTPS origin. See [route selection](README.md#choose-how-the-machine-finds-the-parent). Loopback HTTP is for local tests. Relay origins cannot contain credentials, paths, queries or fragments.
+The bundle installer checks the native executable headers, runs version probes, and requires the packaged `pi-env` version 1.12.0. Its input is one line containing the parent key, route, machine slot and invitation. Use `public` or `auto` for public relays, an HTTPS relay origin with or without the `auto+` prefix for private relays, or a reachable IPv4 address and port for direct mode. A relay route can end with a comma and an alternative client HTTPS origin. See [route selection](README.md#choose-how-the-machine-finds-the-parent). Loopback HTTP relay origins are for local tests. Relay origins cannot contain credentials, paths, queries or fragments.
 
 ## Choose the execution account
 
@@ -17,7 +19,7 @@ Leave **Linux execution account** blank for a new locked `pi-hydra` account, or 
 
 The installer keeps the bound account on enrolment retries and during maintenance. It rejects attempts to change the binding and leaves the existing account and its home unchanged. Hydra offers that account’s home in Pi’s folder picker. Terminals use its configured login shell and start in the selected folder. Use an account with a working login shell if you need interactive terminals. Agent work can access resources that account already has permission to use; check its access before you choose it.
 
-The separate locked `pi-hydra-link` account holds the link identity and invitation in `/var/lib/pi-hydra-link`. The pi-env listener is a local Unix socket accessible to the link account.
+The separate locked `pi-hydra-link` account holds the link identity and invitation in `/var/lib/pi-hydra-link`. The pi-env listener is a local Unix socket accessible to the link account. The broker supplies a separate per-process token to `run-env` on stdin. The unchanged upstream `pi-env` daemon takes that token via `serve --token`, so it appears in the daemon’s process arguments. Removing that last hop requires a supported private input such as stdin or a file descriptor in upstream `pi-env`.
 
 ## Manual installation
 
@@ -60,6 +62,12 @@ sh install.sh uninstall
 
 The installer refuses pre-existing Hydra services or managed accounts it cannot identify as its own, including installs from the earlier preview. It does not adopt them. Back up `/var/lib/pi-hydra-link` and `/var/lib/pi-hydra` with their owners and modes, then arrange a manual migration or enrol a clean host. Do not remove the accounts or homes in response to a conflict message. Restrict access to backups of the link home: it contains the private machine key and may contain a current invitation.
 
+## Share the download check with native provisioning
+
+When integrating [native provisioning](https://github.com/rcarmo/pi-roam-plugins/pull/255), use `parseReleaseBase` and `verifiedBundleCommand` from `plugins/hydra/release-download.ts`. Validate the release base with the HTTPS-only default before review and include it and both checksums in the existing distribution recheck. Pass those public values as arguments to the fixed remote shell script. Set `base`, `a` and `h`, then run the shared download block with `set -e` in the private temporary directory. It leaves stdin untouched for `install.sh`. Keep the pairing record on the transport’s private stdin, outside the script, arguments and environment. The transport’s outer deadline still covers both download and installation.
+
 ## Validate installer changes
+
+Run `node --test plugins/hydra/test/invite.test.ts plugins/hydra/test/release-download.test.ts` to check the generated download with synthetic archives and loopback HTTP and TLS fixtures. This needs the automatic download tools and OpenSSL. No test contacts GitHub or runs the real installer.
 
 Run `python3 tools/hydra/test-install.py` from an unprivileged checkout. Its fixtures replace account and systemd commands, cover x86-64 and ARM64 preflight and exercise activation failure, interrupted upgrade, route recovery, rollback and uninstall. They do not start a system manager, contact a parent or test terminal survival on a real host.

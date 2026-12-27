@@ -1,12 +1,11 @@
 // Server facet for `rcarmo.webterm`:
 // - Drives persistent `pi-env` daemon PTYs via `MachineHost.terminals` (`KeptTerminals`, `scope: "rcarmo.webterm"`)
-//   across `This device` and SSH machines (falling back cleanly to local child-process shells on daemonless Node hosts).
+//   on any admitted machine whose native connector provides kept terminals.
 // - Enforces Pi Roam's live machine rule (`Use`/`Work` required to open, type, resize, upload, or close;
 //   `Read` permitted for `"Watching only"` live attach and export).
 // - Serves `ghostty-web` browser UMD + `ghostty-vt.wasm` under `/x/rcarmo.webterm/runtime/*` and
 //   single-use ticketed PTY WebSockets at `/x/rcarmo.webterm/pty/:ticket` with single-driver `4001` handoff.
 
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -40,7 +39,6 @@ import {
 	callerOfPrincipal,
 	Gives,
 	Http,
-	type RemoteTerminal,
 	ServerRuntime,
 	SessionAccess,
 	Things,
@@ -340,7 +338,14 @@ export default defineFacet((host, self) => {
 						throw invalid("args", `rcarmo.webterm: machine ${machine} cannot be reached.`);
 					}
 
-					const resolvedCwd = await resolveSessionFolder(session, machine, explicitCwd, machineHost, callCtx);
+					const terminals = machineHost.terminals;
+					if (!terminals) {
+						throw invalid("args", `rcarmo.webterm: machine ${machine} does not provide kept terminals.`);
+					}
+					const resolvedCwd =
+						explicitMachine && explicitCwd === undefined
+							? machineHost.home
+							: await resolveSessionFolder(session, machine, explicitCwd, machineHost, callCtx);
 					const ghosttyResourcesDir = joinMachinePath(
 						scratchRootOf(machineHost),
 						"webterm-ghostty",
@@ -367,9 +372,6 @@ export default defineFacet((host, self) => {
 						notifyTimer.unref?.();
 					};
 
-					let remoteHandle: RemoteTerminal | undefined;
-					let fallbackProc: ReturnType<typeof spawn> | undefined;
-
 					const onOutputChunk = (chunk: Uint8Array) => {
 						if (chunk.byteLength === 0) return;
 						ring.append(chunk);
@@ -384,6 +386,15 @@ export default defineFacet((host, self) => {
 						if (metaChanged) schedulePublish();
 					};
 
+					const remoteHandle = await terminals.open({
+						cwd: resolvedCwd,
+						env: spawnEnv,
+						cols: initCols,
+						rows: initRows,
+						keep: { scope: WEBTERM_SCOPE, tag: `${session}:${id}` },
+						onData: onOutputChunk,
+					});
+
 					const managed: ManagedTerminal = {
 						id,
 						session,
@@ -397,32 +408,25 @@ export default defineFacet((host, self) => {
 						scanner,
 						peers,
 						driverSocket: null,
-						keptId: null,
+						keptId: remoteHandle.kept ?? null,
 						cols: initCols,
 						rows: initRows,
 						running: true,
 						exitCode: null,
 						write(bytes: Uint8Array) {
 							if (!managed.running) return;
-							if (remoteHandle) {
-								remoteHandle.write(bytes);
-							} else if (fallbackProc?.stdin && !fallbackProc.stdin.destroyed) {
-								fallbackProc.stdin.write(bytes);
-							}
+							remoteHandle.write(bytes);
 						},
 						resize(nextCols: number, nextRows: number) {
 							managed.cols = nextCols;
 							managed.rows = nextRows;
-							remoteHandle?.resize(nextCols, nextRows);
+							remoteHandle.resize(nextCols, nextRows);
 							schedulePublish();
 						},
 						dispose() {
 							managed.running = false;
 							if (notifyTimer !== undefined) clearTimeout(notifyTimer);
-							remoteHandle?.detach();
-							if (fallbackProc && !fallbackProc.killed) {
-								fallbackProc.kill("SIGTERM");
-							}
+							remoteHandle.detach();
 							for (const peer of peers) {
 								try {
 									peer.socket.close(1000, "closed");
@@ -447,37 +451,10 @@ export default defineFacet((host, self) => {
 						publishSummaries(session);
 					};
 
-					if (machineHost.terminals) {
-						remoteHandle = await machineHost.terminals.open({
-							cwd: resolvedCwd,
-							env: spawnEnv,
-							cols: initCols,
-							rows: initRows,
-							keep: { scope: WEBTERM_SCOPE, tag: `${session}:${id}` },
-							onData: (bytes) => onOutputChunk(bytes),
-						});
-						managed.keptId = (remoteHandle.kept as string | undefined) ?? null;
-						void remoteHandle.exited.then(
-							(code) => markExited(code ?? null),
-							() => markExited(null),
-						);
-					} else {
-						// Local fallback for daemonless Node environments (such as `testServer`).
-						const sh = process.env.SHELL || "/bin/sh";
-						fallbackProc = spawn(sh, [], {
-							cwd: resolvedCwd,
-							env: { ...process.env, ...spawnEnv },
-							stdio: ["pipe", "pipe", "pipe"],
-						});
-						fallbackProc.stdout?.on("data", (buf: Buffer) =>
-							onOutputChunk(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)),
-						);
-						fallbackProc.stderr?.on("data", (buf: Buffer) =>
-							onOutputChunk(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)),
-						);
-						fallbackProc.once("exit", (code) => markExited(code));
-						fallbackProc.once("error", () => markExited(1));
-					}
+					void remoteHandle.exited.then(
+						(code) => markExited(code ?? null),
+						() => markExited(null),
+					);
 
 					terminalsById.set(id, managed);
 					if (command?.trim()) {

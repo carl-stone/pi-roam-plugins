@@ -134,6 +134,7 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			assert.equal(fresh.includes(secondTicket), false);
 		});
 		const pin = join(folder, "peer");
+		const syntheticPeer = "2".repeat(64);
 		const history = join(folder, "history.v1");
 		let path = "relay\n";
 		let report = "relay\n";
@@ -159,7 +160,7 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			await until(ref.linkPath, (value) => value === "unpaired", within("unpaired before claiming", c));
 			assert.equal(probes.length, 0);
 			await assert.rejects(ref.revoke(0, c));
-			await writeFile(pin, "paired", { mode: 0o600 });
+			await writeFile(pin, syntheticPeer, { mode: 0o600 });
 			await until(ref.linkPath, (value) => value === "relay", within("the live relay path", c));
 			assert.ok(probes.length > 0);
 			assert.ok(probes.every((frame) => frame === `?${slotOf(thing)}`));
@@ -210,11 +211,11 @@ it("only owners pair or revoke; live path is redacted and deletion retires the s
 			});
 			// Simulate a new pin generation with the same peer while an old
 			// confirmation remains open in another tab.
-			await writeFile(join(folder, ".new"), "paired", { mode: 0o600 });
+			await writeFile(join(folder, ".new"), syntheticPeer, { mode: 0o600 });
 			await rename(join(folder, ".new"), pin);
 			await writeFile(history, "history");
 			await assert.rejects(ref.revoke(staleRevision, c));
-			assert.equal(await readFile(pin, "utf8"), "paired");
+			assert.equal(await readFile(pin, "utf8"), syntheticPeer);
 			assert.equal(await readFile(history, "utf8"), "history");
 			// A malformed or incompatible parent is distinct from an offline peer.
 			path = "https://private-origin.invalid/key";
