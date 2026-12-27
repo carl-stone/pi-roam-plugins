@@ -20,7 +20,7 @@ The scalar codec includes ImageMagick, copyright ImageMagick Studio LLC. This so
 
 A recipient can substitute a compatible wasm32 Q8 binary in `raster-codec-scalar.wasm` and stage the modified plugin source. No runtime hash check prevents that. The asset verification test pins the upstream release bytes for this catalogue. A replacement needs the compatible JS binding ABI to run. The catalogue tests qualify the shipped version; passing them is not a condition of substituting a modified codec. This plugin's MIT licence does not restrict modification or reverse engineering of the covered components under their own licences.
 
-**Release gate:** the upstream script exercises one replacement library and uses a prebuilt static archive for the scalar build. The links and materials above do not establish that our distribution provides complete corresponding source and relinking materials for every linked LGPL component. Verify and distribute the required materials for the actual linked parts before publishing the WASM in this repository or another channel.
+See [Images codec corresponding source](corresponding-source.md) for the release archive and its SHA-256, rebuild and replacement instructions, and the x86-64 qualification report.
 
 ## resvg and Inter
 
