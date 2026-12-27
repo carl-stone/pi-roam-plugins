@@ -1,6 +1,6 @@
 # Worker write target
 
-Use `resolveWriteTarget` before a worker creates a file or replaces one at a caller-supplied path. Draw.io uses it for validated diagram XML; Office uses it for generated workbooks and documents. Each worker decides which formats and callers to accept and performs its own write.
+Use `resolveWriteTarget` before a worker creates a file or replaces one at a caller-supplied path. Draw.io uses it for validated diagram XML; Office uses it for generated workbooks and documents; Images uses it after enforcing its workspace-relative path policy. Each worker decides which formats and callers to accept and performs its own write.
 
 ## Adopt it
 

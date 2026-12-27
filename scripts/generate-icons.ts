@@ -284,8 +284,8 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		tier: "tier3",
 		tierLabel: "STUDIO",
 		roamManifestIcon: "image",
-		subtitle: "Mask & Inpaint Lab",
-		summary: "Gallery, comparison loupe, brush mask canvas, and region-targeted image generation / inpainting workflow.",
+		subtitle: "Offline image tools",
+		summary: "Inspect, edit and convert workspace images, rasterise SVG and create GIFs with ImageMagick WASM.",
 		...itemPaths("images"),
 	},
 	{

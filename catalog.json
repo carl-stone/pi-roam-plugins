@@ -280,6 +280,42 @@
       "contributors": []
     },
     {
+      "slug": "images",
+      "pluginName": "rcarmo.images",
+      "packageName": "@rcarmo/pi-roam-plugin-images",
+      "title": "Images",
+      "version": "0.1.0",
+      "description": "Offline image inspection, editing, SVG rasterisation and GIF tools for session agents.",
+      "icon": "image",
+      "iconSvg": "plugins/images/icon.svg",
+      "default": "off",
+      "path": "plugins/images",
+      "facets": [
+        "worker"
+      ],
+      "requires": [
+        "pi.harness"
+      ],
+      "tags": [
+        "gif",
+        "images",
+        "svg",
+        "wasm"
+      ],
+      "compatibleVersions": "^1.10.0",
+      "homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/images/",
+      "install": {
+        "source": "git:github.com/rcarmo/pi-roam-plugins",
+        "enable": "pi-roam plugin on rcarmo.images"
+      },
+      "updatedAt": "2026-12-27",
+      "owner": {
+        "login": "rcarmo",
+        "url": "https://github.com/rcarmo"
+      },
+      "contributors": []
+    },
+    {
       "slug": "notify",
       "pluginName": "rcarmo.notify",
       "packageName": "@rcarmo/pi-roam-plugin-notify",
