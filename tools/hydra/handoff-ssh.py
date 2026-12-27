@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -108,13 +109,24 @@ def main():
         return 1
     sudo_password = secret(args.sudo_password_file) if args.sudo_password_file else None
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
-    if args.password_file:
+    if not args.password_file:
+        return dispatch(args, block, sudo_password, env)
+    with tempfile.TemporaryDirectory(prefix="hydra-askpass-") as temp:
+        # OpenSSH executes askpass without arguments that select an interpreter.
+        # Invoke this exact Python, even if python3 is absent from the clean PATH.
+        wrapper = Path(temp) / "askpass"
+        wrapper.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))}\n")
+        wrapper.chmod(0o700)
         env.update(
             HYDRA_ASKPASS_FILE=os.path.abspath(args.password_file),
-            SSH_ASKPASS=str(Path(__file__).resolve()),
+            SSH_ASKPASS=str(wrapper),
             SSH_ASKPASS_REQUIRE="force",
             DISPLAY=":hydra",
         )
+        return dispatch(args, block, sudo_password, env)
+
+
+def dispatch(args, block, sudo_password, env):
     with subprocess.Popen(ssh_argv(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, env=env) as proc:
         try:

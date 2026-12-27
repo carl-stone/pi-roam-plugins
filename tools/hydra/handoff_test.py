@@ -1,8 +1,12 @@
 """Synthetic transport tests; no credentials, network or live installer."""
 import importlib.util
+import io
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -17,7 +21,30 @@ ssh = load("ssh")
 portainer = load("portainer")
 
 
+def stdin(data):
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8")
+
+
 class Handoffs(unittest.TestCase):
+    def test_password_askpass_uses_the_running_interpreter_under_clean_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            password = Path(tmp) / "password"
+            password.write_bytes(b"fixture SSH login\n")
+            password.chmod(0o600)
+            argv = ["handoff-ssh.py", "--host", "example.test", "--user", "worker",
+                    "--known-hosts", "/etc/ssh/ssh_known_hosts", "--password-file", str(password)]
+
+            def dispatch(_args, block, sudo_password, env):
+                self.assertEqual(block, b"fixture install\n")
+                self.assertIsNone(sudo_password)
+                self.assertEqual(env["PATH"], "/usr/bin:/bin")
+                self.assertEqual(subprocess.check_output([env["SSH_ASKPASS"]], env=env), b"fixture SSH login\n")
+                return 0
+
+            with patch.object(sys, "argv", argv), patch.object(sys, "stdin", stdin(b"fixture install\n")), \
+                    patch.object(ssh, "dispatch", dispatch), patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(ssh.main(), 0)
+
     def test_sudo_separates_password_and_installer(self):
         child = """
 import os, sys
