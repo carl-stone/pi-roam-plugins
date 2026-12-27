@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { BACKGROUND_CONTEXT as ctx, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
@@ -42,7 +41,12 @@ export async function checkCardPreview(page: OpenedPage, pi: WorkspaceId, part: 
 	const trigger = `document.querySelector('${card} button[aria-label^="Send to Agent —"]')`;
 	const preview = `document.querySelector('[data-pane-send-preview]')`;
 	const note = `document.querySelector('textarea[aria-label="Optional note"]')`;
-	assert.equal(await browser.evaluate(`!!${trigger}`), false, "no send on a detached dashboard");
+	await browser.wait(`${trigger}?.disabled === false`);
+	await browser.evaluate(`${trigger}.scrollIntoView({block:'center'}); ${trigger}.focus()`);
+	await browser.enter();
+	await browser.wait(`document.querySelector('[aria-label="Session"]') && !${preview}`);
+	await browser.escape();
+	await browser.wait(`!document.querySelector('[aria-label="Session"]') && document.activeElement === ${trigger}`);
 	for (const viewport of [DESKTOP, PHONE]) {
 		await browser.size(viewport);
 		await browser.colorScheme("light");

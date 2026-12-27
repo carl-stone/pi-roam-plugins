@@ -105,7 +105,13 @@ function Conversations({
 	// Listing subagents can require more access than sending to the main conversation.
 	const items = (
 		panes.kind === "ready" ? panes.conversations : [{ kind: "main" as const, conversation: main.main }]
-	).map((row) => ({ value: row.conversation, label: row.kind === "main" ? t("paneSendMainConversation") : row.name }));
+	).map((row) => ({
+		value: row.conversation,
+		label: row.kind === "main" ? t("paneSendMainConversation") : `${t("paneSendSubagent")}: ${row.name}`,
+	}));
+	const counts = new Map<string, number>();
+	for (const row of items) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+	for (const row of items) if (counts.get(row.label)! > 1) row.label += ` · ${row.value}`;
 	const conversation = items.find((row) => row.value === selected);
 	if (!conversation && selected !== null) select(null);
 	return conversation ? (

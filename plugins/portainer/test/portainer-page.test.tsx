@@ -1,3 +1,4 @@
+// roam-test: server shared/test/scheme.node.ts
 // Portainer dashboard and settings in Chromium, with no Portainer API or worker.
 // catalogue-test: preferences
 

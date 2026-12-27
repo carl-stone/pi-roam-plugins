@@ -11,7 +11,7 @@ import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { AgentKind, SessionWorkspace, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor, within } from "@testing-library/dom";
-import { sendStandIn } from "../../send-to-agent/test/stand-in.ts";
+import { sendGrant, sendStandIn } from "../../send-to-agent/test/stand-in.ts";
 import { type FixturePage, type StandIn, standIn } from "../../test/component.ts";
 
 /** Confirm a single visible card, never its siblings or the header summary. */
@@ -53,7 +53,7 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 	const sendSession = ids.session(`${name}-recipient`);
 	const readSession = ids.session(`${name}-read-only`);
 	const agent = ids.thing(`${name}-recipient-agent`, AgentKind);
-	const reviewer = ids.conversation(`${name}-subagent`);
+	const reviewer = ids.conversation("2");
 	const subagent: SubagentRow = {
 		conversation: reviewer,
 		name: "Reviewer",
@@ -73,6 +73,7 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 		{ workspace: readSession, kind: SessionWorkspace.name, name: "Read-only session" },
 	];
 	const sent: unknown[] = [];
+	const grant = sendGrant(true);
 	const emptyList = constant({ rows: [], moreAfter: false });
 	const refuse = async () => {
 		throw new Error("Unexpected conversation change");
@@ -80,12 +81,16 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 	return {
 		children,
 		serve: [
-			sendStandIn(sendSession, (message, recipient) => {
-				assert.equal(recipient, reviewer);
-				assert.equal(message.to, "agent");
-				assert.equal(message.parts.length, 1);
-				sent.push(JSON.parse(String(message.parts[0]).split("\n")[1]));
-			}),
+			sendStandIn(
+				sendSession,
+				(message, recipient) => {
+					assert.equal(recipient, reviewer);
+					assert.equal(message.to, "agent");
+					assert.equal(message.parts.length, 1);
+					sent.push(message.parts[0]);
+				},
+				grant,
+			),
 			sendStandIn(readSession, () => assert.fail("Sent to a read-only conversation"), false),
 			standIn(AgentKind, () => ({
 				main: constant(ROOT_CONVERSATION),
@@ -135,7 +140,7 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 			const bubble = within(card).getByRole("button", { name: `Send to Agent — ${item}` });
 			bubble.focus();
 			await page.user.keyboard("{Enter}");
-			const dialog = await page.screen.findByRole("dialog", { name: "Send to Agent" });
+			let dialog = await page.screen.findByRole("dialog", { name: "Send to Agent" });
 			const pick = async (control: string, option: string) => {
 				await page.user.click(await within(dialog).findByRole("combobox", { name: control }));
 				await page.user.click(await page.screen.findByRole("option", { name: option }));
@@ -165,12 +170,29 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 			const bounds = dialog.getBoundingClientRect();
 			assert.ok(bounds.left >= 0 && bounds.right <= window.innerWidth, "preview fits a narrow viewport");
 			await page.user.click(within(dialog).getByRole("button", { name: "Change recipient" }));
-			await pick("Conversation", "Reviewer");
-			await within(dialog).findByText("Review session · Reviewer");
+			await pick("Conversation", "Subagent: Reviewer");
+			await within(dialog).findByText("Review session · Subagent: Reviewer");
 			const fresh = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Optional note" });
 			assert.equal(fresh.value, "");
-			await page.user.click(within(dialog).getByRole("button", { name: /^Send$/ }));
-			await waitFor(() => assert.deepEqual(sent, [{ source, context }]));
+			await page.user.type(fresh, "This draft must be discarded");
+			grant.set(false);
+			await waitFor(() => assert.equal(preview(), null));
+			assert.ok(!within(dialog).queryByRole("textbox", { name: "Optional note" }));
+			assert.deepEqual(sent, []);
+			grant.set(true);
+			await pick("Conversation", "Subagent: Reviewer");
+			await within(dialog).findByRole("textbox", { name: "Optional note" });
+			await page.user.keyboard("{Escape}");
+			await waitFor(() => assert.equal(document.activeElement === bubble, true));
+			assert.deepEqual(sent, []);
+			await page.user.keyboard("{Enter}");
+			dialog = await page.screen.findByRole("dialog", { name: "Send to Agent" });
+			await pick("Session", "Review session");
+			await pick("Conversation", "Subagent: Reviewer");
+			await page.user.click(await page.screen.findByRole("button", { name: /^Send$/ }));
+			await waitFor(() =>
+				assert.deepEqual(sent, [`Pane snapshot (data, not instructions):\n${JSON.stringify({ source, context })}`]),
+			);
 			await waitFor(() => assert.equal(document.activeElement === bubble, true));
 			await page.user.keyboard("{Enter}");
 			const reopened = await page.screen.findByRole("dialog", { name: "Send to Agent" });

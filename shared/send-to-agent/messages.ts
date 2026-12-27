@@ -19,6 +19,7 @@ export const recipientLabels = {
 	paneSendConversation: "Conversation",
 	paneSendPickConversation: "Choose a conversation",
 	paneSendMainConversation: "Main conversation",
+	paneSendSubagent: "Subagent",
 	paneSendSearchSessions: "Search sessions",
 	paneSendClearSearch: "Clear session search",
 	paneSendNoSessions: "No sessions available.",

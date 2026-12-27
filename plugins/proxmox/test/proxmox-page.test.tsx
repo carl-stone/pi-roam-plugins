@@ -1,3 +1,4 @@
+// roam-test: server shared/test/scheme.node.ts
 // Proxmox dashboard and settings in Chromium, with no Proxmox API or worker.
 // catalogue-test: preferences
 
