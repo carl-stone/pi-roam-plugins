@@ -1,0 +1,158 @@
+// The unprivileged codec process accepts bounded bytes, not workspace paths or code.
+// ImageMagick policy adapted from PiClaw v4.1.3 (MIT). See vendor/PROVENANCE.md.
+import { readFile } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { ConfigurationFiles, type IMagickImage, initializeImageMagick, ResourceLimits } from "@imagemagick/magick-wasm";
+import {
+	formats,
+	MAX_EDGE,
+	MAX_FRAMES,
+	MAX_HEADER,
+	MAX_INPUT,
+	MAX_JPEG_PIXELS,
+	MAX_OUTPUT,
+	MAX_PIXELS,
+	type RasterFormat,
+} from "./limits.ts";
+import { editRaster } from "./raster-edit.ts";
+import { detectRasterFormat, looksLikeSvg } from "./raster-format.ts";
+import { svgRaster, textRaster } from "./svg.ts";
+import type { InputFormat, Job, RasterCodecRequest, RasterCodecResult } from "./types.ts";
+import { collect, frame, unframe } from "./wire.ts";
+
+function checkImage(image: IMagickImage, request: RasterCodecRequest) {
+	const { width, height, baseWidth, baseHeight, page } = image;
+	const w = Math.max(width, baseWidth, page.width);
+	const h = Math.max(height, baseHeight, page.height);
+	if (
+		!Number.isSafeInteger(w * h) ||
+		width < 1 ||
+		height < 1 ||
+		w > MAX_EDGE ||
+		h > MAX_EDGE ||
+		w * h > request.maxPixels
+	) {
+		throw Error("Image dimensions exceed the pixel budget");
+	}
+	return w * h;
+}
+async function initialise(camera: boolean) {
+	const config = ConfigurationFiles.default;
+	config.policy.data = `<?xml version="1.0"?><policymap>
+		<policy domain="delegate" rights="none" pattern="*"/>
+		<policy domain="filter" rights="none" pattern="*"/>
+		<policy domain="path" rights="none" pattern="*"/>
+		<policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
+		<policy domain="coder" rights="none" pattern="*"/>
+		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
+	</policymap>`;
+	await initializeImageMagick(await readFile(new URL("../vendor/raster-codec-scalar.wasm", import.meta.url)), config);
+	ResourceLimits.width = BigInt(MAX_EDGE);
+	ResourceLimits.height = BigInt(MAX_EDGE);
+	ResourceLimits.area = BigInt(camera ? MAX_JPEG_PIXELS : MAX_PIXELS);
+	ResourceLimits.disk = 0n;
+	ResourceLimits.memory = (camera ? 256n : 128n) * 1024n * 1024n;
+	ResourceLimits.maxMemoryRequest = (camera ? 192n : 64n) * 1024n * 1024n;
+	ResourceLimits.maxProfileSize = 5n * 1024n * 1024n;
+	ResourceLimits.listLength = BigInt(MAX_FRAMES + 1);
+	ResourceLimits.time = 5n;
+}
+
+function inputMatches(bytes: Buffer, format: InputFormat) {
+	return format === "svg" ? looksLikeSvg(bytes) : detectRasterFormat(bytes) === format;
+}
+async function processImage(job: Job, primary: Buffer, overlay?: Buffer): Promise<RasterCodecResult> {
+	const { operation: op } = job;
+	const rasterize = (bytes: Buffer, format: InputFormat, main: boolean) =>
+		format === "svg"
+			? svgRaster(
+					bytes,
+					main && op.action === "svg_render" ? op.width : undefined,
+					main && op.action === "svg_render" ? op.height : undefined,
+					main && op.action === "svg_render" ? op.density : undefined,
+				)
+			: Promise.resolve(bytes);
+	if (
+		!inputMatches(primary, job.input) ||
+		!!overlay !== !!job.overlay ||
+		(overlay && job.overlay && !inputMatches(overlay, job.overlay))
+	) {
+		throw Error("Image bytes do not match the selected format");
+	}
+	const bytes = await rasterize(primary, job.input, true);
+	let layer: RasterCodecRequest["layer"];
+	if (op.action === "text") {
+		layer = { bytes: await textRaster(op.text!, op.text_size ?? 24, op.text_color ?? "#FFFFFF"), input: "png" };
+	} else if (overlay && job.overlay) {
+		layer = {
+			bytes: await rasterize(overlay, job.overlay, false),
+			input: job.overlay === "svg" ? "png" : job.overlay,
+		};
+	}
+	const camera = job.input === "jpeg";
+	await initialise(camera);
+	return editRaster(
+		{
+			action: "edit",
+			input: job.input === "svg" ? "png" : job.input,
+			format: job.format,
+			bytes,
+			maxPixels: camera ? MAX_JPEG_PIXELS : MAX_PIXELS,
+			autoOrient: true,
+			operation: op,
+			...(layer ? { layer } : {}),
+		},
+		checkImage,
+	);
+}
+
+async function run(): Promise<Uint8Array[]> {
+	const { header, bytes } = unframe(await collect(process.stdin, 4 + MAX_HEADER + 2 * MAX_INPUT));
+	const { version, job, inputLength, overlayLength } = header as {
+		version: number;
+		job: Job;
+		inputLength: number;
+		overlayLength: number;
+	};
+	if (
+		version !== 1 ||
+		job?.action !== "process" ||
+		!job.operation ||
+		!formats.includes(job.format as RasterFormat) ||
+		!Number.isInteger(inputLength) ||
+		!Number.isInteger(overlayLength) ||
+		inputLength < 1 ||
+		inputLength > MAX_INPUT ||
+		overlayLength < 0 ||
+		overlayLength > MAX_INPUT ||
+		inputLength + overlayLength !== bytes.length
+	)
+		throw Error("Invalid job input");
+	const {
+		bytes: encoded,
+		images,
+		...result
+	} = await processImage(job, bytes.subarray(0, inputLength), overlayLength ? bytes.subarray(inputLength) : undefined);
+	const parts = encoded ? [encoded] : (images ?? []);
+	const lengths = parts.map(({ byteLength }) => byteLength);
+	if (lengths.length > MAX_FRAMES || lengths.reduce((n, size) => n + size, 0) > MAX_OUTPUT)
+		throw Error("Image output exceeds limit");
+	return frame({ version: 1, ok: true, lengths, result }, parts);
+}
+
+// Only publish our own bounded, prepared messages. Never return decoder text or paths.
+const known =
+	/^(?:Image (?:dimensions exceed the pixel budget|frames exceed the pixel budget|bytes do not match the selected format|operation exceeds the pixel budget|output exceeds limit)|SVG (?:is outside the offline subset \(no external references, stylesheets or active content\)|exceeds the 5 MiB input limit|raster dimensions exceed the pixel limit|raster dimensions exceed the pixel budget|external resources are unavailable|raster exceeds the output budget)|Crop is outside the input image|Overlay is larger than the input image|Text has no glyphs available in the bundled font|Text has empty raster bounds|Raster decoder reported a warning|Encoded image exceeds the output budget|Output frames exceed the pixel budget|Frame files exceed the output budget|Channel extraction to animated output requires a still frame|Frames do not fit inside the spritesheet|Supply one delay per frame, or a single delay\.|Specify a spritesheet layout with 2–64 frames)$/;
+let outgoing: Uint8Array[];
+try {
+	outgoing = await run();
+} catch (error) {
+	const text = error instanceof Error ? error.message : "";
+	outgoing = frame({
+		version: 1,
+		ok: false,
+		error: text.length <= 160 && known.test(text) ? text : "Image could not be processed within the codec limits",
+	});
+}
+await pipeline(Readable.from(outgoing), process.stdout);

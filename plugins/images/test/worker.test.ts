@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+	BACKGROUND_CONTEXT as context,
+	type FolderPath,
+	idOf,
+	PI_WORKSPACE,
+	ThingsList,
+} from "@earendil-works/pi-roam/v1";
+import { Machine } from "@earendil-works/pi-roam/v1/environments";
+import {
+	builtInPlugin,
+	owner,
+	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import {
+	CODEMODE_TOOL_NAME,
+	fauxAssistantMessage,
+	fauxToolCall,
+	NodeExecutionEnv,
+} from "@earendil-works/pi-roam/v1/worker";
+import { PNG } from "pngjs";
+import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { processImage } from "../process.ts";
+import { codecRunner } from "../run-codec.ts";
+import { relativeNames, SessionFiles } from "../session-files.ts";
+
+const dir = fileURLToPath(new URL("../", import.meta.url));
+const image = new PNG({ width: 12, height: 8 });
+image.data.fill(255);
+const original = PNG.sync.write(image);
+
+it("uses the conversation working folder and refuses existing, symlinked and stale output", async (test) => {
+	const root = await mkdtemp(join(tmpdir(), "images-files-"));
+	test.after(() => rm(root, { recursive: true, force: true }));
+	const inside = join(root, "inside");
+	await mkdir(inside);
+	await writeFile(join(inside, "source.png"), original);
+	await symlink(inside, join(inside, "alias"));
+	await symlink(join(inside, "source.png"), join(inside, "alias.png"));
+	const env = new NodeExecutionEnv({ cwd: inside });
+	let current = true;
+	const files = await SessionFiles.open(env, context, async () => {
+		if (!current) throw Error("Session moved");
+	});
+	const run = codecRunner(dir);
+	const result = await processImage(
+		{ action: "resize", input: "source.png", output: "new/tiny.png", width: 6 },
+		files,
+		run,
+	);
+	assert.equal(result.kind, "image");
+	assert.equal(PNG.sync.read(await readFile(join(inside, "new", "tiny.png"))).width, 6);
+	assert.deepEqual(await readFile(join(inside, "source.png")), original);
+	await assert.rejects(
+		processImage({ action: "resize", input: "source.png", output: "new/tiny.png", width: 5 }, files, run),
+		/Output exists/,
+	);
+	await assert.rejects(
+		processImage({ action: "resize", input: "source.png", output: "alias/tiny.png", width: 5 }, files, run),
+		/ancestor|symbolic/,
+	);
+	await assert.rejects(processImage({ action: "info", input: "alias.png" }, files, run), /symbolic/);
+	await assert.rejects(processImage({ action: "info", input: "alias/source.png" }, files, run), /symbolic/);
+	await processImage(
+		{ action: "resize", input: "source.png", output: "source.png", width: 4, overwrite: true },
+		files,
+		run,
+	);
+	assert.equal(PNG.sync.read(await readFile(join(inside, "source.png"))).width, 4);
+	await assert.rejects(
+		processImage({ action: "convert", input: "source.png", output: "stale.png" }, files, async (...args) => {
+			const answer = await run(...args);
+			current = false;
+			return answer;
+		}),
+		/Session moved/,
+	);
+	assert.equal((await readdir(inside)).includes("stale.png"), false);
+	assert.equal(
+		(await readdir(inside)).some((name) => name.startsWith(".pi-images-")),
+		false,
+	);
+	for (const bad of ["../foo", "a/../foo", "/etc/foo", "C:\\foo", "\\\\server\\file", "~/foo", "a:stream", "CON.jpg"])
+		assert.throws(() => relativeNames(bad));
+});
+
+it("discovers and invokes Images tools through actual staged Code Mode", { timeout: 90_000 }, async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "images-stage-"));
+	test.after(() => rm(isolated, { recursive: true, force: true }));
+	await stagePlugin(isolated, "images", [
+		"@imagemagick/magick-wasm",
+		"@resvg/resvg-wasm",
+		"pngjs",
+		"saxes",
+		"xmlchars",
+	]);
+	const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+	try {
+		const admin = await server.client(await owner(server, context), context);
+		const machine = await admin.root(async (call) => {
+			const ref = await call.get(ThingsList, { workspace: PI_WORKSPACE, kind: Machine.name, from: "" });
+			const list = await ref.list.watch(call);
+			try {
+				const machine = list.value.rows.map((row) => idOf(Machine, row)).find(Boolean);
+				assert.ok(machine);
+				return machine;
+			} finally {
+				await list.stop();
+			}
+		}, context);
+		const folder = join(server.home, "images-work");
+		await mkdir(folder);
+		const harness = await testHarness(
+			server,
+			{
+				plugins: [isolated, TEST_PLACES, builtInPlugin("environments")],
+				settings: "agent thing",
+				location: { machine, folder: folder as FolderPath },
+			},
+			context,
+		);
+		try {
+			await writeFile(join(folder, "shape.png"), original);
+			let result = "";
+			harness.respond([
+				fauxAssistantMessage(
+					fauxToolCall(CODEMODE_TOOL_NAME, {
+						code: `
+					const help = await tools.rcarmo__images__tools__help({operation:"resize"});
+					const inspected=await tools.rcarmo__images__tools__process({action:"info",input:"shape.png"});
+					const resized=await tools.rcarmo__images__tools__process({action:"resize",input:"shape.png",output:"output.webp",width:6});
+					return {help, inspected, resized};
+				`,
+					}),
+					{ stopReason: "toolUse" },
+				),
+				(req) => {
+					result = JSON.stringify(req.messages.at(-1));
+					return fauxAssistantMessage("Done.");
+				},
+			]);
+			await harness.ask("Inspect and resize shape.png", context);
+			assert.match(result, /Inside fits without enlargement/);
+			assert.match(result, /inspection/);
+			assert.match(result, /output\.webp/);
+			assert.ok((await readFile(join(folder, "output.webp"))).length > 20);
+		} finally {
+			await harness.close(context);
+		}
+	} finally {
+		await server.close(context);
+	}
+});
