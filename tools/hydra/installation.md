@@ -1,8 +1,10 @@
 # Install and maintain a Hydra machine
 
-Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. For automatic installation, use **Create installation command** and **Copy installation command** in the machine’s settings. Run it in a private root shell on the remote Linux host with history, verbose input and tracing disabled before you paste. Keep the command out of transcripts and logs.
+Use the native archive for the plugin version and the remote architecture. Wait for the matching release or use a verified build mirrored by your Pi operator. For automatic installation, use **Create installation command** and **Copy installation command** in the machine’s settings. Run it as root on the remote Linux host. Before pasting in a terminal, turn off shell history, verbose input and tracing. Keep the command out of chat and logs.
 
 The command follows up to five HTTPS redirects, including those used by GitHub release assets. It allows up to 128 MiB of archive data and times out after 120 seconds across the entire download, with two seconds for forced termination. It checks the archive against the hash pinned by your Pi operator before extracting into a private temporary directory. Only `install.sh` receives the pairing record, on stdin. Use manual installation if the host lacks the download tools or exceeds a download limit.
+
+The same generated block can run at first boot with cloud-init on Proxmox or on cloud-init-compatible images on AWS, Azure, GCP, OCI and other providers. You can also use an approved Proxmox QEMU guest-agent call, LXC exec, Portainer Docker exec or ordinary SSH. Follow [the Hydra provisioning skill](../../plugins/hydra/skills/hydra-provision/SKILL.md#run-the-generated-command-remotely), also available as `rcarmo.hydra:hydra-provision` in Pi Docs. Create the Hydra Machine Thing first and generate its command when the target is ready; the invitation expires after ten minutes.
 
 ## Host requirements
 

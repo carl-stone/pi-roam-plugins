@@ -17,7 +17,7 @@ command -v tar sha256sum timeout flock runuser getent systemctl awk groupadd use
 
 ## Choose the connection
 
-Use Iroh public relays unless the owner specifies a private HTTPS relay. Do not request a published UDP port, SSH login, VPN or Radius account. Allow outbound HTTPS and DNS. Outbound UDP lets Iroh try a direct path. A relay path is a valid connection.
+Use Iroh public relays unless the owner specifies a private HTTPS relay. Ordinary Hydra access requires no published UDP port, SSH login, VPN or Radius account. An existing SSH login can be used for installation. Allow outbound HTTPS and DNS. Outbound UDP lets Iroh try a direct path. A relay path is a valid connection.
 
 Relay choice and rendezvous are independent. `auto` selects public relays and signed discovery; `public` skips discovery. A private HTTPS origin alone skips discovery; `auto+` before that origin enables it. Explain that publication advertises the parent endpoint ID and relay location, including a private relay’s name, to n0. Never enable publication on someone else’s behalf without approval. Turning off a machine’s lookup does not stop publication by its parent. A custom client relay does not change the parent relay. Refuse credentials, paths, query strings and fragments in origins.
 
@@ -29,10 +29,47 @@ For a custom account on a fresh install, or without a suitable native connection
 
 Ask the Pi owner to create a named **Hydra machine** in the agreed workspace. A machine created in a session is only pickable there. To make it available in new sessions, create it in their parent project and check who gains Use and Work. Keep the default relay unless a custom relay is required. Leave **Rendezvous discovery** off unless the parent uses `auto` or `auto+` and the owner approves lookup. Leave **Linux execution account** blank for `pi-hydra` on a new install or the retained binding. To choose an existing local non-root account, use the matching archive with `--user` support and confirm the account has only the required access.
 
-- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**, then runs it privately as root on the remote host with history, verbose input and tracing disabled. It detects the architecture, downloads over HTTPS and verifies the archive before extraction. Use manual installation if the host lacks the download tools or exceeds the 128 MiB or 120-second download limit.
+- **Automatic installation**: the owner chooses **Create installation command** and **Copy installation command**. Run the entire block as root on the intended host through one of the approved methods below, or in a private root shell with history, verbose input and tracing disabled. The block detects the architecture, downloads over HTTPS and verifies the archive before extraction. Use manual installation if the host lacks the download tools or exceeds the 128 MiB or 120-second download limit.
 - **Manual installation**: you may help verify and extract the matching archive. Follow `tools/hydra/installation.md` at the matching [release](https://github.com/rcarmo/pi-roam-plugins/releases) tag. The owner uses **Create pairing record** and **Copy pairing record**. The owner starts `sh ./install.sh` (or `sh ./install.sh --user USER`) as root in a private terminal. The owner pastes the record and presses Enter only at the installer’s `Enter pairing record:` prompt, which reads stdin with echo off. If the prompt does not appear, do not paste.
 
-Never ask for the command, pairing record, ticket or keys in chat. Do not fetch, reconstruct, print or save them, including in tool arguments, screenshots, environment captures or logs. An unused invitation expires after ten minutes. Creating another in settings replaces the earlier private invitation. An Inbox-approved install cannot replace a live private invitation. If Pi stops during installation, that attempt can hold the slot until its invitation expires. A successful pairing pins the machine identity.
+## Run the generated command remotely
+
+Create the Hydra Machine Thing before generating the command: it provides the pairing slot. Confirm the exact target and the owner’s approval for the connection and the session or user-data store that will carry the full block. Keep its original line breaks. The block supplies the pairing record to the installer itself. Do not ask the owner to send it in chat or echo it in results. If the owner has not approved the handoff through a tool or bootstrap service, prepare the target and let the owner run that step.
+
+An unused invitation expires ten minutes after generation. Generate it only when the target is about to boot or ready to execute. Creating another in settings replaces the earlier private invitation. An Inbox-approved install cannot replace a live private invitation. If Pi stops during installation, that attempt can hold the slot until its invitation expires. On timeout, check **Link status** and the guest before trying again. A successful connection pairs the existing Thing; no separate registration is needed.
+
+### Cloud-init on Proxmox or a cloud provider
+
+Use a Linux image with cloud-init and systemd. In Proxmox, attach custom cloud-init user data to this VM before first boot. Put the generated block in `runcmd` so it runs as root at cloud-init’s final stage. Replace the comment below with the complete block, keeping it indented under `- |`.
+
+```yaml
+#cloud-config
+runcmd:
+  - - /bin/sh
+    - -c
+    - |
+      # Replace this comment with the generated Hydra installation command.
+```
+
+The same approach works on cloud-init-compatible images on AWS, Azure, Google Cloud (GCP), Oracle Cloud Infrastructure (OCI) and other providers. Use the provider’s per-instance user-data mechanism for that image.
+
+Generate the command just before first boot, allowing time for startup, networking and the download. User data can remain in the provider, on the guest or in backups. Keep the command in per-instance user data and leave it out of reusable snippets and templates. Do not put an already paired Hydra identity in a template.
+
+### Proxmox QEMU guest-agent exec
+
+Confirm the cluster, node and VM ID. The guest must already have the QEMU guest agent running. In Code Mode, use `rcarmo__proxmox__cluster__workflow` with `vm.agent.exec` under the connection’s existing **Allow destructive workflows** guardrail. After the owner approves this exec channel, send the complete block as `input_data` to `/bin/sh` with `command_args: ["-s"]` and `shell_family: "direct"`. Check the returned guest exit status and Hydra Link status.
+
+### Proxmox LXC exec
+
+Confirm the node, container ID and the systemd instance inside the target container. Use an already authorised node shell or container exec primitive. For a Proxmox node shell that forwards stdin, `pct exec CTID -- /bin/sh -s` runs a supplied script inside the container. Check stdin with harmless input before issuing the invitation. The catalogue’s `vm.agent.exec` only applies to QEMU. Do not run Hydra’s install block on the Proxmox node itself when enrolling a container.
+
+### Portainer Docker exec
+
+Confirm the Portainer endpoint, Docker environment ID and full container ID. Use `rcarmo__portainer__endpoint__workflow` with `container.exec` under the existing **Allow destructive workflows** guardrail. Only use this for a container that already runs systemd, can execute as root and keeps its installed units, binaries and Hydra identity across restarts. The helper does not attach stdin. If the owner approves carrying the full block as an exec argument, use `/bin/sh` with `command_args: ["-c", block]` and `shell_family: "direct"`, where `block` is the generated command. The per-argument limit is 2,048 characters; switch methods if the block does not fit. Docker may retain the exec arguments. This installs inside the container; use a different approved channel to enrol the Docker host.
+
+### SSH to a Linux machine
+
+Use the existing authorised SSH login, verify the host key and confirm it already provides root access for the install. An owner can keep the generated block in a temporary private file (mode 0600) and send it as stdin: `ssh -T ROOT_LOGIN@HOST 'sh -s' < hydra-install.sh`. Remove the file after the attempt and check **Link status**. Do not enable a new root login for Hydra. If the connection is already a native Pi Roam SSH Machine with root access, the Inbox-approved provisioning tool can do the handoff without exposing the block to the agent.
 
 ## Verify and recover
 
