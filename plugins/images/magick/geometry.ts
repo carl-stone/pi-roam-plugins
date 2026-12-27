@@ -1,4 +1,43 @@
-import { edge, integer, nil, noArgs, number, object, type PrimitiveSpec } from "./spec.ts";
+import {
+	type Args,
+	boolean,
+	choice,
+	color,
+	edge,
+	integer,
+	nil,
+	noArgs,
+	number,
+	object,
+	type PrimitiveSpec,
+	type Rule,
+} from "./spec.ts";
+
+const size = object({ width: edge, height: edge });
+const origin = integer(0, 16383);
+const rectangle = object({ x: origin, y: origin, width: edge, height: edge });
+const offs = integer(-16383, 16383);
+const filter = choice("Point", "Box", "Triangle", "Mitchell", "Lanczos");
+const gravity = choice("Center", "North", "South", "East", "West", "NorthEast", "NorthWest", "SouthEast", "SouthWest");
+function spec(
+	name: string,
+	description: string,
+	args: ReturnType<typeof object>,
+	example: Args,
+	result: Rule = nil,
+	restrictions?: string,
+): PrimitiveSpec {
+	return {
+		id: `image.${name}`,
+		status: "adapted",
+		effect: "mutate",
+		args,
+		result,
+		description,
+		example,
+		...(restrictions ? { restrictions } : {}),
+	};
+}
 
 export const geometrySpecs: readonly PrimitiveSpec[] = [
 	{
@@ -68,10 +107,10 @@ export const geometrySpecs: readonly PrimitiveSpec[] = [
 		id: "image.resize",
 		status: "adapted",
 		effect: "mutate",
-		args: object({ width: edge, height: edge }),
+		args: object({ width: edge, height: edge, filter }, ["width", "height"]),
 		result: nil,
 		description: "Resize with the binding’s aspect-preserving geometry overload.",
-		example: { width: 6, height: 4 },
+		example: { width: 6, height: 4, filter: "Lanczos" },
 	},
 	{
 		id: "image.resetPage",
@@ -100,4 +139,97 @@ export const geometrySpecs: readonly PrimitiveSpec[] = [
 		description: "Strip image profiles and comments.",
 		example: {},
 	},
+	spec("adaptiveResize", "Resize with mesh interpolation.", size, { width: 6, height: 4 }),
+	spec(
+		"affineTransform",
+		"Apply a finite affine matrix to a bounded output canvas.",
+		object(
+			{
+				scaleX: number(-4, 4),
+				scaleY: number(-4, 4),
+				shearX: number(-4, 4),
+				shearY: number(-4, 4),
+				translateX: offs,
+				translateY: offs,
+			},
+			["scaleX", "scaleY", "shearX", "shearY"],
+		),
+		{ scaleX: 1.5, scaleY: 1, shearX: 0, shearY: 0 },
+		nil,
+		"The output is the transformed image bounds. Translation changes the origin but does not add canvas padding.",
+	),
+	spec(
+		"border",
+		"Add a solid border around the active frame.",
+		object({ width: edge, height: edge, color }, ["width", "height"]),
+		{ width: 2, height: 1, color: "#fbcccc" },
+	),
+	spec("chop", "Remove the columns and rows intersecting a rectangle.", rectangle, {
+		x: 1,
+		y: 1,
+		width: 2,
+		height: 1,
+	}),
+	spec("chopHorizontal", "Remove a strip of columns at x.", object({ x: origin, width: edge }), { x: 2, width: 2 }),
+	spec("chopVertical", "Remove a strip of rows at y.", object({ y: origin, height: edge }), { y: 2, height: 1 }),
+	spec(
+		"deskew",
+		"Deskew a scan and return the measured correction in degrees.",
+		object({ threshold: number(1, 100), autoCrop: boolean }, []),
+		{ threshold: 40, autoCrop: false },
+		object({ angle: number(-360, 360) }),
+	),
+	spec(
+		"extent",
+		"Change canvas size without resampling the image.",
+		object({ width: edge, height: edge, gravity, color }, ["width", "height"]),
+		{ width: 10, height: 9, gravity: "Center", color: "#ffffff" },
+	),
+	spec(
+		"frame",
+		"Add a bevelled frame using the chosen padding and bevel widths.",
+		object({ width: edge, height: edge, innerBevel: origin, outerBevel: origin }, ["width", "height"]),
+		{ width: 4, height: 3, innerBevel: 1, outerBevel: 1 },
+	),
+	spec(
+		"liquidRescale",
+		"Resize with seam carving.",
+		size,
+		{ width: 7, height: 5 },
+		nil,
+		"Each input and output must fit a one-megapixel work budget, edges at least three pixels.",
+	),
+	spec("magnify", "Double the frame dimensions by interpolation.", noArgs, {}),
+	spec("minify", "Halve the frame dimensions using pixel averaging.", noArgs, {}),
+	spec(
+		"resample",
+		"Resample a frame to the specified resolution, respecting its density unit.",
+		object({ x: number(1, 1200), y: number(1, 1200), filter }, ["x", "y"]),
+		{ x: 144, y: 144, filter: "Triangle" },
+	),
+	spec("roll", "Shift pixels with wraparound at the image edges.", object({ x: offs, y: offs }), { x: 2, y: 1 }),
+	spec("sample", "Sample a frame at new dimensions without pixel averaging.", size, { width: 4, height: 3 }),
+	spec("scale", "Scale the frame using pixel averaging.", size, { width: 4, height: 3 }),
+	spec(
+		"shave",
+		"Remove the same number of columns or rows from both sides.",
+		object({ horizontal: origin, vertical: origin }),
+		{ horizontal: 1, vertical: 1 },
+	),
+	spec(
+		"shear",
+		"Shear the frame with two angles and transparent padding.",
+		object({ x: number(-35, 35), y: number(-35, 35) }),
+		{ x: 25, y: 0 },
+	),
+	spec("splice", "Insert rows and columns at the origin of the requested rectangle.", rectangle, {
+		x: 2,
+		y: 2,
+		width: 2,
+		height: 1,
+	}),
+	spec("thumbnail", "Make an aspect-preserving thumbnail using ImageMagick’s thumbnail operation.", size, {
+		width: 4,
+		height: 4,
+	}),
 ];

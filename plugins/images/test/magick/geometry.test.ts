@@ -100,3 +100,54 @@ it("auto-orients a JPEG from its actual orientation tag", async () => {
 	);
 	assert.deepEqual([result.width, result.height], [6, 8]);
 });
+
+it("runs each extended geometry adapter against real pixels and the pinned codec", { timeout: 90_000 }, async () => {
+	const { geometrySpecs } = await import("../../magick/geometry.ts");
+	const dimensions: Record<string, [number, number]> = {
+		adaptiveResize: [5, 4],
+		affineTransform: [12, 6],
+		border: [12, 8],
+		chop: [6, 5],
+		chopHorizontal: [6, 6],
+		chopVertical: [8, 5],
+		deskew: [10, 8],
+		extent: [10, 9],
+		frame: [16, 12],
+		liquidRescale: [7, 5],
+		magnify: [16, 12],
+		minify: [4, 3],
+		resample: [16, 12],
+		roll: [8, 6],
+		sample: [4, 3],
+		scale: [4, 3],
+		shave: [6, 4],
+		shear: [11, 6],
+		splice: [10, 7],
+		thumbnail: [4, 3],
+	};
+	for (const [name, size] of Object.entries(dimensions)) {
+		const spec = geometrySpecs.find(({ id }) => id === `image.${name}`)!;
+		const result = await real(
+			{
+				action: "magick",
+				inputs: [{ type: "png", length: input.length }],
+				sources: [],
+				format: "png",
+				steps: [{ op: spec.id, args: spec.example }],
+			},
+			[input],
+			undefined,
+		);
+		assert.deepEqual([result.width, result.height], size, name);
+		const pixels = PNG.sync.read(Buffer.from(result.bytes!)).data;
+		assert.ok(
+			pixels.some((component) => component > 0),
+			name,
+		);
+		if (name === "roll") assert.deepEqual([...pixels.subarray(0, 4)], [156, 170, 128, 255]);
+		if (name === "border" || name === "extent")
+			assert.deepEqual([...pixels.subarray(0, 4)], name === "border" ? [251, 204, 204, 255] : [255, 255, 255, 255]);
+		if (name === "deskew")
+			assert.equal(typeof (result.measurements?.[0]?.value as { angle?: number })?.angle, "number");
+	}
+});
