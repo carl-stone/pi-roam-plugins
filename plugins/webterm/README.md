@@ -12,6 +12,8 @@ Ghostty and Pi Roam’s built-in **Terminals** pane keep separate lists of shell
 
 Closing the pane or reloading the browser leaves the shells running. To stop the selected shell, choose **End Ghostty terminal**.
 
+Ghostty keeps the 12 most recently ended windows per session, including their buffered output. When another window ends, Ghostty removes the oldest ended window. Running windows are unaffected.
+
 ## Watch a terminal or take control
 
 If you can read the session but have only **Read** access to the machine, the pane shows **Watching only**. You can search and export output, but you cannot type, resize the terminal or upload files.
@@ -28,7 +30,9 @@ A 🔔 beside a window marks an unread bell. Select the window to clear it. Webt
 
 ## Pass files to a command
 
-Drop files onto a running terminal, paste an image or choose **Upload files to Ghostty…**. You can upload up to eight files at once, each up to 16 MiB. Webterm saves each file under `<uploads>/<session>/` on the terminal’s machine and inserts the paths at the prompt with shell quoting. You can edit the command before pressing `Enter`.
+Drop files onto a running terminal, paste an image or choose **Upload files to Ghostty…**. Each batch can contain up to eight files, 16 MiB per file and 32 MiB in total. Webterm checks the full batch before creating the session folder or writing any file under `<uploads>/<session>/` on the terminal’s machine.
+
+On POSIX, Webterm inserts the quoted paths without pressing `Enter`. On Windows, choose **Copy quoted paths** and paste into a PowerShell command after reviewing it. Ghostty may be running another shell, so it leaves the terminal input untouched on Windows.
 
 ## Export terminal output
 

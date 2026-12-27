@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
@@ -115,7 +115,14 @@ const RemoteMachine = fixture.thing("remote", {
 function remoteMachines() {
 	const hosts = new Map<MachineId, { home: FolderPath; pty: boolean }>();
 	const connects: MachineId[] = [];
-	const opens: { machine: MachineId; options: TerminalOptions }[] = [];
+	const opens: {
+		machine: MachineId;
+		options: TerminalOptions;
+		kept: string;
+		exit: PromiseWithResolvers<number>;
+		input: string[];
+		detached: boolean;
+	}[] = [];
 	const closes: { machine: MachineId; scope: string; id: string }[] = [];
 	const facet = defineFacet((host) => {
 		thingServer(host, RemoteMachine, {
@@ -131,13 +138,22 @@ function remoteMachines() {
 					assert.ok(config, "no other machine may be reached");
 					const terminals: KeptTerminals = {
 						open: async (options) => {
-							opens.push({ machine, options });
+							const kept = `kept-${opens.length + 1}`;
+							const exit = Promise.withResolvers<number>();
+							const input: string[] = [];
+							const row = { machine, options, kept, exit, input, detached: false };
+							opens.push(row);
 							const handle = {
-								kept: `kept-${opens.length}`,
-								exited: new Promise<number>(() => {}),
-								write: () => options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0),
+								kept,
+								exited: exit.promise,
+								write: (bytes: Uint8Array) => {
+									input.push(new TextDecoder().decode(bytes));
+									options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0);
+								},
 								resize: () => {},
-								detach: () => {},
+								detach: () => {
+									row.detached = true;
+								},
 							};
 							return handle as unknown as RemoteTerminal;
 						},
@@ -266,6 +282,31 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 						tag: `${session}:${opened.id}`,
 					});
 
+					const uploadDir = join(source.home, "uploads", session);
+					const input = remotes.opens[0]!.input;
+					const inputBefore = input.length;
+					const notes = { name: "review notes.txt", mime: "text/plain", base64: "aGk=" };
+					await assert.rejects(
+						service.uploadFiles(
+							{ session, terminal: opened.id, files: [notes, { ...notes, base64: "invalid!" }] },
+							call,
+						),
+						/Invalid base64/,
+					);
+					await assert.rejects(readdir(uploadDir), { code: "ENOENT" });
+					assert.equal(input.length, inputBefore);
+					const saved = await service.uploadFiles({ session, terminal: opened.id, files: [notes] }, call);
+					assert.equal(saved.inserted, true);
+					const [target] = saved.paths;
+					assert.ok(target);
+					assert.equal(relative(uploadDir, dirname(target)), "");
+					assert.equal(await readFile(target, "utf8"), "hi");
+					assert.deepEqual(
+						input.slice(inputBefore),
+						[`'${target}'`],
+						"only the quoted path is sent, with no Enter",
+					);
+
 					// Run the same service a pane pick calls, including a different target with an explicit folder.
 					const chosen = await service.openTerminal({ session, machine: other.machine, cwd: selected }, call);
 					assert.equal(chosen.machine, other.machine);
@@ -321,6 +362,11 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 								lateService.openTerminal({ session, machine: other.machine }, lateCall),
 								/not available/,
 							);
+							await assert.rejects(
+								lateService.uploadFiles({ session, terminal: opened.id, files: [notes] }, lateCall),
+								/not available/,
+							);
+							assert.deepEqual(await readdir(uploadDir), [basename(target)]);
 							assert.equal(remotes.opens.length, 3, "Read does not grant Use");
 							assert.deepEqual(
 								lateState.value.map((row) => row.id),
@@ -388,5 +434,124 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 		}
 	} finally {
 		await server.close(context);
+	}
+});
+
+it("evicts the oldest ended windows per session without closing an unconfirmed exit or a running PTY", async (test) => {
+	const stageRoot = await mkdtemp(join(tmpdir(), "rcarmo-webterm-retention-"));
+	test.after(() => rm(stageRoot, { recursive: true, force: true }));
+	const stagedPlugin = await stagePlugin(stageRoot, "webterm");
+	const remotes = remoteMachines();
+	const server = await testServer(
+		{ plugins: [stageRoot, TEST_MODEL_PROVIDER, TEST_PLACES], facets: [remotes.entry] },
+		context,
+	);
+	test.after(() => server.close(context));
+	const admin = await server.client(await owner(server, context), context);
+	const pi = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), context);
+	const machine = await admin.root(async (call) => {
+		const root = await call.get(Workspace, { workspace: pi });
+		const { thing } = await root.makeThing!({ kind: RemoteMachine.name, name: "fixture machine", input: {} }, call);
+		return idOf(Machine, { thing, kind: RemoteMachine.name, implements: Machine.name })!;
+	}, context);
+	const folder = stageRoot as FolderPath;
+	remotes.hosts.set(machine, { home: folder, pty: true });
+	const startSession = () =>
+		testHarness(server, { plugins: [stagedPlugin, TEST_PLACES], location: { machine, folder } }, context);
+	const first = await startSession();
+	const second = await startSession();
+	try {
+		await admin.root(async (call) => {
+			const service = await call.get(WebtermService, { session: first.session });
+			const other = await call.get(WebtermService, { session: second.session });
+			const list = () => service.listTerminals({ session: first.session }, call);
+			const open = () => service.openTerminal({ session: first.session, machine }, call);
+			const running = await open();
+			const elsewhere = await other.openTerminal({ session: second.session, machine }, call);
+			remotes.opens[1]!.exit.resolve(0);
+			const detached = await open();
+			remotes.opens[2]!.exit.reject(new Error("synthetic attachment loss"));
+			const oldest = await open();
+			const oldestHandle = remotes.opens[3]!;
+			oldestHandle.options.onData(new TextEncoder().encode("retained notes\n"), 0);
+			oldestHandle.exit.resolve(0);
+			const ticket = await service.mintAttachTicket({ session: first.session, terminal: oldest.id }, call);
+			assert.equal(
+				(await service.readOutput({ session: first.session, terminal: oldest.id }, call)).output,
+				"retained notes\n",
+			);
+			assert.deepEqual(remotes.closes, [], "ordinary exit retains the ring and daemon record at first");
+
+			const attach = await service.mintAttachTicket({ session: first.session, terminal: oldest.id }, call);
+			const attached = new WebSocket(`ws://127.0.0.1:${server.port}${attach.socketPath}`);
+			test.after(() => attached.close());
+			const peerClosed = Promise.withResolvers<CloseEvent>();
+			attached.addEventListener("close", (event) => peerClosed.resolve(event), { once: true });
+			await new Promise<void>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("No ready frame for retained window")), 5000);
+				attached.addEventListener("message", ({ data }) => {
+					if (typeof data === "string" && data.startsWith('["ready",')) {
+						clearTimeout(timer);
+						resolve();
+					}
+				});
+			});
+
+			for (let i = 0; i < 12; i += 1) {
+				await open();
+				remotes.opens.at(-1)!.exit.resolve(0);
+			}
+			const remaining = (await list()).terminals;
+			assert.equal(remaining.filter((row) => !row.running).length, 12);
+			assert.deepEqual(
+				remaining.filter((row) => row.running).map((row) => row.id),
+				[running.id],
+			);
+			assert.equal(
+				remaining.some((row) => row.id === detached.id || row.id === oldest.id),
+				false,
+			);
+			assert.equal(remotes.opens[0]!.detached, false);
+			assert.equal(remotes.opens[1]!.detached, false);
+			assert.equal(remotes.opens[2]!.detached, true);
+			assert.equal(oldestHandle.detached, true);
+			assert.deepEqual(remotes.closes, [{ machine, scope: "rcarmo.webterm", id: oldestHandle.kept }]);
+			assert.deepEqual(
+				(await other.listTerminals({ session: second.session }, call)).terminals.map((row) => row.id),
+				[elsewhere.id],
+			);
+			await assert.rejects(service.readOutput({ session: first.session, terminal: oldest.id }, call), /not found/);
+			await assert.rejects(
+				service.mintAttachTicket({ session: first.session, terminal: oldest.id }, call),
+				/not found/,
+			);
+			const socket = new WebSocket(`ws://127.0.0.1:${server.port}${ticket.socketPath}`);
+			const closed = await new Promise<CloseEvent>((resolve, reject) => {
+				const timer = setTimeout(() => {
+					socket.close();
+					reject(new Error("Evicted ticket did not close"));
+				}, 5000);
+				socket.addEventListener(
+					"close",
+					(event) => {
+						clearTimeout(timer);
+						resolve(event);
+					},
+					{ once: true },
+				);
+			});
+			assert.equal(closed.code, 4003, "eviction invalidates an unused ticket");
+			const peerExit = await new Promise<CloseEvent>((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error("Evicted peer did not close")), 5000);
+				void peerClosed.promise.then((event) => {
+					clearTimeout(timer);
+					resolve(event);
+				});
+			});
+			assert.equal(peerExit.code, 1000, "eviction closes an attached peer");
+		}, context);
+	} finally {
+		await second.close(context);
+		await first.close(context);
 	}
 });

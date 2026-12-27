@@ -6,6 +6,8 @@ export const WEBTERM_RING_MAX_BYTES = 512 * 1024;
 export const WEBTERM_EXPORT_MAX_BYTES = 4 * 1024 * 1024;
 export const WEBTERM_UPLOAD_MAX_FILES = 8;
 export const WEBTERM_UPLOAD_MAX_BYTES = 16 * 1024 * 1024;
+export const WEBTERM_UPLOAD_MAX_BATCH_BYTES = 32 * 1024 * 1024;
+export const WEBTERM_UPLOAD_MAX_BASE64_LENGTH = Math.ceil(WEBTERM_UPLOAD_MAX_BYTES / 3) * 4;
 
 export const EXPORT_HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
@@ -567,28 +569,66 @@ export function encodeWebtermKeys(keys: readonly string[]): Uint8Array {
 	return new TextEncoder().encode(parts.join(""));
 }
 
-export function sanitizeWebtermUploadName(rawName: string, fallbackExt = "png"): string {
+const UPLOAD_UNSAFE_TEXT = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+export function hasUnsafeUploadText(text: string): boolean {
+	return UPLOAD_UNSAFE_TEXT.test(text);
+}
+
+export function isWindowsUploadDeviceName(name: string): boolean {
+	// Windows also reserves superscript digits and ignores spaces before a device name's extension.
+	return /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name);
+}
+
+export function webtermUploadExtensionForMime(mime: string): string {
+	if (hasUnsafeUploadText(mime)) return "bin";
+	return /^[\w!#$&^.+-]+\/([a-z0-9]{1,16})(?:\+[a-z0-9-]+)?$/i.exec(mime)?.[1]?.toLowerCase() ?? "bin";
+}
+
+export function sanitizeWebtermUploadName(
+	rawName: string,
+	fallbackExt = "png",
+	platform: "posix" | "windows" = "posix",
+): string {
+	const ext = fallbackExt.replace(/^\./, "");
+	const fallback = `clipboard.${ext && ext.length <= 16 && !/[^a-z0-9]/i.test(ext) ? ext : "bin"}`;
+	const windows = platform === "windows";
 	let buf = "";
 	for (const ch of rawName) {
-		const code = ch.charCodeAt(0);
-		if (ch === "/" || ch === "\\" || ch === ":" || code === 0) {
+		if (hasUnsafeUploadText(ch)) continue;
+		if ("/\\:".includes(ch) || (windows && '<>"|?*'.includes(ch))) {
 			if (!buf.endsWith("_")) buf += "_";
-		} else if (code >= 32 && code !== 127) {
+		} else {
 			buf += ch;
 		}
 	}
-	const cleaned = buf.trim();
-	if (!cleaned || cleaned === "." || cleaned === "..") {
-		return `clipboard.${fallbackExt.replace(/^\./, "") || "bin"}`;
+	const tidy = (name: string) => (windows ? name.trim().replace(/[. ]+$/, "") : name.trim());
+	let cleaned = tidy(buf);
+	if (!cleaned || cleaned === "." || cleaned === "..") return fallback;
+	if (windows && isWindowsUploadDeviceName(cleaned)) cleaned = `_${cleaned}`;
+	// Leave room for the random prefix within a portable filename component limit.
+	const encoder = new TextEncoder();
+	const limit = 120;
+	if (encoder.encode(cleaned).length <= limit) return cleaned;
+	const dot = cleaned.lastIndexOf(".");
+	const extension = dot > 0 && cleaned.length - dot <= 16 ? cleaned.slice(dot) : "";
+	const stem = extension ? cleaned.slice(0, dot) : cleaned;
+	let remaining = limit - encoder.encode(extension).length;
+	let bounded = "";
+	for (const ch of stem) {
+		remaining -= encoder.encode(ch).length;
+		if (remaining < 0) break;
+		bounded += ch;
 	}
-	return cleaned.slice(0, 120);
+	return tidy(bounded + extension) || fallback;
 }
 
 export function quoteWebtermUploadPaths(paths: readonly string[], platform: "posix" | "windows"): string {
 	return paths
 		.map((p) => {
 			if (platform === "windows") {
-				return /^[A-Za-z0-9_./\\:-]+$/.test(p) ? p : `"${p.replace(/"/g, '""')}"`;
+				// PowerShell literal strings also treat typographic single quotes as delimiters.
+				return `'${p.replace(/['‘’‚‛]/g, "$&$&")}'`;
 			}
 			return /^[A-Za-z0-9_./:@+-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`;
 		})
