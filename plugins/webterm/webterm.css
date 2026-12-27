@@ -1,5 +1,5 @@
 /*
- * Layout, search bar, status badges, handoff banner, and touch keybar styles for `rcarmo.webterm`.
+ * Layout, search bar, window controls, handoff banner, and touch keybar styles for `rcarmo.webterm`.
  */
 
 .rcarmo-webterm-root {
@@ -11,7 +11,7 @@
 	min-block-size: 0;
 	min-inline-size: 0;
 	container: ghostty-pane / inline-size;
-	background: var(--semantic-color-background-primary);
+	background: var(--semantic-color-background-surface, var(--semantic-color-background-canvas));
 	color: var(--semantic-color-text-primary);
 }
 
@@ -26,7 +26,8 @@
 	display: flex;
 	flex: none;
 	flex-direction: column;
-	inline-size: clamp(8rem, 24%, 14rem);
+	order: 1;
+	inline-size: clamp(7rem, 20%, 11rem);
 	border-inline-start: var(--semantic-dimension-border-width-default, 1px) solid var(--semantic-color-border-secondary);
 	padding-inline: 4px;
 }
@@ -35,6 +36,22 @@
 	display: flex;
 	justify-content: flex-end;
 	padding: 4px;
+}
+
+.rcarmo-webterm-terminal-actions,
+.rcarmo-webterm-terminal-status {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.rcarmo-webterm-terminal-status {
+	padding: var(--semantic-dimension-space-padding-x-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+	overflow-wrap: anywhere;
+	min-inline-size: 0;
 }
 
 .rcarmo-webterm-tabs {
@@ -73,6 +90,11 @@
 	color: var(--semantic-color-text-primary);
 }
 
+.rcarmo-webterm-tab:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
+}
+
 .rcarmo-webterm-switcher {
 	display: none;
 	padding: 4px 8px;
@@ -90,12 +112,31 @@
 }
 
 @container ghostty-pane (max-width: 430px) {
+	.rcarmo-webterm-work {
+		flex-direction: column;
+	}
 	.rcarmo-webterm-list {
+		order: 0;
+		flex-direction: row;
+		align-items: center;
+		inline-size: auto;
+		border-inline-start: 0;
+		border-block-end: 1px solid var(--semantic-color-border-secondary);
+	}
+	.rcarmo-webterm-list-head {
+		order: 1;
+		margin-inline-start: auto;
+	}
+	.rcarmo-webterm-tabs {
 		display: none;
 	}
-
+	.rcarmo-webterm-terminal-status {
+		max-inline-size: 30%;
+	}
 	.rcarmo-webterm-switcher {
 		display: block;
+		min-inline-size: 0;
+		flex: 1;
 	}
 }
 
@@ -218,6 +259,12 @@
 	block-size: 100%;
 }
 
+/* Ghostty paints its own cursor. Both browser input targets must stay focusable for keyboards and IMEs. */
+.rcarmo-webterm-terminal,
+.rcarmo-webterm-terminal textarea {
+	caret-color: transparent;
+}
+
 .rcarmo-webterm-connecting {
 	position: absolute;
 	inset: 0;
@@ -227,26 +274,12 @@
 	color: var(--semantic-color-text-secondary);
 }
 
-.rcarmo-webterm-notice,
-.rcarmo-webterm-status {
+.rcarmo-webterm-notice {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
 	gap: 8px;
 	padding: 4px 10px;
-}
-
-.rcarmo-webterm-location {
-	min-inline-size: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.rcarmo-webterm-status {
-	border-block-start: 1px solid var(--semantic-color-border-secondary);
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-secondary);
 }
 
 .rcarmo-webterm-fallback-screen {
@@ -295,4 +328,46 @@
 	.rcarmo-webterm-keybar {
 		display: flex;
 	}
+}
+
+/* PowerToys sets this presentation flag; Webterm still works independently. */
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-work {
+	flex-direction: column;
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-list {
+	order: 0;
+	flex-direction: row;
+	align-items: center;
+	inline-size: auto;
+	min-inline-size: 0;
+	border-inline-start: 0;
+	border-block-end: 1px solid var(--semantic-color-border-secondary);
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-list-head {
+	order: 1;
+	flex: none;
+	margin-inline-start: 0;
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-tabs {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: row;
+	min-inline-size: 0;
+	overflow: auto hidden;
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-tab {
+	flex: none;
+	max-inline-size: min(12rem, 50cqi);
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-switcher {
+	display: none;
+}
+
+[data-powertoys-horizontal-terminal-tabs] .rcarmo-webterm-terminal-status {
+	max-inline-size: min(30%, 12rem);
 }

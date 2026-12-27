@@ -1,15 +1,17 @@
+// Exercise hosted Thing views without a live agent or Coding’s full session shell.
+// roam-test: server shared/test/scheme.node.ts
 import assert from "node:assert/strict";
-import { it, type TestContext } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as ctx, defineFacet, type ThingId } from "@earendil-works/pi-roam/v1";
 import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { ids, targetPath } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
+import { DESKTOP, ids, targetPath } from "@earendil-works/pi-roam/v1/testing";
 import { type AppProps, appView, HostedView, navigate, PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
 import type { PaneId } from "@earendil-works/pi-roam/v1/web/layout";
 import { waitFor } from "@testing-library/dom";
 import { TestSessionTabsProvider, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import { type CounterId, CounterKind, CounterTabClose, CounterView } from "../contract.ts";
 import { SampleIcon } from "../icon.tsx";
 import { messages } from "../messages.ts";
@@ -73,10 +75,10 @@ function Page() {
 	return <PageView current page={usePageView()} />;
 }
 
-async function mount(t: TestContext, canSend = true) {
+async function mount(canSend = true) {
 	const count = standInValue<number>(2);
 	let emit: ((target: { thing: CounterId }) => void) | undefined;
-	const page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -119,15 +121,20 @@ async function mount(t: TestContext, canSend = true) {
 		},
 		ctx,
 	);
-	t.after(() => page.close(ctx));
 	page.render(<Page />);
 	return { page, count, emit: (thing: CounterId) => emit?.({ thing }) };
 }
 
-it("snapshots only the visible counter and keeps Send out of inherited and detached views", async (test) => {
-	const { page, count } = await mount(test);
+it("snapshots only the visible counter and keeps Send out of inherited and detached views", async () => {
+	const { page, count } = await mount();
 	await page.user.click(await page.screen.findByRole("button", { name: "Send to Agent" }));
-	await page.screen.findByRole("dialog", { name: "Send to Agent" });
+	const dialog = await page.screen.findByRole("dialog", { name: "Send to Agent" });
+	await waitFor(() => assert.ok(dialog.contains(document.activeElement)));
+	const focus = document.activeElement;
+	assert.ok(matchMedia("(prefers-color-scheme: light)").matches);
+	await page.behavior.setViewport(DESKTOP, "dark");
+	assert.ok(matchMedia("(prefers-color-scheme: dark)").matches);
+	assert.ok(document.activeElement === focus && dialog.isConnected);
 	assert.equal(page.screen.queryByRole("button", { name: "+1" }), null, "Read did not gain Write");
 	assert.equal(document.querySelector("[data-pane-send-preview]")?.textContent, "Visits\nCount: 2");
 	count.set(3);
@@ -140,6 +147,7 @@ it("snapshots only the visible counter and keeps Send out of inherited and detac
 	);
 	for (const path of [beside(inherited), beside(counter, elsewhere), detached]) {
 		navigate(path);
+		await page.loaded();
 		await waitFor(() => {
 			assert.ok(document.querySelector("[data-counter-count]"));
 			assert.ok(!page.screen.queryByRole("button", { name: "Send to Agent" }));
@@ -148,8 +156,10 @@ it("snapshots only the visible counter and keeps Send out of inherited and detac
 });
 
 it("closes only the requested Thing, leaves the conversation, and can reopen the same counter", async (test) => {
-	const { page, emit } = await mount(test, false);
+	const { page, emit } = await mount(false);
+	test.after(() => page.close(ctx));
 	await page.screen.findByText("2");
+	await page.loaded();
 	assert.equal(page.screen.queryByRole("button", { name: "Send to Agent" }), null, "no conversation Send grant");
 	emit(neighbor);
 	assert.ok(document.querySelector("[data-counter-count]"));

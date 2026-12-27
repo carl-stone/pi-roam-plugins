@@ -1,9 +1,12 @@
 {
 	"name": "@rcarmo/pi-roam-plugin-telemetry",
-	"version": "0.3.6",
+	"version": "0.3.7",
 	"description": "Remote Carbon TCP and VictoriaMetrics/Graphite exporter and multi-instance query backend for rcarmo.usage.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/telemetry/",
 	"exports": {
 		"./contract": "./contract.ts"

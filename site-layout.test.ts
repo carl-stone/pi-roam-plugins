@@ -67,9 +67,9 @@ describe("static catalog site layout & copy hygiene", () => {
 		expect(readFileSync(join(ogDir, "proxmox.svg"), "utf8")).toContain("Inspect Proxmox VE clusters");
 	});
 
-	test("publishes one component-owned preview, guide and index entry per shared directory", async () => {
+	test("publishes one component-owned preview, guide and index entry per shared UX component", async () => {
 		const folders = readdirSync(join(ROOT, "shared"), { withFileTypes: true })
-			.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+			.filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "test")
 			.map(entry => entry.name).sort();
 		const html = readFileSync(join(DOCS, "components/index.html"), "utf8");
 		const index = JSON.parse(readFileSync(join(DOCS, "components/index.json"), "utf8"));
@@ -124,6 +124,14 @@ describe("static catalog site layout & copy hygiene", () => {
 			doc.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
 			expect(doc.activeElement===open).toBe(true);
 		} finally {window.close()}
+	});
+
+	test("preserves catalogue landmarks around rendered design Markdown", () => {
+		const design = readFileSync(join(DOCS, "design", "index.html"), "utf8");
+		expect(design).toContain('<header class="hero col-prose">');
+		expect(design).toContain('<nav class="topic-nav" aria-label="On this page">');
+		expect(design).toContain('<article class="prose design-guide">');
+		expect(design).toContain('<a href="#plugin-controls-and-themes">Controls and themes</a>');
 	});
 
 	test("puts plugin UX before the catalogue specification and links to real previews", () => {

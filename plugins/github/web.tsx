@@ -250,6 +250,7 @@ const Repository = memo(function Repository({
 				{!row.items.length && <small>{t("activity", age(row.active))}</small>}
 				{row.partial && <small>{t("partial")}</small>}
 			</div>
+			<History name={row.name} days={row.days} />
 			{row.items.length > 0 && (
 				<table className={styles.work} aria-label={t("table", row.name)}>
 					<tbody>
@@ -300,7 +301,6 @@ const Repository = memo(function Repository({
 					</Button>
 				</div>
 			)}
-			<History name={row.name} days={row.days} />
 		</section>
 	);
 });

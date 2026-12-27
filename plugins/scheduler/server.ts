@@ -20,12 +20,14 @@ import {
 	type SessionId,
 	uuidv7,
 	type WorkspaceId,
+	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { listOffers } from "@earendil-works/pi-roam/v1/server/providers";
+import { ScheduledAttempts } from "./attempts.server.ts";
 import { type RegisteredServerJob, SchedulerJobs } from "./contract.server.ts";
 import {
 	defaultSystemTimezone,
@@ -42,6 +44,8 @@ import { schedulerPlugin } from "./plugin.ts";
 import { SchedulerStore } from "./store.ts";
 
 const TICK_INTERVAL_MS = 15_000;
+const LEASE_HEARTBEAT_MS = 20_000;
+const LEASE_HEARTBEAT_EXTENSION_MS = 120_000;
 const WORKER_READY_TIMEOUT_MS = 15_000;
 const ROOT_MAIN_CONVERSATION = "1" as ConversationKey;
 async function assertModelOfferedToWorkspace(
@@ -103,7 +107,7 @@ export default defineFacet((host, self) => {
 	let registeredJobs: readonly RegisteredServerJob[] = [];
 	const jobNextFire = new Map<string, number | null>();
 
-	const executeTaskAttempt = async (
+	const executeTaskAttemptInner = async (
 		serverHost: Host<PiRoamPrincipal>,
 		thingsRef: {
 			archivedOf(
@@ -119,9 +123,11 @@ export default defineFacet((host, self) => {
 			readonly trigger: "schedule" | "manual";
 			readonly force?: boolean;
 			readonly leaseToken?: string;
+			readonly signal?: AbortSignal | undefined;
 		},
 	): Promise<ScheduledTaskRun> => {
 		const startedAtMs = Date.now();
+		const runContext = opts.signal ? withAbortSignal(opts.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
 
 		if (task.muted && !opts.force) {
 			const done = activeStore.completeRun({
@@ -162,7 +168,7 @@ export default defineFacet((host, self) => {
 		}
 
 		try {
-			const [dest] = await thingsRef.archivedOf({ workspaces: [task.session] }, BACKGROUND_CONTEXT);
+			const [dest] = await thingsRef.archivedOf({ workspaces: [task.session] }, runContext);
 			if (!dest || dest.archived) {
 				const done = activeStore.completeRun({
 					runId: opts.runId,
@@ -198,7 +204,7 @@ export default defineFacet((host, self) => {
 						{ conversation: task.conversation, command, cwd: task.cwd, timeoutSec },
 						root,
 					);
-				}, BACKGROUND_CONTEXT);
+				}, runContext);
 
 				const done = activeStore.completeRun({
 					runId: opts.runId,
@@ -240,7 +246,7 @@ export default defineFacet((host, self) => {
 					},
 					root,
 				);
-			}, BACKGROUND_CONTEXT);
+			}, runContext);
 
 			const done = activeStore.completeRun({
 				runId: opts.runId,
@@ -278,6 +284,29 @@ export default defineFacet((host, self) => {
 		}
 	};
 
+	// Heartbeat the claim lease while an attempt runs, so an execution that outlives its
+	// initial lease estimate cannot be re-claimed underneath itself.
+	const executeTaskAttempt = async (
+		...args: Parameters<typeof executeTaskAttemptInner>
+	): Promise<ScheduledTaskRun> => {
+		const [, , activeStore, task, opts] = args;
+		if (!opts.leaseToken) return executeTaskAttemptInner(...args);
+		const leaseToken = opts.leaseToken;
+		const heartbeat = setInterval(() => {
+			try {
+				activeStore.renewLease(task.id, leaseToken, Date.now() + LEASE_HEARTBEAT_EXTENSION_MS);
+			} catch {
+				// Store closed during shutdown; the initial lease still bounds re-claims.
+			}
+		}, LEASE_HEARTBEAT_MS);
+		heartbeat.unref?.();
+		try {
+			return await executeTaskAttemptInner(...args);
+		} finally {
+			clearInterval(heartbeat);
+		}
+	};
+
 	// Background scheduler loop on the server.
 	contribute(host, schedulerPlugin.id("runner"), (runnerSelf) => {
 		const runtime = runnerSelf.registry(ServerRuntime);
@@ -285,58 +314,76 @@ export default defineFacet((host, self) => {
 		const jobsReg = runnerSelf.registry(SchedulerJobs);
 
 		const syncJobs = () => {
-			registeredJobs = [...jobsReg.value.values()].map((item) => item.value);
+			const next = [...jobsReg.value.values()].map((item) => item.value);
+			for (const old of registeredJobs) {
+				const replacement = next.find((job) => job.id === old.id);
+				if (!replacement || replacement.cron !== old.cron || replacement.timezone !== old.timezone)
+					jobNextFire.delete(old.id);
+			}
+			registeredJobs = next;
 		};
 		runnerSelf.on(jobsReg, syncJobs);
 		syncJobs();
 
 		runnerSelf.onLive(async (ctx) => {
-			let busy = false;
-			const tick = async () => {
-				if (busy || ctx.abortSignal?.aborted) return;
-				busy = true;
+			const tasks = new ScheduledAttempts();
+			const runningJobs = new Set<string>();
+			const tick = () => {
+				if (ctx.abortSignal?.aborted) return;
 				try {
 					const nowMs = Date.now();
 					const s = ensureStore(runtime.value.dataDir);
-					const due = s.claimDueTasks(nowMs);
-					for (const claimed of due) {
-						if (ctx.abortSignal?.aborted) break;
-						await executeTaskAttempt(runtime.value.host, things, s, claimed.task, {
-							runId: claimed.runId,
-							requestId: claimed.requestId,
-							trigger: "schedule",
-							leaseToken: claimed.leaseToken,
-						});
-					}
-
+					const due = tasks.dispatch(
+						s,
+						nowMs,
+						(claimed) =>
+							executeTaskAttempt(runtime.value.host, things, s, claimed.task, {
+								runId: claimed.runId,
+								requestId: claimed.requestId,
+								trigger: "schedule",
+								leaseToken: claimed.leaseToken,
+								signal: ctx.abortSignal,
+							}),
+						(id, error) => reportError(`rcarmo.scheduler: task ${id} failed`, error, BACKGROUND_CONTEXT),
+					);
 					for (const job of registeredJobs) {
-						const tz = job.timezone || defaultSystemTimezone();
-						let nextFire = jobNextFire.get(job.id);
-						if (nextFire === undefined) {
-							nextFire = nextCronFireMs(job.cron, tz, nowMs);
-							jobNextFire.set(job.id, nextFire);
-						}
-						if (nextFire !== null && nowMs >= nextFire) {
-							jobNextFire.set(job.id, nextCronFireMs(job.cron, tz, nowMs));
-							try {
-								await job.run(nowMs);
-							} catch (err) {
-								reportError(`rcarmo.scheduler: job ${job.id} failed`, err, BACKGROUND_CONTEXT);
+						try {
+							const tz = job.timezone || defaultSystemTimezone();
+							const nextFire = jobNextFire.get(job.id);
+							if (nextFire === undefined || (nextFire !== null && nowMs >= nextFire)) {
+								jobNextFire.set(job.id, nextCronFireMs(job.cron, tz, nowMs));
+								if (nextFire === undefined || runningJobs.has(job.id)) continue;
+								runningJobs.add(job.id);
+								void Promise.resolve()
+									.then(() => job.run(nowMs))
+									.catch((error) =>
+										reportError(`rcarmo.scheduler: job ${job.id} failed`, error, BACKGROUND_CONTEXT),
+									)
+									.finally(() => runningJobs.delete(job.id));
 							}
+						} catch (error) {
+							jobNextFire.set(job.id, null);
+							reportError(`rcarmo.scheduler: invalid schedule for job ${job.id}`, error, BACKGROUND_CONTEXT);
 						}
 					}
-				} catch (err) {
-					reportError("rcarmo.scheduler: tick failed", err, BACKGROUND_CONTEXT);
-				} finally {
-					busy = false;
+					const repair = s.repairCronSchedules(Date.now());
+					if (due.changed || repair.changed) bumpRevision();
+					const reported = new Set<string>();
+					for (const { taskId, error } of [...due.issues, ...repair.issues]) {
+						if (reported.has(taskId)) continue;
+						reported.add(taskId);
+						reportError(`rcarmo.scheduler: schedule for task ${taskId}`, error, BACKGROUND_CONTEXT);
+					}
+				} catch (error) {
+					reportError("rcarmo.scheduler: tick failed", error, BACKGROUND_CONTEXT);
 				}
 			};
 
 			const interval = setInterval(() => {
-				void tick();
+				tick();
 			}, TICK_INTERVAL_MS);
 			interval.unref?.();
-			void tick();
+			tick();
 
 			try {
 				await new Promise<void>((resolve) => {
@@ -348,6 +395,7 @@ export default defineFacet((host, self) => {
 				});
 			} finally {
 				clearInterval(interval);
+				await tasks.settle();
 				store?.close();
 				store = undefined;
 			}

@@ -1,6 +1,6 @@
 # Agent pane controls and collaboration
 
-The catalogue has 16 session side panes and two workspace Things. Each has an agent open path and a close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences.
+The catalogue has 17 session side panes and two workspace Things. Each has an agent open path and a close request. Themes and Telemetry have settings but no session pane of their own. An agent can inspect both without opening personal preferences.
 
 ## Open and close a view
 
@@ -17,15 +17,16 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | Plugin | Open | Close | Shared state or reviewed content and limits |
 | --- | --- | --- | --- |
 | [Draw.io](plugins/drawio/) | `rcarmo__drawio__diagram__open` | `rcarmo__drawio__diagram__close` | File and current page reference, not XML or cells. Target by path. Local drafts, revision check on save. |
-| [Dream](plugins/dream/) | `rcarmo__dream__pane__open` | `rcarmo__dream__pane__close` | An owner selects one search passage with a revision citation. No other hits or consolidation history. |
-| [Editor](plugins/editor/) | `rcarmo__editor__open` | `rcarmo__editor__close` | File reference and optional short source selection. Target by path. Local drafts with Markdown source highlighting. Conflict checks on save and overwrite. |
+| [Dream](plugins/dream/) | `rcarmo__dream__pane__open` | `rcarmo__dream__pane__close` | An owner selects one search passage with a revision citation. No other hits or consolidation history. Storage, index rebuilds and consolidation are owner-only in preferences. |
+| [Editor](plugins/editor/) | `rcarmo__editor__open` | `rcarmo__editor__close` | File reference and optional short source selection. Target by path. Filename picks replace the current clean tab. Browsing a folder leaves the draft in place. Source and Live preview share a local draft. Only Source can send Markdown selections. Live preview edits properties and table cells in place. Agent close skips open property forms, dirty drafts and saves in progress. Conflict checks on save and overwrite. |
 | [GitHub Tracker](plugins/github/) | `rcarmo__github__pane__open` | `rcarmo__github__pane__close` | Row action shares only the confirmed URL of a visible issue or PR. Requires Pi ownership, Send access to the pane’s conversation, and a successful public visibility check less than an hour old on this server run. A stale, expired or hidden item loses its action and preview. |
-| [Goals](plugins/goals/) | `rcarmo__goals__pane__open` | `rcarmo__goals__pane__close` | Live session objective, status and turn count. Excludes drafts, rubric and checkpoints. Local edits check the goal revision. |
+| [Goals](plugins/goals/) | `rcarmo__goals__pane__open` | `rcarmo__goals__pane__close` | Live session objective, status and turn count. Excludes drafts, rubric and checkpoints. Local edits check the goal revision. Activating or resuming starts a turn only when the conversation is idle. Raising, clearing or resetting limits and resuming terminal goals require pane send access. |
 | [Notify](plugins/notify/) | `rcarmo__notify__pane__open` | `rcarmo__notify__pane__close` | Selected delivery metadata under **This session**. No message, title, errors or settings. |
 | [Office](plugins/office/) | `rcarmo__office__doc__open` | `rcarmo__office__doc__close` | File and sheet or slide reference, with selected grid endpoints when available. No cell values. Target by path. |
 | [Plan](plugins/plan/) | `rcarmo__plan__pane__open` | `rcarmo__plan__pane__close` | Live checklist with a local draft, Markdown source highlighting and coloured status markers. Sending an edit checks the shared revision and saves and submits the plan together. This action can steer a running turn. |
 | [Portainer](plugins/portainer/) | `rcarmo__portainer__endpoint__open_pane` | `rcarmo__portainer__endpoint__close_pane` | Header: host number, status and counts. Card: endpoint Thing ID, host number and one host, stack, container or disk category reference. No URLs, keys or logs. |
-| [PowerToys](plugins/powertoys/) | `rcarmo__powertoys__timing__open` | `rcarmo__powertoys__timing__close` | Timing counts and duration go to the pane’s conversation, not the inspected conversation. Sidebar meters and preview preferences have no independent pane. |
+| [PowerToys](plugins/powertoys/) | `rcarmo__powertoys__timing__open` | `rcarmo__powertoys__timing__close` | Timing counts and duration go to the pane’s conversation, not the inspected conversation. Sidebar meters and preview preferences have no independent pane. The personal model allowlist filters model pickers and commands; it does not grant or revoke access. |
+| [Hydra](plugins/hydra/) | `rcarmo__hydra__pane__open` | `rcarmo__hydra__pane__close` | Read-only machine paths and charts follow the viewer’s access. Refresh shares one read per machine and window, with a one-second cooldown. Open and close requests are paced separately per session. The default chart window is Hour and can be changed in personal preferences; disk history is retained for up to seven days. The card links to native machine settings with edit access. Owners with edit access choose the Linux execution account and copy a single-use installation command or manual pairing record there, or confirm revocation. No Send action; keep the command and record out of chat and agent tools. |
 | [Proxmox](plugins/proxmox/) | `rcarmo__proxmox__cluster__open_pane` | `rcarmo__proxmox__cluster__close_pane` | Header: cluster totals and quorum. Card: cluster Thing ID and one node, guest or storage reference. No server URLs, credentials or chart data. |
 | [Sample counter](plugins/sample/) | `pi__things__workspace__open` | `rcarmo__sample__counter__close({ thing })` | Live shared count. Preview the name and count for the owning session. |
 | [Scheduler](plugins/scheduler/) | `rcarmo__scheduler__pane__open` | `rcarmo__scheduler__pane__close` | Owner selects one task or run from this session. No prompts, scripts, output or errors. Saves check the task’s last update. |
@@ -35,7 +36,7 @@ Opening a pane does not grant access to its data. Sending a snapshot makes the i
 | [Themes](plugins/themes/) | No pane | No pane | `rcarmo__themes__catalog__list` reads the catalogue. Personal appearance settings stay local to the person. |
 | [Usage](plugins/usage/) | `rcarmo__usage__pane__open` | `rcarmo__usage__pane__close` | Current report or an individual chart’s aggregate, with window and scope. No instance names, routes or individual events. |
 | [Viewer](plugins/viewer/) | `rcarmo__viewer__view__open` | `rcarmo__viewer__view__close` | Path, machine and preview type. No directory listing, file contents or preview link. Target by slot. |
-| [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Window reference and an optional selection from fully visible rows. No automatic scrollback. The separate `terminal__open` and `terminal__close` tools start and stop shells. |
+| [Webterm](plugins/webterm/) | `rcarmo__webterm__pane__open` | `rcarmo__webterm__pane__close` | Send to Agent in the window controls previews a window reference and an optional selection from fully visible rows. No automatic scrollback. New picks an admitted machine’s home or the conversation’s working folder without moving it. The separate `terminal__open` and `terminal__close` tools start and stop shells. |
 
 ## Extend the catalogue
 

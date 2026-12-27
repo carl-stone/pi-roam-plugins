@@ -9,7 +9,7 @@ Compare resource use across Proxmox VE nodes, guests and storage pools in the **
 1. In **This Pi**, a project or a session, open **Settings → Things → + New → Proxmox cluster**. Sessions below that workspace can inherit the connection.
 2. Enter a hostname, IP address or full API URL. A bare hostname uses HTTPS on port 8006. Use a Proxmox API token with access only to the resources and actions you want to share.
 3. Enter the **Token ID** (for example, `monitor@pve!piroam`) and **Token secret**. Pasting `PVEAPIToken=user@realm!id=secret` or `user@realm!id=secret` into **Token secret** fills in the ID too.
-4. Select **Test connection**. Pi Roam checks the Proxmox VE version and requests cluster status and resource details. The test can succeed even if the token cannot read the full inventory. After a failed test, **Save anyway** lets you add an offline host.
+4. Select **Test connection**. Pi Roam checks the Proxmox VE version and reads available cluster details. Draft tests only dial public addresses. For a LAN or tailnet server, select **Save anyway** when the draft test is refused, then run **Test connection** from the saved connection’s settings. The saved test requires **Edit**.
 
 Pi Roam verifies TLS certificates by default. Use **Allow self-signed TLS** only on a trusted network. Prefer HTTPS: an `http://` proxy URL sends the token to the proxy in clear text. If you change the API URL, enter the secret again.
 
@@ -23,7 +23,7 @@ Choose **+ → Proxmox** in a session and select a cluster. Each section has its
 
 ## Read and refresh the charts
 
-Choose **Hour**, **Day** or **Week** for all charts. Give the token permission to read the resource’s history from the Proxmox round-robin database (RRD). Each point is an interval average. **Peak** is the highest of these averages. Gaps mark missing samples.
+Choose **Hour**, **Day** or **Week** for all charts. Give the token permission to read the resource’s history from the Proxmox round-robin database (RRD). Each point is an interval average. **Peak** is the highest of these averages. Gaps mark missing samples. **RAM** plots the used bytes Proxmox reports. Readings below 1 GB use MB; larger readings use GB or TB. The scale goes from zero to the largest reported capacity or reading in the window. **Root** plots the host root filesystem’s used bytes against its reported capacity. Storage amounts use binary units (KiB, MiB, GiB and larger), as do network and disk rates per second. For QEMU guests, the reading can include reclaimable cache; it is not the memory used by an individual process.
 
 Hover over or tap a chart for the reading and UTC timestamp. With the chart in focus, use the arrow keys to step between samples. The sample time can differ from the inventory timestamp in the header.
 
@@ -44,8 +44,10 @@ Check the preview, add an optional note and choose **Send**. Everyone who can re
 People with **Edit** manage the connection, token and **Workflow guardrails**. Changes apply to everyone with **Use**, including agents and people who inherit access. Proxmox also checks the token’s permissions.
 
 - New clusters have **Read-only mode** on and **Allow destructive workflows** off. Agents can inspect the cluster and make raw `GET` requests.
-- Turning off **Read-only mode** allows actions such as starting a VM (`vm.start`) or running commands through the QEMU guest agent (`vm.agent.exec`).
-- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Turning off **Read-only mode** allows actions such as starting a VM (`vm.start`).
+- Rolling back a snapshot (`vm.snapshot.rollback`), stopping a VM (`vm.stop`), running commands through the QEMU guest agent (`vm.agent.exec`), downloading directly into node storage (`storage.download_url`) and sending raw requests other than `GET` also require **Allow destructive workflows**.
+- Create workflows (`vm.create`, `lxc.create`, `storage.create`) accept only allowlisted `config` keys, with identity fields winning over `config`. Host-passthrough and backend-location keys (bind mounts, device passthrough, hookscripts, raw QEMU args, storage paths, privileged containers) also require **Allow destructive workflows**, and restore keys are refused there — use `backup.restore`, which restores QEMU guests via `archive` and LXC guests via `ostemplate` with `restore=1`, overwriting an existing guest only with `force: true`.
+- Clearing or replacing the token, or changing the safety settings, stops further local requests and discards stale results. Inspect the service before retrying: it may already have accepted the last request.
 
 ## Run a workflow in Code Mode
 
@@ -53,7 +55,7 @@ Under `rcarmo__proxmox__cluster`, use `discover` to find available clusters and 
 
 Use `capabilities` to browse 59 workflows by family (`cluster`, `node`, `storage`, `backup`, `vm`, `guest-agent`, `lxc`, `task`, `metrics`) or `recommend` to search by task. Check the arguments and restrictions with `workflow_help` before calling `workflow`.
 
-For other operations, see `request_help`. Use `request` for raw `/api2/json` calls, individually or in sequential batches. Batch retries apply only to `GET` requests.
+For other operations, see `request_help`. Use `request` for raw `/api2/json` calls, individually or in sequential batches. Batch retries apply only to `GET` requests, and batches are bounded overall (32 MiB of retained response bodies, five minutes overall, at most 30 seconds per retry wait, and per-request query and body limits).
 
 ## Where the token goes
 

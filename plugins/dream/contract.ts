@@ -99,6 +99,7 @@ export type DreamRunRecord = Static<typeof DreamRunRecordSchema>;
 export const DreamStatusSchema = obj({
 	piWorkspace: opt(WorkspaceId),
 	notesDir: str(),
+	storageNeedsReview: opt(bool()),
 	autoDreamEnabled: bool(),
 	synthesizer: DreamSynthesizerConfigSchema,
 	synthesizerUsage: DreamModelUsageSchema,

@@ -10,6 +10,7 @@ import {
 	fetchCodexSubscriptionUsage,
 	fetchDeepSeekUsage,
 	fetchGitHubCopilotSubscriptionUsage,
+	fetchMistralSubscriptionUsage,
 	fetchMoonshotUsage,
 	fetchOpenCodeGoSubscriptionUsage,
 	fetchOpenRouterUsage,
@@ -17,7 +18,7 @@ import {
 	fetchXaiSubscriptionUsage,
 } from "./adapters.ts";
 import type { SubscriptionAccount, SubscriptionProvider, SubscriptionUsage } from "./contract.ts";
-import { SubscriptionUsageError } from "./window-math.ts";
+import { SubscriptionAccessError, SubscriptionUsageError } from "./window-math.ts";
 
 interface AccountIdentity {
 	readonly providerId: ProviderId;
@@ -31,6 +32,7 @@ interface ResolvedSubscriptionCredential extends AccountIdentity {
 	readonly accountId?: string | undefined;
 	readonly enterpriseUrl?: string | undefined;
 	readonly gatewayUrl?: string | undefined;
+	readonly gateway?: string | undefined;
 }
 
 export type ResolvedSubscriptionAccount =
@@ -68,7 +70,8 @@ function credentialDigest(cred: ResolvedSubscriptionCredential): string {
 				cred.token,
 				cred.accountId ?? "",
 				cred.enterpriseUrl ?? "",
-				cred.gatewayUrl ?? "",
+				cred.gatewayUrl ?? null,
+				cred.gateway ?? null,
 			]),
 		)
 		.digest("hex");
@@ -85,13 +88,15 @@ async function queryProvider(cred: ResolvedSubscriptionCredential, fetchUsage: F
 		case "opencode-go":
 			return fetchOpenCodeGoSubscriptionUsage(cred.token, fetchUsage);
 		case "radius":
-			return fetchRadiusUsage(cred.token, fetchUsage, cred.gatewayUrl);
+			return fetchRadiusUsage(cred.token, fetchUsage, cred.gatewayUrl, cred.gateway);
 		case "xai":
 			return fetchXaiSubscriptionUsage(cred.token, fetchUsage);
 		case "openrouter":
 			return fetchOpenRouterUsage(cred.token, fetchUsage);
 		case "deepseek":
 			return fetchDeepSeekUsage(cred.token, fetchUsage);
+		case "mistral":
+			return fetchMistralSubscriptionUsage(cred.token, fetchUsage);
 		case "moonshotai":
 			return fetchMoonshotUsage(cred.token, fetchUsage, "global");
 		case "moonshotai-cn":
@@ -153,10 +158,14 @@ export function createSubscriptionService(options: SubscriptionServiceOptions) {
 				retryMs = (err.retryAfterSeconds ?? 0) * 1000;
 			}
 			const rawMessage = err instanceof SubscriptionUsageError ? err.message : "Unable to check subscriptions.";
+			const refused = err instanceof SubscriptionAccessError;
+			// Invalidate even if the request loses its Use grant or credential before publication.
+			if (refused && cache.get(cred.providerId)?.key === key) cache.delete(cred.providerId);
+			const lastReading = refused ? null : (cached?.account.usage ?? null);
 			account = {
 				...accountIdentity(cred),
-				usage: cached?.account.usage ?? null,
-				stale: cached?.account.usage != null,
+				usage: lastReading,
+				stale: lastReading !== null,
 				error: redact(rawMessage, cred.token),
 			};
 		}

@@ -1,0 +1,854 @@
+#!/bin/sh
+# Run from the verified bundle. Pairing reads one record from stdin, never argv.
+set +x
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+
+root_uid=0
+bindir=/usr/local/lib
+unitdir=/etc/systemd/system
+vardir=/var/lib
+rundir=/run
+bin=$bindir/pi-hydra
+linkhome=$vardir/pi-hydra-link
+workhome=$vardir/pi-hydra
+socket=$rundir/pi-hydra-env.sock
+link=pi-hydra.service
+env_socket=pi-hydra-env.socket
+env_service=pi-hydra-env@.service
+unit_names="$link $env_socket $env_service"
+release_files="pi-roam-hydra pi-env run-env $unit_names"
+boot_link=$unitdir/multi-user.target.wants/$link
+boot_socket=$unitdir/sockets.target.wants/$env_socket
+account_comment='Pi Roam Hydra service'
+
+fail() { printf 'Hydra: %s\n' "$*" >&2; exit 1; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+hex() { [ "${#1}" -eq "$2" ] && case $1 in *[!0-9a-f]*) false;; *) true;; esac; }
+private_file() {
+    [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c '%u %a %h' -- "$1")" = "$root_uid 600 1" ]
+}
+root_dir() {
+    [ ! -L "$1" ] && [ -d "$1" ] || return 1
+    rd=$(stat -c '%u %a' -- "$1") || return 1
+    case $rd in
+        "$root_uid "[0-7][0145][0145]) return 0;;
+        "$root_uid 1"[0-7][0-7][0-7]) [ "${2:-}" = sticky ];;
+        *) return 1;;
+    esac
+}
+trusted_path() (
+    tp=$1
+    while [ "$tp" != / ]; do
+        root_dir "$tp" "${2:-}" || return 1
+        tp=${tp%/*}; tp=${tp:-/}
+    done
+    root_dir /
+)
+exact_link() { [ -L "$1" ] && [ "$(readlink -- "$1")" = "$2" ]; }
+owned_link() { ! exists "$1" || { [ "$managed" = yes ] && exact_link "$1" "$2"; }; }
+
+account_name() {
+    case $1 in ''|[!a-z_]*|*[!a-z0-9_-]*) return 1;; esac
+    [ "${#1}" -le 32 ]
+}
+selected=
+case $#:${1:-} in
+    0:) action=pair;;
+    2:--user)
+        account_name "$2" || fail 'Invalid execution account name.'
+        case $2 in
+            root|pi-hydra-link) fail 'Select an existing non-root account other than pi-hydra-link.';;
+            pi-hydra) fail 'Omit --user to use the managed pi-hydra account.';;
+        esac
+        selected=$2; action=pair;;
+    1:upgrade|1:rollback|1:uninstall) action=$1;;
+    1:--help) printf '%s\n' 'Usage: sh install.sh [--user NAME] < pairing-record | sh install.sh upgrade|rollback|uninstall'; exit 0;;
+    *) fail 'Pair with no arguments or --user NAME, or specify upgrade, rollback or uninstall.';;
+esac
+for cmd in awk cat chmod cmp env flock getent id install ln mkdir mktemp mv od readlink rm runuser sha256sum sleep stat sync systemctl systemd-analyze timeout uname; do
+    command -v "$cmd" >/dev/null || fail "Required command not found: $cmd"
+done
+case $(uname -s):$(uname -m) in
+    Linux:x86_64) machine=62;;
+    Linux:aarch64|Linux:arm64) machine=183;;
+    *) fail 'Requires 64-bit x86 or ARM Linux.';;
+esac
+[ "$(id -u)" = "$root_uid" ] || fail 'Run as root.'
+[ -d "$rundir/systemd/system" ] || fail 'Requires a running systemd system manager.'
+version=$(systemctl show --property=Version --value) || fail 'Cannot reach the systemd system manager.'
+version=${version%%[!0-9]*}
+[ "${version:-0}" -ge 250 ] || fail 'Requires systemd 250 or later.'
+for dir in "$bindir" "$vardir" "$unitdir" "$rundir"; do
+    trusted_path "$dir" || fail "Unsafe or missing system directory: $dir"
+done
+# Serialise installers on an existing, trusted directory inode. No lock file or
+# other host mutation is needed to preflight. The fd is released on process exit.
+exec 9<"$unitdir"
+flock -n 9 || fail 'Another Hydra maintenance process is running.'
+
+read_pairing_record() {
+    if [ ! -t 0 ]; then IFS= read -r record; return; fi
+    terminal=$(stty -g) || fail 'Cannot read terminal settings; use private stdin instead.'
+    trap 'stty "$terminal"' EXIT
+    trap 'exit 1' HUP INT TERM
+    stty -echo || fail 'Cannot disable terminal echo; use private stdin instead.'
+    printf '%s\n' 'Enter pairing record:' >&2
+    complete=no
+    if IFS= read -r record; then complete=yes; fi
+    stty "$terminal" || fail 'Cannot restore terminal settings.'
+    trap - EXIT HUP INT TERM
+    printf '\n' >&2
+    [ "$complete" = yes ]
+}
+if [ "$action" = pair ]; then
+    read_pairing_record || fail 'Provide one complete pairing record on stdin.'
+    saved_ifs=$IFS; IFS=' '; set -f; set -- $record; set +f; IFS=$saved_ifs
+    [ "$#" = 4 ] && [ "$record" = "$1 $2 $3 $4" ] && hex "$1" 64 && hex "$3" 32 && hex "$4" 64 || fail 'Invalid pairing record.'
+    printf '%s\n' "$2" | awk '
+        function port(p) { return p ~ /^[0-9]+$/ && length(p) <= 5 && p > 0 && p <= 65535 }
+        function ipv4(h, parts, n, i) {
+            n = split(h, parts, ".")
+            if (n != 4) return 0
+            for (i = 1; i <= 4; i++)
+                if (parts[i] !~ /^(0|[1-9][0-9]*)$/ || length(parts[i]) > 3 || parts[i] > 255) return 0
+            return 1
+        }
+        function hostname(h, labels, n, i) {
+            if (length(h) > 253) return 0
+            n = split(h, labels, ".")
+            if (labels[n] ~ /^([0-9]+|0[xX][0-9a-fA-F]*)$/) return ipv4(h)
+            if (!n) return 0
+            for (i = 1; i <= n; i++) {
+                if (labels[i] !~ /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/ || length(labels[i]) > 63) return 0
+            }
+            return 1
+        }
+        function https(url, address, n) {
+            if (substr(url, 1, 8) != "https://") return 0
+            n = split(substr(url, 9), address, ":")
+            return hostname(address[1]) && (n == 1 || (n == 2 && port(address[2])))
+        }
+        {
+            count = split($0, route, ",")
+            if (count > 2 || (count == 2 && !https(route[2]))) next
+            parent = route[1]
+            if (parent == "auto" || parent == "public" || https(parent)) ok = 1
+            else if (substr(parent, 1, 5) == "auto+") ok = https(substr(parent, 6))
+            else if (count == 1) {
+                n = split(parent, address, ":")
+                ok = n == 2 && address[1] != "0.0.0.0" && ipv4(address[1]) && port(address[2])
+            }
+        }
+        END { exit !ok }' || fail 'Invalid Hydra route or HTTPS relay origin.'
+    pairing="$1 $2 $3"
+    ticket=$4
+    # A previous acknowledgement only applies to that invitation. A new
+    # one must reach the parent even when this host retains a working key.
+    fingerprint=$(printf '%s' "$ticket" | sha256sum)
+    fingerprint=${fingerprint%% *}
+    hex "$fingerprint" 64 || fail 'Cannot fingerprint the invitation.'
+    unset record
+fi
+
+hydra_version() (
+    output=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C "$1" --version 9<&-) || exit 1
+    case $output in 'pi-roam-hydra '*) version=${output#pi-roam-hydra };; *) exit 1;; esac
+    case $version in ''|*[!0-9.]*) exit 1;; esac
+    printf '%s\n' "$version" | awk -F '[.]' '
+        NF != 3 { exit 1 }
+        { for (i=1; i<=3; i++) if ($i !~ /^(0|[1-9][0-9]*)$/) exit 1; print }'
+)
+not_older() {
+    LC_ALL=C awk -v offered="$1" -v installed="$2" 'BEGIN {
+        split(offered, a, "[.]"); split(installed, b, "[.]");
+        for (i=1; i<=3; i++) {
+            # Compare decimal digits exactly, without awk numeric rounding.
+            if (length(a[i]) != length(b[i])) exit (length(a[i]) < length(b[i]));
+            if ("v" a[i] != "v" b[i]) exit ("v" a[i] < "v" b[i]);
+        }
+    }'
+}
+
+bundle_check() {
+    bundle=$(pwd -P)
+    root_dir "$bundle" && trusted_path "$bundle" sticky || fail 'Extract the verified archive in a trusted root-owned directory.'
+    for bc_file in $release_files; do
+        [ ! -L "$bc_file" ] && [ -f "$bc_file" ] && [ "$(stat -c %h -- "$bc_file")" = 1 ] || fail "Invalid bundle member: $bc_file"
+        # A root-private extraction also protects old archives whose member uids were retained by tar.
+        if [ "$(stat -c %a -- "$bundle")" != 700 ]; then
+            case $(stat -c '%u %a' -- "$bc_file") in
+                "$root_uid "[0-7][0145][0145]) :;;
+                *) fail "Unsafe bundle member: $bc_file";;
+            esac
+        fi
+    done
+    for bc_file in pi-roam-hydra pi-env; do
+        # ELF64, little-endian, native e_machine. Direct execution also detects
+        # unavailable loaders, libraries, or CPU features before installing.
+        od -An -v -tu1 -N20 -- "$bc_file" | awk -v machine="$machine" '
+            { for (i=1; i<=NF; i++) b[++n]=$i }
+            END { exit !(n==20 && b[1]==127 && b[2]==69 && b[3]==76 && b[4]==70 &&
+                b[5]==2 && b[6]==1 && b[7]==1 && b[19]==machine && b[20]==0) }' || fail "Wrong native architecture: $bc_file"
+    done
+    hv=$(hydra_version ./pi-roam-hydra) || fail 'Cannot determine the bundled pi-roam-hydra version.'
+    ev=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C ./pi-env --version 9<&-) || fail 'Cannot run the bundled pi-env.'
+    [ "$ev" = 'pi-env 1.12.0' ] || fail 'This installer requires the bundled pi-env 1.12.0.'
+}
+case $action in pair|upgrade) bundle_check;; esac
+
+# Keep v1 receipts and releases usable for the managed account. A distinct
+# marker makes a missing custom binding an error, including for old installers.
+managed=no
+run_name=
+run_binding=
+current=-
+previous=-
+# The released template is also the managed-account unit. For a custom
+# binding, render only these directives. systemd resolves HOME, SHELL and ~
+# for the named User; paths from NSS are never inserted into unit syntax.
+custom_unit() {
+    awk -v mode="$2" -v user="$run_name" -v uid="$run_uid" -v gid="$run_gid" '
+        function directive(base, custom, n) {
+            seen[n]++
+            if ($0 != (mode == "render" ? base : custom)) invalid = 1
+            if (mode == "render" && custom != "") print custom
+        }
+        /^User=/ { directive("User=pi-hydra", "User=" user, 1); next }
+        /^Group=/ { directive("Group=pi-hydra", "Group=" gid, 2); next }
+        /^WorkingDirectory=/ { directive("WorkingDirectory=/var/lib/pi-hydra", "WorkingDirectory=~", 3); next }
+        /^ExecStart=/ {
+            cmd = "ExecStart=/usr/local/lib/pi-hydra/current/run-env"
+            directive(cmd, cmd " " uid " " gid, 4); next
+        }
+        /^Environment=HOME=/ { directive("Environment=HOME=/var/lib/pi-hydra", "", 5); next }
+        /^Environment=SHELL=/ { directive("Environment=SHELL=/bin/sh", "", 6); next }
+        /^# Hydra execution account v1$/ { seen[7]++ }
+        mode == "render" { print }
+        END {
+            for (i = 1; i <= 7; i++)
+                if (seen[i] != ((i == 5 || i == 6) && mode == "check" ? 0 : 1)) invalid = 1
+            exit invalid
+        }' "$1"
+}
+valid_release() (
+    vr=$1
+    case $vr in release.??????????) :;; *) return 1;; esac
+    case ${vr#release.} in *[!a-zA-Z0-9]*) return 1;; esac
+    root_dir "$bin/$vr" || return 1
+    for vf in $release_files; do
+        case $vf in pi-env|pi-roam-hydra|run-env) vm=755;; *) vm=644;; esac
+        [ ! -L "$bin/$vr/$vf" ] && [ -f "$bin/$vr/$vf" ] &&
+            [ "$(stat -c '%u %a %h' -- "$bin/$vr/$vf")" = "$root_uid $vm 1" ] || return 1
+    done
+    [ -z "$run_name" ] || custom_unit "$bin/$vr/$env_service" check
+)
+pointer() {
+    if ! exists "$bin/$1"; then printf '%s\n' -; return; fi
+    [ -L "$bin/$1" ] || return 1
+    target=$(readlink -- "$bin/$1") && valid_release "$target" && printf '%s\n' "$target"
+}
+if exists "$bin"; then
+    root_dir "$bin" && private_file "$bin/.managed" && private_file "$bin/.parent" ||
+        fail 'Unmanaged or legacy Hydra installation. Back up the homes and consult installation.md; nothing was changed.'
+    case $(cat "$bin/.managed") in
+        hydra-install-v1)
+            ! exists "$bin/.run-account" || fail 'Unexpected execution account record; recover from a trusted backup.'
+            [ -z "$selected" ] || fail 'This installation uses managed pi-hydra. Omit --user; changing the retained account in place is not supported.';;
+        hydra-install-v2)
+            private_file "$bin/.run-account" && read -r run_name run_uid run_gid run_group extra < "$bin/.run-account" &&
+                account_name "$run_name" && [ -z "$extra" ] || fail 'Missing or invalid execution account record; recover from a trusted backup.'
+            [ -z "$selected" ] || [ "$selected" = "$run_name" ] ||
+                fail 'A different execution account is retained. Omit --user to reuse it; changing the account in place is not supported.'
+            run_binding=$(cat "$bin/.run-account");;
+        *) fail 'Unrecognized Hydra installation receipt; nothing was changed.';;
+    esac
+    managed=yes
+    current=$(pointer current) && previous=$(pointer previous) || fail 'Invalid managed release pointer; recover from a trusted backup.'
+    saved_parent=$(cat "$bin/.parent")
+    if [ "$action" = pair ]; then
+        [ "${saved_parent%% *}" = "$1" ] && [ "${saved_parent##* }" = "$3" ] ||
+            fail 'Already configured for another parent or machine slot; retained state was not changed.'
+    fi
+else
+    run_name=$selected
+    for dir in "$linkhome" "$workhome"; do
+        ! exists "$dir" || fail 'Unmanaged or legacy Hydra home. Back it up and consult installation.md; nothing was changed.'
+    done
+fi
+
+check_units() (
+    paths=$(systemd-analyze unit-paths) || return 1
+    cu_ifs=$IFS; IFS='
+'
+    for d in $paths; do
+        IFS=$cu_ifs
+        [ "${d#/}" != "$d" ] || return 1
+        for name in $unit_names; do
+            if [ "$d" = "$unitdir" ]; then
+                owned_link "$d/$name" "$bin/current/$name" || return 1
+            else
+                ! exists "$d/$name" || return 1
+            fi
+            for ext in d wants requires upholds; do
+                ! exists "$d/$name.$ext" || return 1
+            done
+        done
+        for conflict in "$d"/pi-.service.d "$d"/pi-.socket.d "$d"/pi-hydra-.service.d "$d"/pi-hydra-.socket.d \
+            "$d"/pi-hydra-env@?*.service "$d"/pi-hydra-env@?*.service.d "$d"/pi-hydra-env@?*.service.wants \
+            "$d"/pi-hydra-env@?*.service.requires "$d"/pi-hydra-env@?*.service.upholds; do
+            ! exists "$conflict" || return 1
+        done
+        for dep in "$d"/*.wants "$d"/*.requires "$d"/*.upholds; do
+            for name in $unit_names; do
+                candidate=$dep/$name
+                case $candidate in "$boot_link"|"$boot_socket") :;; *) ! exists "$candidate" || return 1;; esac
+            done
+        done
+        IFS='
+'
+    done
+    for dir in "${boot_link%/*}" "${boot_socket%/*}"; do
+        if exists "$dir"; then root_dir "$dir" || return 1; fi
+    done
+    owned_link "$boot_link" "$unitdir/$link" && owned_link "$boot_socket" "$unitdir/$env_socket"
+)
+check_units || fail 'Conflicting Hydra unit, dependency or drop-in. Inspect the systemd unit search paths; nothing was changed.'
+# A loaded transient unit or stale manager configuration need not have an on-disk file.
+check_loaded() (
+    output=$(systemctl show --property=LoadState --property=FragmentPath "$1") || case $output in *LoadState=not-found*) :;; *) return 1;; esac
+    case "$output" in *LoadState=not-found*) return 0;; esac
+    [ "$managed" = yes ] || return 1
+    IFS='
+'
+    for line in $output; do
+        case $line in
+            "FragmentPath=$unitdir/$1"|"FragmentPath=$bin/current/$1"|"FragmentPath=$bin/"release.??????????"/$1") return 0;;
+        esac
+    done
+    return 1
+)
+check_loaded "$link" && check_loaded "$env_socket" || fail 'The systemd manager already has a conflicting Hydra unit loaded.'
+
+# Fresh accounts must be vacant in NSS. A reserved name from a partial managed
+# install is accepted only with its exact local, locked, unprivileged profile.
+account_id() (
+    ac_user=$1 ac_home=$2 ac_kind=$3
+    ac_entry=$(getent "$ac_kind" "$ac_user") || {
+        ac_error=$?; [ "$ac_error" = 2 ] || return 1
+        printf '%s\n' -; return
+    }
+    [ "$managed" = yes ] && [ "$ac_entry" = "$(getent -s files "$ac_kind" "$ac_user")" ] || return 1
+    IFS=: read -r n pw number fourth gecos home shell <<ACCOUNT
+$ac_entry
+ACCOUNT
+    [ "$n" = "$ac_user" ] || return 1
+    case $number in ''|0|*[!0-9]*) return 1;; esac
+    [ "$ac_entry" = "$(getent "$ac_kind" "$number")" ] || return 1
+    [ "$(getent -s files "$ac_kind" | awk -F: -v id="$number" '$3 == id {n++} END {print n+0}')" = 1 ] || return 1
+    case $ac_kind in
+        group) [ -z "$fourth" ] || return 1;;
+        passwd)
+            [ "$gecos" = "$account_comment" ] && [ "$home" = "$ac_home" ] && [ "$shell" = "$nologin" ] || return 1
+            [ "$fourth" = "$(account_id "$ac_user" "$ac_home" group)" ] && [ "$fourth" != - ] || return 1
+            [ "$(id -G "$ac_user")" = "$fourth" ] || return 1
+            [ "$(getent -s files passwd | awk -F: -v id="$fourth" '$4 == id {n++} END {print n+0}')" = 1 ] || return 1
+            case $(getent -s files shadow "$ac_user" | awk -F: '{print $2}') in '!'|'!!'|'*') :;; *) return 1;; esac;;
+    esac
+    printf '%s\n' "$number"
+)
+# Require one local entry by both name and ID, and make sure NSS resolves
+# both keys to it. An NSS name/ID alias must not select a different identity.
+local_entry() (
+    kind=$1 key=$2
+    entries=$(getent -s files "$kind") || return 1
+    entry=$(printf '%s\n' "$entries" | awk -F: -v key="$key" -v kind="$kind" '
+        (kind == "passwd" ? $1 == key : ("x" $3) == ("x" key)) { entry=$0; n++ }
+        END { if (n != 1) exit 1; print entry }') || return 1
+    IFS=: read -r name _ number _ <<ENTRY
+$entry
+ENTRY
+    account_name "$name" || return 1
+    case $number in ''|0*|65535|*[!0-9]*) return 1;; esac
+    [ "$number" -le 4294967294 ] 2>/dev/null || return 1
+    printf '%s\n' "$entries" | awk -F: -v name="$name" -v id="$number" '
+        $1 == name { names++ } $3 == id { ids++ }
+        END { exit !(names == 1 && ids == 1) }' || return 1
+    [ "$entry" = "$(getent "$kind" "$name")" ] && [ "$entry" = "$(getent "$kind" "$number")" ] || return 1
+    printf '%s\n' "$entry"
+)
+execution_binding() (
+    case $run_name in root|pi-hydra|pi-hydra-link) return 1;; esac
+    pw=$(local_entry passwd "$run_name") || return 1
+    IFS=: read -r _ _ uid gid _ home _ <<ENTRY
+$pw
+ENTRY
+    group=$(local_entry group "$gid") || return 1
+    case $home in /*) :;; *) return 1;; esac
+    [ "$home" != / ] && [ "$home" = "$(readlink -e -- "$home")" ] && [ -d "$home" ] &&
+        [ "$(stat -c %u -- "$home")" = "$uid" ] || return 1
+    for reserved in "$bin" "$linkhome" "$workhome" "$unitdir" "$rundir"; do
+        # No alias to, descendant of, or ancestor containing managed state.
+        case "$home/" in "$reserved/"*) return 1;; esac
+        case "$reserved/" in "$home/"*) return 1;; esac
+    done
+    printf '%s %s %s %s\n%s\n' "$run_name" "$uid" "$gid" "${group%%:*}" "$home"
+)
+check_execution_account() {
+    [ -n "$run_name" ] || return 0
+    binding=$(execution_binding) ||
+        fail 'Execution account must be a unique, local non-root user and group with an existing canonical home owned by the user. Check the retained account before retrying.'
+    if [ "$managed" = yes ] && [ "$binding" != "$run_binding" ]; then
+        fail 'Execution account, primary group or home changed; restore the retained binding before retrying.'
+    fi
+    run_binding=$binding
+    read -r _ run_uid run_gid _ <<BINDING
+$run_binding
+BINDING
+    [ "$run_uid" != "$link_uid" ] && [ "$run_gid" != "$link_gid" ] ||
+        fail 'The execution account must not share the link service UID or primary GID.'
+}
+read_accounts() {
+    link_gid=$(account_id pi-hydra-link "$linkhome" group) && link_uid=$(account_id pi-hydra-link "$linkhome" passwd) ||
+        fail 'Reserved Hydra account/group is unmanaged or has changed; nothing was adopted.'
+    work_gid=- work_uid=-
+    if [ -z "$run_name" ]; then
+        work_gid=$(account_id pi-hydra "$workhome" group) && work_uid=$(account_id pi-hydra "$workhome" passwd) ||
+            fail 'Reserved Hydra account/group is unmanaged or has changed; nothing was adopted.'
+    fi
+    [ "$link_uid" = - ] || [ "$link_uid" != "$work_uid" ] || fail 'Hydra services must have separate users.'
+    [ "$link_gid" = - ] || [ "$link_gid" != "$work_gid" ] || fail 'Hydra services must have separate groups.'
+    account_ids="$link_uid $link_gid $work_uid $work_gid"
+}
+if [ -x /usr/sbin/nologin ]; then nologin=/usr/sbin/nologin
+elif [ -x /sbin/nologin ]; then nologin=/sbin/nologin
+else fail 'Required non-login shell not found.'; fi
+read_accounts
+check_execution_account
+if [ -n "$run_name" ]; then
+    case $action in
+        pair|upgrade) custom_unit "$env_service" render >/dev/null || fail 'A selected account requires a matching newer Hydra archive.';;
+    esac
+fi
+if exists "$bin/.accounts"; then
+    private_file "$bin/.accounts" && [ "$(cat "$bin/.accounts")" = "$account_ids" ] || fail 'Hydra account IDs changed; retained homes were not touched.'
+else
+    [ "$current" = - ] && ! exists "$linkhome" && ! exists "$workhome" || fail 'Missing account ownership record; retained homes were not touched.'
+fi
+for dir in "$linkhome" "$workhome"; do
+    if exists "$dir"; then
+        if [ "$dir" = "$linkhome" ]; then ids="$link_uid $link_gid"; else ids="$work_uid $work_gid"; fi
+        [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u %g %a' -- "$dir")" = "$ids 700" ] || fail "Unsafe Hydra home: $dir"
+    fi
+done
+if [ "$link_uid" = - ] || { [ -z "$run_name" ] && [ "$work_uid" = - ]; }; then
+    for cmd in groupadd useradd; do command -v "$cmd" >/dev/null || fail "Required command not found: $cmd"; done
+fi
+if exists "$socket"; then
+    [ "$managed" = yes ] && [ ! -L "$socket" ] && [ -S "$socket" ] &&
+        [ "$(stat -c '%u %g %a' -- "$socket")" = "$link_uid $link_gid 600" ] || fail 'Conflicting Unix socket at the Hydra path.'
+fi
+
+link_file() {
+    runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
+        umask 077
+        cd "$1"
+        exists() { [ -e "$1" ] || [ -L "$1" ]; }
+        private() {
+            [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c "%u %a %h" -- "$1")" = "$(id -u) 600 1" ]
+        }
+        store() {
+            tmp=$(mktemp .install.XXXXXXXXXX)
+            trap '\''rm -f -- "$tmp"'\'' EXIT
+            cat > "$tmp"
+            sync "$tmp"
+            mv -fT -- "$tmp" "$1"
+            sync .
+        }
+        backup=.install-route-invite
+        case "$2" in
+            parent|invite) store "$2";;
+            backup)
+                ! exists "$backup" || exit 1
+                if exists invite; then
+                    private invite && [ "$(stat -c %s -- invite)" = 64 ] || exit 1
+                    store "$backup" < invite
+                else
+                    store "$backup" < /dev/null
+                fi;;
+            restore)
+                # No snapshot means the old invitation was never touched.
+                exists "$backup" || exit 0
+                private "$backup" || exit 1
+                case $(stat -c %s -- "$backup") in
+                    64) store invite < "$backup";;
+                    0) rm -f -- invite && sync .;;
+                    *) exit 1;;
+                esac;;
+            clean)
+                if exists "$backup"; then private "$backup" && rm -- "$backup" && sync .; fi;;
+            *) exit 1;;
+        esac
+    ' link-file "$linkhome" "$1"
+}
+# An interrupted route switch can leave one of the two atomic renames
+# outstanding. Only accept the exact pair recorded by the root journal.
+alternate=
+if [ "$managed" = yes ] && exists "$bin/.transaction"; then
+    private_file "$bin/.transaction" || fail 'Invalid maintenance record.'
+    read -r _ _ _ _ _ _ original destination old_receipt extra < "$bin/.transaction" || fail 'Invalid maintenance record.'
+    if [ -n "$original" ]; then
+        [ -n "$destination" ] && [ -z "$extra" ] || fail 'Invalid route recovery record.'
+        base=${saved_parent%% *}; slot=${saved_parent##* }
+        case "$saved_parent" in
+            "$base $original $slot") alternate="$base $destination $slot";;
+            "$base $destination $slot") alternate="$base $original $slot";;
+            *) fail 'Unexpected parent route during recovery.';;
+        esac
+    fi
+fi
+
+# All lookups below a service-owned home run as that service account.
+link_state() {
+    printf '%s\n' "$saved_parent" "$alternate" | runuser -u pi-hydra-link -- env -i PATH="$PATH" LC_ALL=C /bin/sh -eu -c '
+        cd "$1"
+        IFS= read -r expected
+        IFS= read -r alternate
+        check() {
+            [ ! -L "$1" ] && [ -f "$1" ] && [ "$(stat -c "%u %a %h" -- "$1")" = "$(id -u) 600 1" ]
+        }
+        if [ -e parent ] || [ -L parent ]; then
+            check parent || exit 1
+            matches() { [ "$(stat -c %s -- parent)" -eq "$((${#1}+1))" ] && [ "$(cat parent)" = "$1" ]; }
+            matches "$expected" || { [ -n "$alternate" ] && matches "$alternate"; } || exit 1
+        else
+            [ "$2" = optional ] && [ ! -e key ] && [ ! -L key ] && [ ! -e invite ] && [ ! -L invite ] || exit 1
+        fi
+        for f in key invite; do
+            if [ -e "$f" ] || [ -L "$f" ]; then
+                # The agent may consume invite during this inspection.
+                if [ "$f" = key ]; then size=32; else size=64; fi
+                if ! { check "$f" && [ "$(stat -c %s -- "$f" 2>/dev/null)" = "$size" ]; }; then
+                    [ "$f" = invite ] && [ ! -e invite ] && [ ! -L invite ] || exit 1
+                fi
+            fi
+        done
+        if [ "$3" = 1 ] && [ ! -e invite ]; then check key; fi
+    ' state "$linkhome" "$1" "$submitted"
+}
+submitted=0
+receipt=
+if exists "$bin/.submitted"; then
+    private_file "$bin/.submitted" && [ -d "$linkhome" ] || fail 'Invalid enrollment receipt or missing Hydra identity home.'
+    receipt=$(cat "$bin/.submitted")
+    [ "$receipt" = yes ] || hex "$receipt" 64 || fail 'Invalid enrolment receipt.'
+    submitted=1
+fi
+if [ "$current" != - ]; then
+    [ -d "$linkhome" ] && { [ -n "$run_name" ] || [ -d "$workhome" ]; } && [ "$submitted" = 1 ] || fail 'Active deployment is missing retained Hydra state.'
+fi
+if [ "$managed" = yes ] && [ -d "$linkhome" ]; then
+    if [ "$submitted" = 0 ]; then state_mode=optional; else state_mode=required; fi
+    link_state "$state_mode" || fail 'Hydra parent or identity state is inconsistent; preserve the home and recover from backup.'
+fi
+
+unit_state() {
+    us=$(systemctl show --property=ActiveState --value "$1") || [ "$us" = inactive ] || return 1
+    printf '%s\n' "$us"
+}
+active() { [ "$(unit_state "$1")" = active ]; }
+active_flag() {
+    case $(unit_state "$1") in
+        active|activating|reloading) printf '%s\n' 1;;
+        deactivating|inactive|failed) printf '%s\n' 0;;
+        *) return 1;;
+    esac
+}
+flag() { if exists "$1"; then printf '%s\n' 1; else printf '%s\n' 0; fi; }
+
+set_pointer() (
+    if [ "$2" = - ]; then
+        rm -f -- "$bin/$1" && sync "$bin"
+    else
+        ptmp=$(mktemp -d "$bin/.stage.XXXXXXXXXX") || return 1
+        ln -sT -- "$2" "$ptmp/pointer" && mv -fT -- "$ptmp/pointer" "$bin/$1" && sync "$bin" || return 1
+        rm -d -- "$ptmp"
+    fi
+)
+write_metadata() (
+    mt=$(mktemp "$bin/.stage.XXXXXXXXXX") || return 1
+    printf '%s\n' "$2" > "$mt" && sync "$mt" && mv -fT -- "$mt" "$bin/$1" && sync "$bin"
+)
+configure_link() {
+    if [ "$3" = 1 ]; then
+        exact_link "$1" "$2" && return 0
+        ! exists "$1" || return 1
+        if ! exists "${1%/*}"; then mkdir -m 755 -- "${1%/*}" && sync "${1%/*}/.." || return 1; fi
+        ln -sT -- "$2" "$1" && sync "${1%/*}"
+    else
+        ! exists "$1" && return 0
+        exact_link "$1" "$2" && rm -- "$1" && sync "${1%/*}"
+    fi
+}
+configure() {
+    # Release holds all three units and both binaries. Switching that one
+    # pointer publishes the new files together. Do not daemon-reload a mix.
+    set_pointer current "$1" && set_pointer previous "$2" || return 1
+    unit_flag=0
+    if [ "$1" != - ]; then unit_flag=1; fi
+    for cu in $unit_names; do configure_link "$unitdir/$cu" "$bin/current/$cu" "$unit_flag" || return 1; done
+    configure_link "$boot_link" "$unitdir/$link" "$3" &&
+        configure_link "$boot_socket" "$unitdir/$env_socket" "$4" && systemctl daemon-reload
+}
+stop_units() {
+    for su in "$link" "$env_socket"; do
+        case $(unit_state "$su") in
+            active|activating|reloading|deactivating) systemctl stop "$su" || return 1;;
+            inactive|failed) :;;
+            *) return 1;;
+        esac
+    done
+}
+start_units() {
+    if [ "$2" = 1 ]; then systemctl start "$env_socket" || return 1; fi
+    if [ "$1" = 1 ]; then systemctl start "$link" || return 1; fi
+    if [ "$1$2" != 00 ]; then sleep 2 || return 1; fi
+    if [ "$1" = 1 ]; then active "$link" || return 1; fi
+    if [ "$2" = 1 ]; then active "$env_socket" || return 1; fi
+}
+clear_transaction() { rm -- "$bin/.transaction" && sync "$bin"; }
+restore() (
+    private_file "$bin/.transaction" || return 1
+    read -r old oldprev bl bs al as original destination old_receipt extra < "$bin/.transaction" || return 1
+    [ -z "$extra" ] || return 1
+    [ "$old" = - ] || valid_release "$old" || return 1
+    [ "$oldprev" = - ] || valid_release "$oldprev" || return 1
+    case $bl$bs$al$as in [01][01][01][01]) :;; *) return 1;; esac
+    stop_units || return 1
+    if [ -n "$original" ]; then
+        [ -n "$destination" ] && { [ "$old_receipt" = yes ] || hex "$old_receipt" 64; } || return 1
+        prior="${saved_parent%% *} $original ${saved_parent##* }"
+        printf '%s\n' "$prior" | link_file parent || return 1
+        write_metadata .parent "$prior" && write_metadata .submitted "$old_receipt" && link_file restore || return 1
+    fi
+    configure "$old" "$oldprev" "$bl" "$bs" && start_units "$al" "$as" && clear_transaction || return 1
+    if [ -n "$original" ]; then link_file clean; fi
+)
+transaction=no
+init_dir=
+cleanup() {
+    status=$?
+    trap - EXIT HUP INT TERM
+    if [ "$transaction" = yes ] && exists "$bin/.transaction"; then
+        printf '%s\n' 'Hydra: activation failed; restoring the previous deployment.' >&2
+        if ! restore; then printf '%s\n' 'Hydra: automatic recovery incomplete. Retry maintenance with the verified installer.' >&2; status=1; fi
+    fi
+    if [ -n "$init_dir" ] && [ -d "$init_dir" ]; then
+        rm -f -- "$init_dir/.managed" "$init_dir/.parent" "$init_dir/.run-account"
+        rm -d -- "$init_dir"
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if exists "$bin/.transaction"; then
+    printf '%s\n' 'Hydra: recovering interrupted maintenance.' >&2
+    restore || fail 'Could not restore the previous deployment; the recovery record was kept.'
+    current=$(pointer current) && previous=$(pointer previous) || fail 'Invalid recovered release pointer.'
+    saved_parent=$(cat "$bin/.parent")
+    if exists "$bin/.submitted"; then receipt=$(cat "$bin/.submitted"); fi
+fi
+route_change=
+if [ "$action" = pair ] && [ "$managed" = yes ] && [ "$pairing" != "$saved_parent" ]; then
+    # Discard any snapshot left after a committed transaction. Do not copy
+    # invitation bytes outside the service account's private home.
+    link_file clean || fail 'Could not clear the previous route recovery snapshot.'
+    [ -n "$receipt" ] && [ "$fingerprint" != "$receipt" ] || fail 'Changing the route requires a fresh invitation for this parent and slot.'
+    old_route=${saved_parent#* }; old_route=${old_route% *}
+    new_route=${pairing#* }; new_route=${new_route% *}
+    route_change=" $old_route $new_route $receipt"
+fi
+
+same_bundle() {
+    [ "$current" != - ] || return 1
+    for sb in $release_files; do
+        if [ -n "$run_name" ] && [ "$sb" = "$env_service" ]; then
+            custom_unit "$sb" render | cmp -s -- - "$bin/$current/$sb" || return 1
+        else
+            cmp -s -- "$sb" "$bin/$current/$sb" || return 1
+        fi
+    done
+}
+create_account() {
+    if [ "$3" = - ]; then groupadd --system "$1"; fi
+    if [ "$4" = - ]; then
+        useradd --system --no-create-home --no-user-group --no-log-init \
+            --gid "$1" --home-dir "$2" --shell "$nologin" --comment "$account_comment" "$1"
+    fi
+}
+create_home() (
+    # No half-created home with the wrong owner becomes visible after a kill.
+    hd=$(mktemp -d "$vardir/.pi-hydra.XXXXXXXXXX") || return 1
+    trap 'rm -d -- "$hd/home" "$hd" 2>/dev/null || :' EXIT
+    install -d -m 700 -o "$2" -g "$2" -- "$hd/home" && sync "$hd/home" "$hd" &&
+        ! exists "$1" && mv -T -- "$hd/home" "$1" && sync "$vardir"
+)
+link_exists() {
+    # Return 1 only for absence. A failed runuser cannot stand in for admission.
+    le=$(runuser -u pi-hydra-link -- env -i PATH="$PATH" /bin/sh -eu -c '
+        cd "$1"
+        if [ -e "$2" ] || [ -L "$2" ]; then printf present; else printf absent; fi
+    ' check "$linkhome" "$1") || return 2
+    case $le in present) return 0;; absent) return 1;; *) return 2;; esac
+}
+make_release() (
+    newdir=$(mktemp -d "$bin/release.XXXXXXXXXX") || return 1
+    for f in $release_files; do
+        case $f in pi-env|pi-roam-hydra|run-env) mode=755;; *) mode=644;; esac
+        if [ -n "$run_name" ] && [ "$f" = "$env_service" ]; then
+            custom_unit "$f" render > "$newdir/$f" && chmod "$mode" -- "$newdir/$f" || return 1
+        else
+            install -m "$mode" -- "$f" "$newdir/$f" || return 1
+        fi
+        sync "$newdir/$f" || return 1
+    done
+    chmod 755 -- "$newdir" && sync "$newdir" "$bin" && printf '%s\n' "${newdir##*/}"
+)
+prune_releases() (
+    for stale in "$bin"/release.??????????; do
+        name=${stale##*/}
+        [ "$name" != "$1" ] && [ "$name" != "$2" ] && root_dir "$stale" || continue
+        for f in $release_files; do rm -f -- "$stale/$f" || return 1; done
+        rm -d -- "$stale" || return 1
+    done
+    sync "$bin"
+)
+active_channels() {
+    channels=$(systemctl list-units --plain --no-legend --no-pager --state=active,activating,reloading,deactivating 'pi-hydra-env@*.service') || return 2
+    [ -n "$channels" ]
+}
+require_idle_channels() {
+    if active_channels; then fail 'Stop or close active Hydra sessions and kept terminals before uninstalling.'
+    else [ "$?" = 1 ] || fail 'Could not inspect active pi-env services.'; fi
+}
+
+old_bl=$(flag "$boot_link"); old_bs=$(flag "$boot_socket")
+old_al=$(active_flag "$link") && old_as=$(active_flag "$env_socket") || fail 'Hydra units could not be inspected; retry shortly.'
+new=$current
+next_previous=$previous
+needs_ticket=no
+case $action in
+    pair)
+        if [ "$current" != - ] && ! same_bundle; then fail 'A different Hydra release is installed. Run upgrade from the verified bundle first.'; fi
+        if [ "$managed" = no ]; then
+            init_dir=$(mktemp -d "$bindir/.pi-hydra.XXXXXXXXXX")
+            if [ -n "$run_name" ]; then
+                printf '%s\n' "$run_binding" > "$init_dir/.run-account"
+                sync "$init_dir/.run-account"
+                printf '%s\n' hydra-install-v2 > "$init_dir/.managed"
+            else
+                printf '%s\n' hydra-install-v1 > "$init_dir/.managed"
+            fi
+            printf '%s\n' "$pairing" > "$init_dir/.parent"
+            chmod 755 -- "$init_dir"
+            sync "$init_dir/.managed" "$init_dir/.parent" "$init_dir"
+            mv -T -- "$init_dir" "$bin"
+            init_dir=
+            sync "$bindir"
+            managed=yes
+            saved_parent=$pairing
+        fi
+        create_account pi-hydra-link "$linkhome" "$link_gid" "$link_uid"
+        if [ -z "$run_name" ]; then create_account pi-hydra "$workhome" "$work_gid" "$work_uid"; fi
+        read_accounts
+        check_execution_account
+        if ! exists "$bin/.accounts"; then write_metadata .accounts "$account_ids"; fi
+        if ! exists "$linkhome"; then create_home "$linkhome" pi-hydra-link; fi
+        if [ -z "$run_name" ] && ! exists "$workhome"; then create_home "$workhome" pi-hydra; fi
+        if link_exists parent; then :
+        else
+            [ "$?" = 1 ] || fail 'Could not inspect the Hydra parent file.'
+            printf '%s\n' "$saved_parent" | link_file parent
+        fi
+        if link_exists invite; then needs_ticket=yes
+        else
+            [ "$?" = 1 ] || fail 'Could not inspect the Hydra invitation.'
+            if [ "$receipt" != "$fingerprint" ]; then needs_ticket=yes; fi
+        fi
+        if [ "$current" = - ]; then new=$(make_release); fi;;
+    upgrade)
+        [ "$current" != - ] || fail 'No Hydra deployment to upgrade. Pair from this bundle instead.'
+        if ! same_bundle; then
+            cv=$(hydra_version "$bin/$current/pi-roam-hydra") || fail 'Cannot determine the installed Hydra version.'
+            not_older "$hv" "$cv" || fail 'This bundle is older than the installed release. Use rollback to restore the previous release.'
+            new=$(make_release); next_previous=$current
+        fi;;
+    rollback)
+        [ "$current" != - ] && [ "$previous" != - ] || fail 'No previous Hydra deployment to roll back to.'
+        new=$previous; next_previous=$current;;
+    uninstall)
+        if [ "$current" = - ]; then printf '%s\n' 'Hydra is not installed; retained accounts and homes were not changed.'; exit 0; fi
+        require_idle_channels
+        new=-; next_previous=-;;
+esac
+
+bl=$old_bl; bs=$old_bs; al=$old_al; as=$old_as
+case $action in pair) bl=1; bs=1; al=1; as=1;; uninstall) bl=0; bs=0; al=0; as=0;; esac
+if [ "$new $bl $bs $al $as $needs_ticket" != "$current $old_bl $old_bs $old_al $old_as no" ]; then
+    write_metadata .transaction "$current $previous $old_bl $old_bs $old_al $old_as$route_change"
+    transaction=yes
+    stop_units || fail 'Could not stop the old Hydra deployment.'
+    if [ "$action" = uninstall ]; then require_idle_channels; fi
+    if [ -n "$route_change" ]; then
+        link_file backup
+        printf '%s\n' "$pairing" | link_file parent
+        write_metadata .parent "$pairing"
+    fi
+    if [ "$needs_ticket" = yes ]; then
+        # Recheck after stopping: the daemon could have acknowledged the old
+        # invitation while the installer was staging. Do not re-enroll it.
+        if link_exists invite; then replace=yes
+        else
+            [ "$?" = 1 ] || fail 'Could not inspect stopped Hydra invitation.'
+            if [ "$receipt" = "$fingerprint" ]; then replace=no; else replace=yes; fi
+        fi
+        if [ "$replace" = yes ]; then
+            printf '%s' "$ticket" | link_file invite
+            write_metadata .submitted "$fingerprint"
+        fi
+    fi
+    configure "$new" "$next_previous" "$bl" "$bs" && start_units "$al" "$as" || fail 'Could not activate Hydra.'
+    clear_transaction
+    transaction=no
+    if [ -n "$route_change" ]; then link_file clean; fi
+fi
+unset ticket
+prune_releases "$new" "$next_previous" || printf '%s\n' 'Hydra: unused release files remain; inspect the installation directory.' >&2
+case $action in
+    upgrade) printf '%s\n' 'Hydra upgrade complete; previous release retained for rollback.';;
+    rollback) printf '%s\n' 'Hydra rollback complete.';;
+    uninstall) printf '%s\n' 'Hydra services and binaries removed. Accounts, identity and remote work were retained.';;
+    pair)
+        seconds=0
+        while [ "$seconds" -lt 45 ]; do
+            if link_exists invite; then :
+            else
+                [ "$?" = 1 ] || fail 'Could not verify admission; the deployment remains installed.'
+                if link_exists key && active "$link"; then
+                    if [ "$needs_ticket" = yes ]; then
+                        printf '%s\n' 'Hydra is installed and the parent has accepted the pairing.'
+                    else
+                        printf '%s\n' 'Hydra is installed. This command was already used. Check Link status in Pi.'
+                    fi
+                    exit 0
+                fi
+            fi
+            sleep 1
+            seconds=$((seconds+1))
+        done
+        fail 'Installed, but pairing was not confirmed. The service will retry; check the invitation, selected route and journal.';;
+esac

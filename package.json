@@ -27,9 +27,9 @@
     "sync:catalog": "bun scripts/sync-catalog.ts --write",
     "check:catalog": "bun scripts/sync-catalog.ts --check",
     "build:site": "bun build.ts",
-    "format": "npx @biomejs/biome check --write plugins shared",
+    "format": "./node_modules/.bin/biome check --write plugins shared",
     "check": "bun run check:icons && bun run check:catalog && bun scripts/check-plugins.ts",
-    "test:repo": "bun test icons.test.ts sync-catalog.test.ts route-plugin-checks.test.ts triage-issue.test.ts site-layout.test.ts",
+    "test:repo": "bun test icons.test.ts sync-catalog.test.ts route-plugin-checks.test.ts triage-issue.test.ts site-layout.test.ts catalog-markdown.test.ts",
     "test:plugins": "bun scripts/run-plugin-tests.ts",
     "test": "bun run test:repo && bun run test:plugins"
   },
@@ -44,7 +44,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.3.5",
     "@earendil-works/elanor-fonts": "0.3.0",
-    "@earendil-works/pi-roam": "^1.11.0",
+    "@earendil-works/pi-roam": "^1.12.0",
     "@resvg/resvg-js": "2.6.2",
     "@testing-library/dom": "10.4.2",
     "@testing-library/user-event": "14.6.14",
@@ -52,7 +52,6 @@
     "jsdom": "31.0.1",
     "marked": "18.3.0",
     "pele": "1.13.0",
-    "semver": "7.8.5",
     "typescript": "7.1.1-rc",
     "wawoff2": "2.0.1"
   }

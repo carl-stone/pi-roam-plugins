@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import * as XLSX from "@e965/xlsx";
 import {
 	allow,
@@ -13,13 +13,14 @@ import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
 import { Files, type FilesReach, type HomeRead } from "@earendil-works/pi-roam/v1/files";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { FileViewers, type ViewedFile, type ViewerStatus } from "@earendil-works/pi-roam/v1/web/files";
 import { fireEvent, getByRole, waitFor, within } from "@testing-library/dom";
 import { strToU8, unzipSync, zipSync } from "fflate";
+import { CloseReady } from "../../../shared/pane-close/test/close-request.tsx";
 import { sidePaneId, TabNameReporters, tabArea } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import { encodeOfficeShowSpot, OfficePaneClose } from "../contract.ts";
 import { OfficePane, officePaneRoute } from "../contract.web.ts";
 import { generateDocxBytes } from "../office-codec.ts";
@@ -60,7 +61,7 @@ const PI_KEYS: StandIn = {
 };
 
 function toDataUrl(bytes: Uint8Array, mime: string): string {
-	return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+	return `data:${mime};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""))}`;
 }
 
 function makeBytesViewedFile(name: string, bytes: Uint8Array, mime: string): ViewedFile {
@@ -79,8 +80,10 @@ function makeTextViewedFile(name: string, content: string): ViewedFile {
 	return {
 		name,
 		path: `/workspace/${name}`,
-		size: Buffer.byteLength(content),
-		text: async () => content,
+		size: new TextEncoder().encode(content).byteLength,
+		text: async () => {
+			assert.fail("The grid should read via the bounded download, not the text RPC.");
+		},
 		url: async () => toDataUrl(new TextEncoder().encode(content), "text/plain"),
 		page: async () => "",
 	};
@@ -102,20 +105,31 @@ function RegistryProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
+for (const [extension, bookType] of [
+	["ods", "ods"],
+	["xls", "biff8"],
+] as const) {
+	it(`shows a regular ${extension.toUpperCase()} workbook in the spreadsheet viewer`, async (test) => {
+		const workbook = XLSX.utils.book_new();
+		XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Hardware"], ["Compute"]]), "Inventory");
+		const bytes = new Uint8Array(XLSX.write(workbook, { type: "array", bookType, compression: true }) as ArrayBuffer);
+		const page = await fixturePage(
+			{ builtIns: PAGE_BUILT_INS, facets: [{ name: "rcarmo.office", facet: officeWeb }] },
+			context,
+		);
+		test.after(() => page.close(context));
+		page.render(
+			<OfficeSpreadsheetViewer
+				file={makeBytesViewedFile(`inventory.${extension}`, bytes, "application/octet-stream")}
+				onStatus={NOOP}
+			/>,
+		);
+		assert.ok(await page.screen.findByRole("cell", { name: "Compute" }));
+		assert.deepEqual(page.errors, []);
+	});
+}
 
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("attaches resize listener after async PPTX load and auto-fits the slide when compressed horizontally", async () => {
+it("attaches resize listener after async PPTX load and auto-fits the slide when compressed horizontally", async (test) => {
 	const pptxBytes = zipSync({
 		"ppt/presentation.xml": strToU8(
 			'<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldSz cx="12192000" cy="6858000"/></p:presentation>',
@@ -131,7 +145,7 @@ it("attaches resize listener after async PPTX load and auto-fits the slide when 
 	);
 
 	let status: ViewerStatus = { kind: "loading" };
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			serve: [PI_KEYS],
@@ -141,6 +155,7 @@ it("attaches resize listener after async PPTX load and auto-fits the slide when 
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 
 	page.render(
 		<OfficePresentationViewer
@@ -164,12 +179,12 @@ it("attaches resize listener after async PPTX load and auto-fits the slide when 
 
 	// Wide stage (900×600) -> 868×488 (16:9)
 	window.dispatchEvent(new window.Event("resize"));
-	assert.equal(stage.dataset.fittedSize, "868x488");
+	await waitFor(() => assert.equal(stage.dataset.fittedSize, "868x488"));
 
 	// Compress horizontally down to 360px -> auto-fits down to 328×185 (16:9)!
 	stageW = 360;
 	window.dispatchEvent(new window.Event("resize"));
-	assert.equal(stage.dataset.fittedSize, "328x185");
+	await waitFor(() => assert.equal(stage.dataset.fittedSize, "328x185"));
 	assert.deepEqual(page.errors, []);
 });
 
@@ -189,14 +204,14 @@ it("preserves exact PPTX slide aspect ratios across extreme horizontal compressi
 	assert.ok(Math.abs(classicZoomed.width / classicZoomed.height - 4 / 3) < 0.01);
 });
 
-it("registers all four FileViewers and renders sortable/filterable CSV/TSV grids with line marks", async () => {
+it("registers all four FileViewers and renders sortable/filterable CSV/TSV grids with line marks", async (test) => {
 	let status: ViewerStatus = { kind: "loading" };
 	const csvFile = makeTextViewedFile(
 		"metrics.csv",
 		["Service,LatencyMs,Owner", "Auth,45,Alice", "Billing,12,Bob", "Search,180,Carol"].join("\n"),
 	);
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -211,11 +226,13 @@ it("registers all four FileViewers and renders sortable/filterable CSV/TSV grids
 		},
 		context,
 	);
+	test.after(() => page.close(context));
+	// The file pane gives its viewer a flex slot; keep it sized even with the visibility wrapper.
 	const render = (hidden = false) =>
-		page!.render(
+		page.render(
 			<div style={{ width: "640px", height: "440px", display: "flex", flexDirection: "column" }}>
 				<RegistryProbe />
-				<div hidden={hidden}>
+				<div hidden={hidden} style={{ flex: "1 1 0", minHeight: 0 }}>
 					<OfficeGridViewer
 						file={csvFile}
 						line={3}
@@ -311,7 +328,7 @@ it("renders multi-sheet XLSX workbooks with formulae toggle, merged cells, sanit
 	);
 
 	let status: ViewerStatus = { kind: "loading" };
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -326,6 +343,7 @@ it("renders multi-sheet XLSX workbooks with formulae toggle, merged cells, sanit
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(
 		<OfficeSpreadsheetViewer
 			file={xlsxFile}
@@ -443,8 +461,28 @@ it("renders multi-sheet XLSX workbooks with formulae toggle, merged cells, sanit
 	assert.deepEqual(page.errors, []);
 });
 
-it("shows the empty CSV state without sortable headers or paging", async () => {
-	page = await pageStandIns(
+it("reports a delimited grid limit through the loader rather than rendering an error", async (test) => {
+	let status: ViewerStatus = { kind: "loading" };
+	const page = await fixturePage(
+		{ builtIns: PAGE_BUILT_INS, facets: [{ name: "rcarmo.office", facet: officeWeb }] },
+		context,
+	);
+	test.after(() => page.close(context));
+	page.render(
+		<OfficeGridViewer
+			file={makeTextViewedFile("wide.tsv", `${"Name\t".repeat(1024)}Name`)}
+			onStatus={(next) => {
+				status = next;
+			}}
+		/>,
+	);
+	await waitFor(() => assert.match(status.kind === "failed" ? status.text : "", /Office grid resource limit/));
+	assert.equal(document.querySelectorAll("table").length, 0);
+	assert.deepEqual(page.errors, []);
+});
+
+it("shows the empty CSV state without sortable headers or paging", async (test) => {
+	const page = await fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			serve: [PI_KEYS],
@@ -454,6 +492,7 @@ it("shows the empty CSV state without sortable headers or paging", async () => {
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(<OfficeGridViewer file={makeTextViewedFile("empty.csv", "\n")} onStatus={NOOP} />);
 	await waitFor(() => assert.match(document.body.textContent ?? "", /No tabular rows found/));
 	assert.equal(document.querySelectorAll("table, [aria-sort]").length, 0);
@@ -462,7 +501,7 @@ it("shows the empty CSV state without sortable headers or paging", async () => {
 });
 
 for (const format of ["CSV", "XLSX"] as const) {
-	it(`limits large ${format} grids and resets the row limit when changing or clearing the filter`, async () => {
+	it(`limits large ${format} grids and resets the row limit when changing or clearing the filter`, async (test) => {
 		const values = Array.from({ length: 620 }, (_, i) => [i < 600 ? "Keep" : "Skip", i + 1]);
 		const workbook = XLSX.utils.book_new();
 		const large = XLSX.utils.sheet_add_aoa(XLSX.utils.aoa_to_sheet([]), values, { origin: "C4" });
@@ -478,7 +517,7 @@ for (const format of ["CSV", "XLSX"] as const) {
 						"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 					);
 		const Grid = format === "CSV" ? OfficeGridViewer : OfficeSpreadsheetViewer;
-		page = await pageStandIns(
+		const page = await fixturePage(
 			{
 				tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 				serve: [PI_KEYS],
@@ -488,6 +527,7 @@ for (const format of ["CSV", "XLSX"] as const) {
 			},
 			context,
 		);
+		test.after(() => page.close(context));
 		page.render(<Grid file={file} onStatus={NOOP} />);
 		const countRows = () => document.querySelectorAll("tbody tr").length;
 		const countCopyRows = () => document.querySelectorAll("tbody[data-selectable] tr").length;
@@ -535,7 +575,7 @@ for (const format of ["CSV", "XLSX"] as const) {
 	});
 }
 
-it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserves bounded PPTX navigation", async () => {
+it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserves bounded PPTX navigation", async (test) => {
 	const cleanDocx = generateDocxBytes({
 		title: "Security Audit",
 		markdown: "# Security Audit\n\nVerified ShadowRoot isolation and search term alpha.",
@@ -584,7 +624,7 @@ it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserv
 	let docStatus: ViewerStatus = { kind: "loading" };
 	let pptxStatus: ViewerStatus = { kind: "loading" };
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
 			serve: [PI_KEYS],
@@ -594,8 +634,11 @@ it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserv
 		},
 		context,
 	);
+	test.after(() => page.close(context));
+	// Exercise the presentation's text fallback without a 2D context. The resize case uses the real canvas.
+	test.mock.method(HTMLCanvasElement.prototype, "getContext", () => null);
 	page.render(
-		<div>
+		<div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
 			<OfficeDocumentViewer
 				file={docxFile}
 				onStatus={(next) => {
@@ -664,9 +707,10 @@ it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserv
 	for (let i = 0; i < 10; i += 1) await page.user.click(doc.getByRole("button", { name: "Zoom out" }));
 	assert.equal(zoomBox?.style.zoom, "0.35");
 
-	// PPTX outline navigation in headless DOM.
+	// PPTX outline navigation.
 	const deck = within(document.querySelector('[data-office-viewer="presentation"]')!);
 	const outline = document.querySelector("[data-office-pptx-outline]");
+	assert.ok(outline);
 	const prev = deck.getByRole<HTMLButtonElement>("button", { name: "Previous slide" });
 	const next = deck.getByRole<HTMLButtonElement>("button", { name: "Next slide" });
 	const number = deck.getByRole<HTMLInputElement>("spinbutton", { name: "Slide number" });
@@ -705,7 +749,7 @@ it("keeps DOCX toggles and text matches in the sanitized shadow tree and preserv
 	assert.deepEqual(page.errors, []);
 });
 
-it("displays refusal state in OfficeSidePane when machine Files access is denied", async () => {
+it("displays refusal state in OfficeSidePane when machine Files access is denied", async (test) => {
 	const encodedSpot = encodeOfficeShowSpot({ machine: testMachine, path: "/restricted/secret.csv" });
 
 	function DeniedPaneHarness() {
@@ -713,7 +757,7 @@ it("displays refusal state in OfficeSidePane when machine Files access is denied
 		return <OfficeSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />;
 	}
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -742,18 +786,19 @@ it("displays refusal state in OfficeSidePane when machine Files access is denied
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(<DeniedPaneHarness />);
 
 	await waitFor(() => {
 		assert.ok(document.querySelector("[data-things-not-available]"));
 		assert.equal(document.querySelectorAll("[data-office-side-file], [data-selectable]").length, 0);
-		assert.equal(page?.screen.queryByRole("button", { name: "Send to Agent" }), null);
+		assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 	});
 
 	assert.deepEqual(page.errors, []);
 });
 
-it("shares a TSV file and local selection coordinates without including cell values", async () => {
+it("shares a TSV file and local selection coordinates without including cell values", async (test) => {
 	const encodedSpot = encodeOfficeShowSpot({ machine: testMachine, path: "/workspace/team.tsv" });
 	const homeFolder = "/workspace" as FolderPath;
 
@@ -762,7 +807,7 @@ it("shares a TSV file and local selection coordinates without including cell val
 		return <OfficeSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />;
 	}
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -809,7 +854,9 @@ it("shares a TSV file and local selection coordinates without including cell val
 										text: "Name\tRole\nGrace\tCompiler\n",
 										size: 25,
 									}),
-									download: async () => ({ url: "" }),
+									download: async () => ({
+										url: toDataUrl(strToU8("Name\tRole\nGrace\tCompiler\n"), "text/tab-separated-values"),
+									}),
 									page: async () => ({ url: "" }),
 									upload: async () => ({ url: "" }),
 									attach: async ({ name }) => ({ url: "", path: `/workspace/${name}` }),
@@ -827,6 +874,7 @@ it("shares a TSV file and local selection coordinates without including cell val
 		},
 		context,
 	);
+	test.after(() => page.close(context));
 	page.render(<AllowedPaneHarness />);
 
 	await waitFor(() => {
@@ -845,7 +893,7 @@ it("shares a TSV file and local selection coordinates without including cell val
 	range.setEnd(compiler, 4);
 	selection.removeAllRanges();
 	selection.addRange(range);
-	assert.equal(selection.toString(), "GraceComp");
+	assert.equal(selection.toString(), "Grace\tComp");
 	await page.user.click(send);
 	await page.screen.findByRole("dialog", { name: "Send to Agent" });
 	const reference = `File: /workspace/team.tsv\nMachine: ${testMachine}`;
@@ -877,7 +925,7 @@ it("closes both Office route forms for the exact path", async () => {
 	const { tabs, closed } = tabArea(sidePaneId(part, similar), selectedIds);
 
 	let emit: ((value: { id: number; target: string }) => void) | undefined;
-	const closePage = await pageStandIns(
+	const closePage = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -908,13 +956,19 @@ it("closes both Office route forms for the exact path", async () => {
 	);
 	try {
 		closePage.render(
-			<TabNameReporters part={part} pieces={[similar, selected, encoded]} session={testSession} tabs={tabs} />,
+			<>
+				<TabNameReporters part={part} pieces={[similar, selected, encoded]} session={testSession} tabs={tabs} />
+				<CloseReady contract={OfficePaneClose} session={testSession} />
+			</>,
 		);
-		await waitFor(() => {
-			assert.ok(emit);
-			if (closed.length === 0) emit({ id: 1, target });
-			assert.deepEqual(closed, [selectedIds]);
-		});
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-close-ready]")?.getAttribute("data-close-ready"), testSession),
+		);
+		assert.ok(emit);
+		assert.deepEqual(closed, []);
+		emit({ id: 1, target });
+		await waitFor(() => assert.equal(closed.length, 1));
+		assert.deepEqual(closed, [selectedIds]);
 		assert.deepEqual(closePage.errors, []);
 	} finally {
 		await closePage.close(context);

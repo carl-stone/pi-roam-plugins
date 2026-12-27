@@ -3,12 +3,13 @@ import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { useCommandKeys, useHeld, useHostedRoute } from "@earendil-works/pi-roam/v1/web";
 import { waitFor, within } from "@testing-library/dom";
 import { closePage, closeTabFixture } from "../../../shared/pane-close/test/close-request.tsx";
 import { TestSessionTabsProvider } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type StandIn, standInValue } from "../../../shared/test/component.ts";
+import { writePreference } from "../../../shared/test/preferences.node.ts";
 import { TimingPane, timingPaneRoute } from "../contract.web.ts";
 import { SessionTiming, type TimingPage, type TimingTurn } from "../own.ts";
 import web, { CloseTimingCommand, TimingSidePane } from "../web.tsx";
@@ -61,13 +62,16 @@ it("uses each Timing session's initial counter as a baseline, then closes matchi
 				{ admit: () => constant(allow({ granted: ["read"] })) },
 			),
 	});
-	const page = await closePage(
-		[session, otherSession],
-		{ name: "rcarmo.powertoys", facet: web },
-		[serve(session, primarySeq), serve(otherSession, otherSeq)],
-		CloseTimingCommand.id,
-	);
+	const page = await closePage([session, otherSession], { name: "rcarmo.powertoys", facet: web }, [
+		serve(session, primarySeq),
+		serve(otherSession, otherSeq),
+	]);
 	try {
+		// The native commands facet follows real key rules. Bind the shortcut for this case's person.
+		await writePreference({ person: page.person, name: page.name }, "pi.commands.keys", {
+			version: 1,
+			value: { [CloseTimingCommand.id]: { add: ["alt+shift+q"] } },
+		});
 		const render = (id: SessionId, area: typeof local) =>
 			page.render(
 				<TestSessionTabsProvider value={area.tabs}>

@@ -549,7 +549,7 @@ export function DreamConnectedSettings({
 		}
 	};
 
-	const storageDirty = status !== null && notesDir.trim() !== status.notesDir;
+	const storageDirty = status !== null && (status.storageNeedsReview || notesDir.trim() !== status.notesDir);
 	const promptDirty = status !== null && dreamPrompt.trim() !== status.synthesizer.prompt;
 	const promptDiffersFromDefault = dreamPrompt.trim() !== DEFAULT_DREAM_PROMPT;
 
@@ -577,7 +577,7 @@ export function DreamConnectedSettings({
 						<Button
 							className={styles.quiet}
 							density="compact"
-							disabled={busy}
+							disabled={busy || status?.storageNeedsReview}
 							hierarchy="tertiary"
 							onClick={() => void handleRebuild()}
 						>
@@ -585,7 +585,12 @@ export function DreamConnectedSettings({
 						</Button>
 					</span>
 					<span data-dream-run="" style={{ display: "contents" }}>
-						<Button density="compact" disabled={busy} hierarchy="secondary" onClick={() => void handleRunDream()}>
+						<Button
+							density="compact"
+							disabled={busy || status?.storageNeedsReview}
+							hierarchy="secondary"
+							onClick={() => void handleRunDream()}
+						>
 							{t("runDreamButton")}
 						</Button>
 					</span>
@@ -598,7 +603,7 @@ export function DreamConnectedSettings({
 				</p>
 			) : null}
 
-			<ErrorLine text={error} />
+			<ErrorLine text={error ?? (status?.storageNeedsReview ? t("storageNeedsReview") : undefined)} />
 
 			{status ? (
 				<>

@@ -43,7 +43,7 @@ import { MeModalRoute } from "@earendil-works/pi-roam/v1/web/chrome";
 import { SessionHere } from "@earendil-works/pi-roam/v1/web/coding";
 import { openModalRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { preferenceSection, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { ModelChoices, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
+import { ModelChoices, ModelCommands, ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { markOf } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	type SessionPart,
@@ -56,6 +56,7 @@ import {
 	ComposerResizePreference,
 	FocusTitlePreference,
 	HideInvitePreference,
+	HorizontalTerminalTabsPreference,
 	LinkPreviewsPreference,
 	LocalImagesPreference,
 	PaneControlsPreference,
@@ -69,6 +70,7 @@ import { PowertoysIcon } from "./icon.tsx";
 import { LinkPreviews } from "./link-previews.tsx";
 import { messages } from "./messages.ts";
 import { SystemMetersDockController } from "./meters-dock.tsx";
+import { PowertoysModelCommands } from "./model-commands.tsx";
 import { ModelAllowlistSection, PowertoysModelChoices, PowertoysModelPicker } from "./model-picker.tsx";
 import { mountPaneControlsController } from "./pane-controls.ts";
 import { powertoysPlugin } from "./plugin.ts";
@@ -174,6 +176,7 @@ export default defineFacet((host, self) => {
 		componentOf(SessionHere, PowertoysSessionHere, { replaces: true }),
 		componentOf(ModelPicker, PowertoysModelPicker, { replaces: true }),
 		componentOf(ModelChoices, PowertoysModelChoices, { replaces: true }),
+		componentOf(ModelCommands, PowertoysModelCommands, { replaces: true }),
 	]);
 	pageHold(self, PowertoysPageHold);
 	for (const each of [
@@ -208,6 +211,17 @@ export function PowertoysHold({ onTimingMenuChange }: { readonly onTimingMenuCha
 	const subRailHold = useHeld(MyPreferences, isOwner ? { key: SUBSCRIPTIONS_RAIL_PREF_KEY } : undefined, CURRENT);
 	const paneControlsHold = useHeld(MyPreferences, { key: PaneControlsPreference.name }, CURRENT);
 	const termDropHold = useHeld(MyPreferences, { key: TerminalDropPastePreference.name }, CURRENT);
+
+	const horizontalTabs = useHeld(MyPreferences, { key: HorizontalTerminalTabsPreference.name }, CURRENT);
+	const horizontalTabsEnabled =
+		horizontalTabs.kind === "ready" &&
+		readPreferenceValue(HorizontalTerminalTabsPreference, horizontalTabs.held.data.current);
+	useLayoutEffect(() => {
+		if (!horizontalTabsEnabled) return;
+		const root = document.documentElement;
+		root.setAttribute("data-powertoys-horizontal-terminal-tabs", "");
+		return () => root.removeAttribute("data-powertoys-horizontal-terminal-tabs");
+	}, [horizontalTabsEnabled]);
 
 	const timingPaneEnabled =
 		timingPaneHold.kind === "ready"
@@ -515,6 +529,9 @@ function PowertoysPreferenceSection() {
 	const [paneControlsEnabled, setPaneControlsEnabled] = usePreference(PaneControlsPreference);
 	const [termDropEnabled, setTermDropEnabled] = usePreference(TerminalDropPastePreference);
 
+	const [horizontalTabs, setHorizontalTabs] = usePreference(HorizontalTerminalTabsPreference);
+	const horizontalTabsAction = useAction();
+
 	const timingPaneAction = useAction();
 	const systemMetersAction = useAction();
 	const resizeAction = useAction();
@@ -532,7 +549,8 @@ function PowertoysPreferenceSection() {
 		hideInviteAction.error ??
 		focusTitleAction.error ??
 		paneControlsAction.error ??
-		termDropAction.error;
+		termDropAction.error ??
+		horizontalTabsAction.error;
 	return (
 		<Stack
 			data-powertoys-settings=""
@@ -614,6 +632,14 @@ function PowertoysPreferenceSection() {
 					disabled={termDropAction.pending}
 					label={t("terminalDropPasteLabel")}
 					onChange={(next) => void termDropAction.run((ctx) => setTermDropEnabled(next, ctx))}
+				/>
+				<CheckRow
+					checked={horizontalTabs}
+					data={{ "data-powertoys-horizontal-terminal-tabs-checkbox": "" }}
+					description={t("horizontalTerminalTabsDescription")}
+					disabled={horizontalTabsAction.pending}
+					label={t("horizontalTerminalTabsLabel")}
+					onChange={(next) => void horizontalTabsAction.run((ctx) => setHorizontalTabs(next, ctx))}
 				/>
 			</RowList>
 			<ErrorLine text={activeError} />

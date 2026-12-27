@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.11] - 2026-12-26
+
+- Add an agent guide for `rcarmo.office:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.1.10] - 2026-12-26
+
+- Cap Code Mode reads and viewer downloads at 32 MiB. Read Office packages from verified entries, with expanded limits per entry and per package.
+- Check spreadsheet formats and limit worksheet ranges, merges, ODS repeats and CSV/TSV grids before building tables.
+- Refuse worker writes through target symlinks or directory links that redirect a path outside the working folder.
+
 ## [0.1.9] - 2026-12-26
 
 - Show progress while opening a document in the Office pane.

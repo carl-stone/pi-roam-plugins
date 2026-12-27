@@ -9,8 +9,9 @@ Dream collects excerpts from agent replies in a daily Markdown journal. Open **+
 The pane and consolidation settings require Pi owner access. Agents in all sessions can search the same notes directory.
 
 1. Open **Your settings → Your preferences → Dream** or run **Open dream settings…** from the command palette. The default **Notes directory** is `dream/notes` under Pi Roam’s data directory. To use existing notes, change the directory (it must stay inside the `dream/` folder under Pi Roam’s data directory) and select **Save storage**.
-2. In **+ → Dream**, enter words such as `tile cache` and select **Search**. Dream matches word prefixes and returns passages containing all the terms, with a file name, line range and revision. Switch between **Markdown** (compact `h4`–`h6` headings) and **Plaintext** to inspect the text.
-3. Matching files that changed or disappeared since indexing are omitted from search results; reading a specific chunk still fails closed with `source_stale`. Choose **Rebuild index** in preferences to refresh. Rebuilding reads the Markdown files without writing a journal entry.
+2. If Dream pauses an old location, it does not move your files. Review the proposed managed directory or copy only the notes you want Dream to index into a directory under `dream/`, then choose **Save storage**. Keep the Pi data directory writable only by trusted local accounts.
+3. In **+ → Dream**, enter words such as `tile cache` and select **Search**. Dream matches word prefixes and returns passages containing all the terms, with a file name, line range and revision. Switch between **Markdown** (compact `h4`–`h6` headings) and **Plaintext** to inspect the text.
+4. Matching files that changed or disappeared since indexing are omitted from search results; reading a specific chunk still fails closed with `source_stale`. Choose **Rebuild index** in preferences to refresh. Rebuilding reads the Markdown files without writing a journal entry.
 
 To share a result, choose one passage under **Note excerpt to send** and open **Send to Agent**. Review the excerpt and revision citation before sending to the conversation beside the pane. Other results and the consolidation history are not included.
 
@@ -22,7 +23,7 @@ After each response, the session worker records up to 600 characters of assistan
 
 - **Nightly AutoDream consolidation** is on by default and requires Scheduler (`rcarmo.scheduler`). It skips the run if there are no new signals in the past 24 hours. Turning it off stops scheduled entries. The worker still records signals.
 - Scheduler runs the job at 03:00 in the server’s time zone (`0 3 * * *`); the schedule is fixed.
-- **Consolidate now** uses the past seven days, including previously processed signals. Each click appends an entry, even if there is no activity.
+- **Consolidate now** uses the past seven days, including previously processed signals. It can append an entry even without activity. Overlapping requests share one run. Dream caps manual attempts at 12 per UTC day, including failed attempts after admission.
 
 To have a model write the entry, turn on **Synthesize consolidations with a model** (off by default), choose a provider and model, and edit or reset the **Consolidation prompt**. Dream sends the digest to that provider through `pi.providers` only when there is activity to summarise. If the model returns no summary, Dream uses the digest itself.
 

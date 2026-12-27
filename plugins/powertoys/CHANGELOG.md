@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.20] - 2026-12-26
+
+- Add **Use horizontal terminal tabs** to put the windows above the output in Terminals and Ghostty. The native Terminals switcher stays on phones.
+
+## [0.7.19] - 2026-12-26
+
+- Keep saved models visible in the allowlist when their provider is unavailable on Pi Roam 1.12.
+
+## [0.7.18] - 2026-12-26
+
+- Add an agent guide for `rcarmo.powertoys:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.7.17] - 2026-12-26
+
+- Apply the active model allowlist in **Change model…** and the session defaults model menu. If none of your allowlisted models are offered, choose **Show all workspace models** to see the rest for that menu opening.
+
 ## [0.7.16] - 2026-12-26
 
 - Show progress while loading the Session timing pane, including older entries.

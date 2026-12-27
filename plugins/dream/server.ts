@@ -120,7 +120,8 @@ export default defineFacet((host, self) => {
 		run: async (nowMs) => {
 			if (!activeDataDir) return;
 			const s = ensureStore(activeDataDir);
-			if (!s.status().autoDreamEnabled) return;
+			const status = s.status();
+			if (!status.autoDreamEnabled || status.storageNeedsReview) return;
 			await s.runDream({ days: 1, force: false, trigger: "scheduled", nowMs });
 			bumpRevision();
 		},
@@ -229,7 +230,10 @@ export default defineFacet((host, self) => {
 				},
 				rebuildIndex: async (_args, ctx) => {
 					requireOwner(ctx);
-					openStore().rebuildIndex();
+					const s = openStore();
+					if (s.status().storageNeedsReview)
+						throw invalid("args", "Confirm a managed notes directory in Dream preferences before indexing");
+					s.rebuildIndex();
 					bumpRevision();
 					return readServiceStatus(ctx);
 				},
@@ -263,13 +267,13 @@ export default defineFacet((host, self) => {
 					openStore().recordSignal(session, excerpt, Date.now());
 					return { recorded: true as const };
 				},
-				runDream: async ({ days, force, trigger }, ctx) => {
+				runDream: async ({ days, force }, ctx) => {
 					requireOwner(ctx);
 					const s = openStore();
 					const out = await s.runDream({
 						...(days !== undefined ? { days } : {}),
 						...(force !== undefined ? { force } : {}),
-						...(trigger !== undefined ? { trigger } : {}),
+						trigger: "manual",
 					});
 					bumpRevision();
 					return { run: out.run, status: await readServiceStatus(ctx) };

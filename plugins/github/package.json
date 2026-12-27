@@ -1,9 +1,12 @@
 {
 	"name": "@rcarmo/pi-roam-plugin-github",
-	"version": "0.1.4",
+	"version": "0.1.6",
 	"description": "Track open issues and pull requests updated in the last 24 hours and compare 30 days of GitHub repository activity.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/github/",
 	"exports": {
 		"./contract": "./contract.ts",

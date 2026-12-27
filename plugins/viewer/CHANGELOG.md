@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.12] - 2026-12-26
+
+- Add an agent guide for `rcarmo.viewer:agent-guide` in Pi Roam’s built-in Docs.
+
+## [0.1.11] - 2026-12-26
+
+- Paths and suggestions in the workspace picker use a monospace font again.
+
+## [0.1.10] - 2026-12-26
+
+- The workspace file picker uses the same compact search field and **Open** button as Editor. Keyboard navigation keeps the selected match in view.
+
+## [0.1.9] - 2026-12-26
+
+- Restrict HTML scene relative assets to an extension allowlist and refuse dotfiles and secret-looking names, including through symlinks.
+
 ## [0.1.8] - 2026-12-26
 
 - Show progress while loading a preview. Waiting for a file that has not been created stays a separate state.

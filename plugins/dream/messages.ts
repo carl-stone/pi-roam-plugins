@@ -30,6 +30,8 @@ export const messages = dreamPlugin.messages({
 		resetPromptButton: "Reset default prompt",
 		storageHeading: "Notes storage",
 		notesDirLabel: "Notes directory",
+		storageNeedsReview:
+			"Dream paused because the saved notes directory is outside managed storage or is unavailable. Files were not moved. Review and save the notes directory to resume.",
 		saveStorageButton: "Save storage",
 		autoDreamLabel: "Nightly AutoDream consolidation",
 		autoDreamDescription:

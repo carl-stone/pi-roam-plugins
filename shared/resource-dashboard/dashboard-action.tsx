@@ -6,7 +6,10 @@ export function DashboardAction({
 	label,
 	children,
 	...props
-}: Pick<ComponentProps<typeof IconButton>, "children" | "onClick" | "disabled" | "aria-expanded" | "aria-controls"> & {
+}: Pick<
+	ComponentProps<typeof IconButton>,
+	"children" | "onClick" | "disabled" | "focusableWhenDisabled" | "aria-expanded" | "aria-controls"
+> & {
 	label: string;
 }) {
 	return (

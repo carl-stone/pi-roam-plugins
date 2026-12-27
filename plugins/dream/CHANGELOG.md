@@ -1,8 +1,14 @@
 # Changelog
 
+## [0.2.10] - 2026-12-27
+
+- Require Pi ownership to change storage, rebuild the index or start a consolidation. Workers can record only their own session signals.
+- Keep Dream notes in managed storage and refuse symlinked notes. An old directory that cannot be used pauses indexing and consolidation without moving any files.
+- Coalesce overlapping consolidation requests and budget manual attempts before synthesis. Bound index scans and skip stale search hits. The nightly schedule remains fixed at 03:00.
+
 ## [0.2.9] - 2026-12-26
 
-- Owner-only configure/rebuild/consolidate; workers record only their own session signals with server timestamps, and the notes directory is confined inside the plugin data folder. Concurrent consolidations coalesce, manual runs are capped per day, index rebuilds skip oversized/unreadable files, stale search hits are filtered, and the dead schedule-cron setting is removed (nightly 03:00 is fixed).
+- Add an agent guide for `rcarmo.dream:agent-guide` in Pi Roam’s built-in Docs.
 
 ## [0.2.8] - 2026-12-26
 

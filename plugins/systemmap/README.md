@@ -99,11 +99,13 @@ return [{
 2. Review the code, URL and file path before choosing **Test**. The test reads the sources and previews the updates without changing the map.
 3. Choose **Enable** and confirm. The first run is due one interval later. Choose **Reload** to check the latest result or **Disable** to stop future runs.
 
+Scripts on the same map run one at a time. If the map changes before a scheduled result can be saved, Pi keeps the edit and retries the script when a slot is free. A busy map does not delay eligible scripts on other maps.
+
 ### Choose what a script can read and publish
 
 Each run receives `now` (milliseconds since the Unix epoch), `charts` (current charts by card ID), `api` (parsed JSON) and `file` (UTF-8 text). Pi reads each configured source once, up to 64 KiB per source. An unconfigured source has the value `null`.
 
-- For HTTPS, Pi sends a GET request with a five-second timeout and refuses redirects. If the endpoint requires authentication, enter a read-only token in the **Bearer token** field. Keep it out of the URL, script and chat. Pi stores the token in the vault and sends it only to that endpoint. Changing the URL removes the saved token.
+- For HTTPS, Pi sends a GET request with a five-second timeout and refuses redirects. The endpoint must be a public host: private, loopback, link-local, single-label and local-network names are refused, and Pi connects only to a checked public address. Use a workspace file for local data. If the endpoint requires authentication, enter a read-only token in the **Bearer token** field. Keep it out of the URL, script and chat. Pi stores the token in the vault and sends it only to that endpoint. Changing the URL removes the saved token.
 - For a file, use a relative path in the session’s single local Linux workspace folder. You need **Use** access to **This device**. Pi refuses hidden entries, links and paths outside the folder. If the folder changes, review the path and save again.
 
 The JavaScript runs in a fresh sandbox with an 8 MiB heap and a one-second deadline. It cannot issue requests, browse files or call tools. Pi stores scripts and source settings separately from the map’s JSON and excludes them from SVG exports and mentions.
@@ -149,7 +151,7 @@ return await sources({ map, revision, set: {
 } });
 ```
 
-To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. Changing or removing the original endpoint breaks the link. An agent cannot redirect a saved token or edit a running script.
+To reuse a bearer token, set `tokenFrom` to the name of a script on the same map with its own saved token. Omit `url` on a new script to inherit that endpoint. Pi checks for an exact URL match on every run. The owner cannot remove that script, clear its token or move it to another endpoint while scripts in the same session use that binding; remove or repoint them first. Rotation on the same endpoint is allowed. A result from the old token is discarded if the binding changes before it can be saved or previewed. An agent cannot redirect a saved token or edit a running script.
 
 ## Installation
 

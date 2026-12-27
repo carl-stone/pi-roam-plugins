@@ -30,7 +30,7 @@ The cache survives restarts. Successful entries expire after 30 days and failed 
 
 Under **Active model allowlist**, search **Available models**. Double-click a model to move it to **Allowed models**. To move all the search results, choose **Select visible** and use the arrow. You can save up to 512 models.
 
-With **Filter model picker with active model allowlist** on, the picker shows only matching models when you start a session or change models. Existing sessions and subagents keep their selected models. If none of your choices are available in a workspace, **Show all workspace models** bypasses the filter once. Clear the list or turn the filter off to see all available models again.
+With **Filter model picker with active model allowlist** on, the picker, **Change model…** and the session defaults model menu show only matching models. Existing sessions and subagents keep their selected models. If the workspace offers models but none match your list, choose **Show all workspace models** to see them until the menu closes. Clear the list or turn the filter off to see all workspace models every time. The allowlist is a personal display preference; it does not change model access.
 
 ## Monitor the Pi server
 
@@ -100,6 +100,8 @@ Double-click the handle to restore automatic sizing. With the handle focused, us
 - **Update browser title with current focus** puts the session name and focused pane in the browser tab. It also shows the parent project where applicable, the active view or dialog and the turn status: `⟳` working, `●` needs attention or `!` failed. Turn it off to restore Pi Roam’s title.
 
 ## Drop files or paste images into a terminal
+
+Turn on **Use horizontal terminal tabs** to put the window list above the terminal in both the built-in **Terminals** pane and **Ghostty**. The built-in pane keeps its compact switcher on phones.
 
 Turn on **Enable file drop and clipboard image paste in terminals**. Drop files or paste an image into a connected session terminal. PowerToys saves the files in the session’s uploads folder and inserts paths quoted for a POSIX shell or PowerShell. You can check the command before pressing `Enter`.
 

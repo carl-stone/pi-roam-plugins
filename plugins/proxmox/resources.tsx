@@ -4,6 +4,7 @@ import { type Access, ErrorLine, useAction, useMessages } from "@earendil-works/
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useState } from "react";
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
+import { formatBinaryBytes, formatByteRate, formatRamBytes } from "../../shared/resource-dashboard/byte-readings.ts";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
 import type { ResourceReference } from "../../shared/resource-dashboard/resource-send.tsx";
@@ -21,22 +22,7 @@ import {
 import { buildHistory, fraction, GUEST_KEYS, HEIGHT, NODE_KEYS, WIDTH } from "./history.ts";
 import styles from "./proxmox.module.css";
 
-const intFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
-
-const rateFmt = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
 const ratioFmt = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
-
-function formatBytesCompact(bytes: number | null): string {
-	if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "–";
-	const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-	let val = bytes;
-	let idx = 0;
-	while (val >= 1024 && idx < units.length - 1) {
-		val /= 1024;
-		idx += 1;
-	}
-	return `${val >= 100 || idx === 0 ? intFmt.format(val) : val.toFixed(1)} ${units[idx]}`;
-}
 
 function formatUptime(seconds: number | null): string {
 	if (seconds === null || seconds <= 0) return "–";
@@ -221,27 +207,33 @@ function ResourceHistory({ access, node, timeframe, refresh, guest }: HistoryPro
 			.replace("T", " ");
 	const step = data.step % 60 === 0 ? `${data.step / 60} min` : `${data.step} s`;
 	const row = (line: (typeof data.usage)[number]) => {
-		// Keep the paired rates on one scale, with units in the heading instead of each cell.
-		const power = Math.min(3, Math.floor(Math.log2(line.max) / 10));
-		const unit = ["B", "KiB", "MiB", "GiB"][power];
-		const divisor = 1024 ** power;
-		const scaleLabel = line.label === "diskRead" ? t("diskRate") : line.label === "netIn" ? t("networkRate") : null;
-		const format = (value: number | null) =>
-			value === null ? "–" : line.rate ? rateFmt.format(value / divisor) : ratioFmt.format(value);
-		const spoken = (value: number | null) => (line.rate ? `${format(value)} ${unit}/s` : format(value));
+		// Format each reading independently; the plotted scale still uses raw bytes or bytes per second.
+		const bytes = line.unit === "bytes";
+		const scaleLabel = bytes
+			? t(line.label)
+			: line.label === "diskRead"
+				? t("diskRate")
+				: line.label === "netIn"
+					? t("networkRate")
+					: null;
+		const format = bytes
+			? line.label === "ram"
+				? formatRamBytes
+				: formatBinaryBytes
+			: line.unit === "bytesPerSecond"
+				? formatByteRate
+				: (value: number | null) => (value === null ? "–" : ratioFmt.format(value));
 		const accessible = line.path
-			? t("chartReading", t(line.label), spoken(line.mean), spoken(line.peak))
+			? t("chartReading", t(line.label), format(line.mean), format(line.peak))
 			: t("chartMissing", t(line.label));
 		return (
 			<div key={line.label} className={styles.series} data-proxmox-series={line.label}>
-				{scaleLabel ? (
-					<span className={styles.rateLabel}>
-						{t("historyScaleRate", scaleLabel, `${rateFmt.format(line.max / divisor)} ${unit}/s`)}
-					</span>
+				{scaleLabel && (!bytes || line.max > 1) ? (
+					<span className={styles.rateLabel}>{t("historyScaleValue", scaleLabel, format(line.max))}</span>
 				) : null}
 				<span>{t(line.label)}</span>
 				{line.path ? (
-					<HistoryInspector line={line} times={data.times} format={spoken} summary={accessible} />
+					<HistoryInspector line={line} times={data.times} format={format} summary={accessible} />
 				) : (
 					<span role="img" aria-label={accessible}>
 						–
@@ -344,8 +336,8 @@ export function Resources({
 		matchCount: (matches: string, total: string) => t("matches", matches, total),
 		loading: t("loading"),
 	});
-	const capacity = (used: number | null, max: number | null) =>
-		`${formatBytesCompact(used)} / ${formatBytesCompact(max)}`;
+	const capacity = (used: number | null, max: number | null, format = formatBinaryBytes) =>
+		`${format(used)} / ${format(max)}`;
 	const cpu = (n: ProxmoxNodeSummary | ProxmoxGuestSummary) =>
 		`${t("cpu")} ${n.cpuRatio === null ? "–" : ratioFmt.format(n.cpuRatio)}`;
 	const history = (node: string, guest?: ProxmoxGuestSummary) => (
@@ -384,7 +376,7 @@ export function Resources({
 						<div className={styles.itemMeta}>
 							<span>{cpu(n)}</span>
 							<span>
-								{t("ram")} {capacity(n.memBytes, n.maxMemBytes)}
+								{t("ram")} {capacity(n.memBytes, n.maxMemBytes, formatRamBytes)}
 							</span>
 							<span>
 								{t("rootDisk")} {capacity(n.diskBytes, n.maxDiskBytes)}
@@ -446,7 +438,7 @@ export function Resources({
 							<div className={styles.itemMeta}>
 								<span>{cpu(g)}</span>
 								<span>
-									{t("ram")} {capacity(g.memBytes, g.maxMemBytes)}
+									{t("ram")} {capacity(g.memBytes, g.maxMemBytes, formatRamBytes)}
 								</span>
 							</div>
 							<div className={styles.itemHead}>
@@ -468,7 +460,7 @@ export function Resources({
 									<div className={styles.itemMeta}>
 										{g.maxCpu ? <span>{t("cores", String(g.maxCpu))}</span> : null}
 										<span>
-											{t("diskCapacity")} {formatBytesCompact(g.maxDiskBytes)}
+											{t("diskCapacity")} {formatBinaryBytes(g.maxDiskBytes)}
 										</span>
 										{windowPicker}
 									</div>

@@ -1,21 +1,23 @@
+// The shared Send to Agent control in Chromium, without a real conversation worker.
+
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as ctx, PluginError, type Static } from "@earendil-works/pi-roam/v1";
 import { AgentConversation, type Send } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHeld } from "@earendil-works/pi-roam/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { SendToAgent } from "../../../shared/send-to-agent/send-to-agent.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { fixturePage } from "../../../shared/test/component.ts";
 import { messages } from "../messages.ts";
 
 const session = ids.session("send-tabs");
 const target = { session, conversation: ROOT_CONVERSATION };
 const title = "Send to Agent";
 
-async function setup(test: TestContext, submit?: Parameters<typeof sendStandIn>[1], canSend = true) {
-	const page = await pageStandIns(
+async function setup(t: TestContext, submit?: Parameters<typeof sendStandIn>[1], canSend = true) {
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: ids.workspace("pi"),
@@ -24,19 +26,19 @@ async function setup(test: TestContext, submit?: Parameters<typeof sendStandIn>[
 				children: [{ workspace: session, kind: ids.kind("pi.sessions.session"), name: "Sample" }],
 			},
 			serve: [sendStandIn(session, submit, canSend)],
-			builtIns: ["things", "chrome", "commands", "sessions", "layout"],
+			builtIns: ["things"], // Supplies the real ErrorLine without bringing in the session UI.
 			viewport: PHONE,
 			colorScheme: "dark",
 		},
 		ctx,
 	);
-	test.after(() => page.close(ctx));
+	t.after(() => page.close(ctx));
 	return page;
 }
 
-it("previews one bounded snapshot, sends a follow-up as the person and posts chat without starting a turn", async (test) => {
+it("previews one bounded snapshot, sends a follow-up as the person and posts chat without starting a turn", async (t) => {
 	const calls: Static<typeof Send>[] = [];
-	const page = await setup(test, (args, conversation) => {
+	const page = await setup(t, (args, conversation) => {
 		assert.equal(conversation, ROOT_CONVERSATION);
 		calls.push(args);
 	});
@@ -54,7 +56,7 @@ it("previews one bounded snapshot, sends a follow-up as the person and posts cha
 	await page.user.type(note, "What changed?");
 	fireEvent.keyDown(note, { key: "Enter", ctrlKey: true, isComposing: true });
 	assert.equal(calls.length, 0);
-	fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+	await page.user.keyboard("{Control>}{Enter}{/Control}");
 	await waitFor(() => assert.equal(calls.length, 1));
 	assert.equal(calls[0].to, "agent");
 	assert.equal(calls[0].whenBusy, "followUp");
@@ -72,38 +74,47 @@ it("previews one bounded snapshot, sends a follow-up as the person and posts cha
 	assert.match(String(calls[1].parts[0]), /new readings/);
 });
 
-it("keeps a refused preview and deduplicates retries, including rapid submissions", async (test) => {
+it("keeps a refused preview and deduplicates retries, including rapid submissions", async (t) => {
 	const calls: Static<typeof Send>[] = [];
 	const pending = Promise.withResolvers<void>();
-	const page = await setup(test, async (args) => {
+	const page = await setup(t, async (args) => {
 		calls.push(args);
 		if (calls.length === 1) throw new PluginError("rcarmo.usage.refused", "Refused");
 		await pending.promise;
 	});
 	page.render(<SendToAgent target={target} source="Usage" context="5 totals" t={messages} compact />);
 	await page.user.click(await page.screen.findByRole("button", { name: title }));
-	const note = await page.screen.findByLabelText("Optional note");
+	const note = await page.screen.findByLabelText<HTMLTextAreaElement>("Optional note");
+	await page.loaded();
 	await page.user.type(note, "Retry this");
 	const send = page.screen.getByRole("button", { name: "Send" });
 	await page.user.click(send);
-	await page.screen.findByText(/Refused/);
-	assert.equal((note as HTMLTextAreaElement).value, "Retry this");
-	await page.user.click(send);
-	await waitFor(() => assert.equal(calls.length, 2));
-	assert.equal(calls[1].requestId, calls[0].requestId);
-	fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
-	await page.user.keyboard("{Escape}");
-	await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
-	await page.user.click(page.screen.getByRole("button", { name: title }));
-	await page.screen.findByRole("dialog");
-	pending.resolve();
-	await waitFor(() => assert.equal(calls.length, 2));
+	await waitFor(() => assert.equal(calls.length, 1));
+	assert.match((await page.screen.findByRole("alert")).textContent ?? "", /Refused/);
+	assert.equal(note.value, "Retry this");
+	try {
+		await page.user.click(send);
+		await waitFor(() => {
+			assert.equal(calls.length, 2);
+			assert.equal(send.getAttribute("aria-disabled"), "true");
+		});
+		assert.equal(calls[1].requestId, calls[0].requestId);
+		fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.ok(!page.screen.queryByRole("dialog")));
+		await page.user.click(page.screen.getByRole("button", { name: title }));
+		await page.screen.findByRole("dialog");
+	} finally {
+		pending.resolve();
+	}
+	await page.loaded();
+	assert.equal(calls.length, 2);
 	assert.ok(page.screen.getByRole("dialog"));
 });
 
-it("drops a preview when its source becomes disabled and limits chat to the main conversation", async (test) => {
+it("drops a preview when its source becomes disabled and limits chat to the main conversation", async (t) => {
 	const calls: string[] = [];
-	const page = await setup(test, (_, conversation) => {
+	const page = await setup(t, (_, conversation) => {
 		calls.push(conversation);
 	});
 	const render = (disabled: boolean) =>
@@ -126,13 +137,14 @@ it("drops a preview when its source becomes disabled and limits chat to the main
 	await waitFor(() => assert.ok(!(page.screen.getByRole("button", { name: title }) as HTMLButtonElement).disabled));
 	await page.user.click(page.screen.getByRole("button", { name: title }));
 	await page.screen.findByRole("dialog");
+	await page.loaded();
 	assert.ok(!page.screen.queryByRole("button", { name: "Post to chat" }));
 	await page.user.click(page.screen.getByRole("button", { name: "Send" }));
 	await waitFor(() => assert.deepEqual(calls, ["2"]));
 });
 
-it("does not offer Send to readers or detached views", async (test) => {
-	const page = await setup(test, undefined, false);
+it("does not offer Send to readers or detached views", async (t) => {
+	const page = await setup(t, undefined, false);
 	function Observe() {
 		const access = useHeld(AgentConversation, target, []);
 		return <output>{access.kind}</output>;
@@ -148,9 +160,9 @@ it("does not offer Send to readers or detached views", async (test) => {
 	assert.ok(!page.screen.queryByRole("button", { name: title }));
 });
 
-it("does not reuse a selection or note after cancellation or a conversation switch", async (test) => {
+it("does not reuse a selection or note after cancellation or a conversation switch", async (t) => {
 	const sent: string[] = [];
-	const page = await setup(test, (_, conversation) => {
+	const page = await setup(t, (_, conversation) => {
 		sent.push(conversation);
 	});
 	let selection: string | null = null;

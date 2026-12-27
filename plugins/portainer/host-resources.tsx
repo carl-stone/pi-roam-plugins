@@ -4,6 +4,7 @@ import { type Access, ErrorLine, RowNote, useAction, useMessages } from "@earend
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { MetricCell, MetricGrid } from "../../shared/metric-grid/metric-grid.tsx";
+import { formatBinaryBytes, formatRamBytes } from "../../shared/resource-dashboard/byte-readings.ts";
 import { Freshness } from "../../shared/resource-dashboard/freshness.tsx";
 import { ResourceCard, ResourceSection } from "../../shared/resource-dashboard/resource-section.tsx";
 import type { ResourceReference } from "../../shared/resource-dashboard/resource-send.tsx";
@@ -20,21 +21,8 @@ import {
 import styles from "./portainer.module.css";
 
 export type EndpointUse = Access<typeof EndpointKind.contract, "use">;
-const intFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
 const staleSeconds = 300;
-
-export function formatBytesCompact(bytes: number | null): string {
-	if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return "–";
-	const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-	let val = bytes;
-	let idx = 0;
-	while (val >= 1024 && idx < units.length - 1) {
-		val /= 1024;
-		idx += 1;
-	}
-	return `${val >= 100 || idx === 0 ? intFmt.format(val) : val.toFixed(1)} ${units[idx]}`;
-}
 
 function useSectionLabels(title: string) {
 	const { t } = useMessages(messages);
@@ -117,7 +105,7 @@ export function HostCards({
 							{host.dockerVersion ? <span className={styles.kindPill}>Docker {host.dockerVersion}</span> : null}
 							{host.totalCpu === null ? null : <span>{t("cores", host.totalCpu)}</span>}
 							{host.totalMemBytes === null ? null : (
-								<span>{t("memoryCapacity", formatBytesCompact(host.totalMemBytes))}</span>
+								<span>{t("memoryCapacity", formatRamBytes(host.totalMemBytes))}</span>
 							)}
 						</div>
 						<div className={styles.itemHead}>
@@ -288,7 +276,7 @@ export function HostResources({
 							<span className={styles.itemMeta}>
 								{disk?.unavailableCategories?.includes(category.key)
 									? t("metricUnknown")
-									: formatBytesCompact(category.size)}
+									: formatBinaryBytes(category.size)}
 								{!disk?.unavailableCategories?.includes(category.key) &&
 									reference(t("sendDisk", category.title, host.id))}
 							</span>
@@ -429,13 +417,13 @@ function ContainerStats({
 						/>
 						<MetricCell
 							label={t("memory")}
-							value={formatBytesCompact(stats.memoryBytes)}
-							detail={stats.memoryLimit ? t("memoryLimit", formatBytesCompact(stats.memoryLimit)) : undefined}
+							value={formatRamBytes(stats.memoryBytes)}
+							detail={stats.memoryLimit ? t("memoryLimit", formatRamBytes(stats.memoryLimit)) : undefined}
 						/>
-						<MetricCell label={t("networkIn")} value={formatBytesCompact(stats.netInBytes)} />
-						<MetricCell label={t("networkOut")} value={formatBytesCompact(stats.netOutBytes)} />
-						<MetricCell label={t("blockRead")} value={formatBytesCompact(stats.diskReadBytes)} />
-						<MetricCell label={t("blockWrite")} value={formatBytesCompact(stats.diskWriteBytes)} />
+						<MetricCell label={t("networkIn")} value={formatBinaryBytes(stats.netInBytes)} />
+						<MetricCell label={t("networkOut")} value={formatBinaryBytes(stats.netOutBytes)} />
+						<MetricCell label={t("blockRead")} value={formatBinaryBytes(stats.diskReadBytes)} />
+						<MetricCell label={t("blockWrite")} value={formatBinaryBytes(stats.diskWriteBytes)} />
 					</MetricGrid>
 					<div className={styles.itemHead}>
 						<span className={styles.itemMeta}>{t("counterTotal")}</span>

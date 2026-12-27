@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import type { PageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor, within } from "@testing-library/dom";
 import { sendStandIn } from "../../send-to-agent/test/stand-in.ts";
+import type { FixturePage } from "../../test/component.ts";
 
 /** Confirm a single visible card, never its siblings or the header summary. */
 export function resourceSharing(session: SessionId, conversation: ConversationKey) {
@@ -15,7 +15,7 @@ export function resourceSharing(session: SessionId, conversation: ConversationKe
 			assert.equal(message.parts.length, 1);
 			received.push(JSON.parse(String(message.parts[0]).split("\n")[1]));
 		}),
-		async check(page: PageStandIns, selector: string, source: string, scope: string, item: string, confirm = false) {
+		async check(page: FixturePage, selector: string, source: string, scope: string, item: string, confirm = false) {
 			const count = received.length;
 			const card = document.querySelector<HTMLElement>(selector);
 			assert.ok(card, selector);

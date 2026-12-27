@@ -1,0 +1,23 @@
+[Unit]
+Description=Hydra link to Pi Roam
+Requires=pi-hydra-env.socket
+After=network.target pi-hydra-env.socket
+[Service]
+Type=exec
+User=pi-hydra-link
+Group=pi-hydra-link
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pi-hydra-link
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ExecStart=/usr/local/lib/pi-hydra/current/pi-roam-hydra agent /var/lib/pi-hydra-link 0.0.0.0:0 /run/pi-hydra-env.sock
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

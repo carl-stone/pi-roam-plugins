@@ -1,13 +1,17 @@
+// Portainer dashboard and settings in Chromium, with no Portainer API or worker.
+// catalogue-test: preferences
+
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid, QUERY_MAX } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
+import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import {
 	type MakeState,
 	PageView,
 	ThingPart,
+	useHeld,
 	useHostedRoute,
 	usePageView,
 	useRegistry,
@@ -16,6 +20,7 @@ import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { resourceSharing } from "../../../shared/resource-dashboard/test/reference.ts";
+import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
 	EMPTY_PORTAINER_HEALTH_STATUS,
 	EndpointKind,
@@ -196,13 +201,18 @@ function makeOverview(environmentId = 1): PortainerOverview {
 }
 
 function Page() {
-	return <PageView current page={usePageView()} />;
+	// The real view scrolls inside the shell's sized flex column.
+	return (
+		<main style={{ display: "flex", flexDirection: "column", height: "100dvh", minHeight: 0 }}>
+			<PageView current page={usePageView()} />
+		</main>
+	);
 }
 
 function StandalonePortainerPane() {
 	const route = useHostedRoute(portainerPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "640px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "640px" }}>
 			<PortainerSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -210,11 +220,16 @@ function StandalonePortainerPane() {
 
 function PreferencesProbe() {
 	const Root = useRegistry(PageRoot);
+	const minutes = useHeld(MyPreferences, { key: PortainerRefreshMinutesPreference.name }, ["current"]);
 	const parts = useRegistry(SessionParts);
 	const side = parts?.find((p) => p.slot === "side" && p.part === "rcarmo.portainer.pane");
 	return (
 		<>
 			<span data-portainer-opens={side?.slot === "side" ? side.opens : "none"} hidden />
+			<span
+				data-saved-refresh-minutes={minutes.kind === "ready" ? String(minutes.held.data.current.value) : undefined}
+				hidden
+			/>
 			<span data-portainer-icon-probe="">
 				<PortainerIcon size={16} />
 			</span>
@@ -223,20 +238,7 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("scopes host cards, independent filters and one container stats panel to the selected Docker environment", async () => {
+it("scopes host cards, independent filters and one container stats panel to the selected Docker environment", async (t) => {
 	const summaryCell = standInValue<PortainerEndpointSummary>({
 		...SAMPLE_SUMMARY,
 		status: { ...EMPTY_PORTAINER_HEALTH_STATUS, state: "unknown" },
@@ -270,7 +272,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	const environmentReading = Promise.withResolvers<void>();
 
 	const sharing = resourceSharing(testSession, ROOT_CONVERSATION);
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -367,6 +369,13 @@ it("scopes host cards, independent filters and one container stats panel to the 
 								body: {
 									read: "2026-12-25T18:00:00Z",
 									memory_stats: { usage: 256 * 1024 ** 2, limit: 1024 ** 3 },
+									networks: { eth0: { rx_bytes: 256, tx_bytes: 2 * 1024 ** 3 } },
+									blkio_stats: {
+										io_service_bytes_recursive: [
+											{ op: "Read", value: 4096 },
+											{ op: "Write", value: 3 * 1024 ** 2 },
+										],
+									},
 								},
 							},
 						};
@@ -394,6 +403,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<Page />);
 	const { screen, user } = page;
 	const metrics = () => {
@@ -431,6 +441,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.ok(dashboard.getByText(/Stale · updated/));
 	assert.ok(!dashboard.queryByRole("button", { name: "Open Portainer settings" }));
 	assert.ok(screen.getByText("active", { selector: "[data-portainer-stack] span" }));
+	assert.ok(screen.getByText("34.36 GB RAM"));
 	assert.equal(statsRequests.length, 0);
 
 	const hosts = screen.getByRole<HTMLInputElement>("searchbox", { name: "Filter hosts…" });
@@ -443,7 +454,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.ok(screen.getByText("No matching stacks."));
 	await user.click(screen.getByRole("button", { name: "Collapse Compose stacks" }));
 	const expand = screen.getByRole("button", { name: "Expand Compose stacks" });
-	await user.unhover(expand);
+	await user.mouse.move({ x: 0, y: 0 });
 	await user.hover(expand);
 	assert.equal((await screen.findByRole("tooltip")).textContent, "Expand Compose stacks");
 	await user.click(expand);
@@ -451,7 +462,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	await user.click(screen.getByRole("button", { name: "Clear stack search" }));
 	await user.type(disk, "volumes");
 	assert.equal(document.querySelectorAll("[data-portainer-disk-category]").length, 1);
-	assert.ok(screen.getByText("6.0 GiB"));
+	assert.ok(screen.getByText("6 GiB"));
 	assert.equal(hosts.value, "staging online");
 	await user.click(screen.getByRole("button", { name: "Clear host search" }));
 
@@ -461,7 +472,10 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	const open = screen.getByRole("button", { name: "Show details for uptime-kuma" });
 	open.focus();
 	await user.keyboard("{Enter}");
-	await screen.findByText("256 MiB");
+	await screen.findByText("268.44 MB");
+	const liveStats = within(document.querySelector("[data-portainer-stats]") as HTMLElement);
+	for (const value of ["Limit 1.07 GB", "256 B", "2 GiB", "4 KiB", "3 MiB", "Cumulative since container start"])
+		assert.ok(liveStats.getByText(value));
 	assert.equal(open.getAttribute("aria-expanded"), "true");
 	assert.ok(!screen.queryByText("Stats are available for running containers."));
 	assert.match(statsRequests[0] ?? "", /^\/api\/endpoints\/1\/docker\/containers\/a1b2.*\/stats$/);
@@ -519,14 +533,14 @@ it("scopes host cards, independent filters and one container stats panel to the 
 
 	// Refresh in place. A refusal preserves the old sample and filter; a success reloads only the expanded container.
 	await user.type(search, "kuma");
-	await screen.findByText("256 MiB");
+	await screen.findByText("268.44 MB");
 	const previousStatsRequests = statsRequests.length;
 	const refresh = screen.getByRole("button", { name: "Refresh" });
 	refuseOverview = true;
 	await user.click(refresh);
 	await screen.findByText("Refresh failed");
 	assert.equal(search.value, "kuma");
-	assert.ok(screen.getByText("256 MiB"));
+	assert.ok(screen.getByText("268.44 MB"));
 	assert.equal(statsRequests.length, previousStatsRequests);
 	refuseOverview = false;
 	await user.click(refresh);
@@ -545,7 +559,7 @@ it("scopes host cards, independent filters and one container stats panel to the 
 		await user.keyboard("{ArrowDown}{Enter}");
 		await screen.findByRole("region", { name: `Host: ${longEnvironment}` });
 		assert.ok(!screen.queryByText("uptime-kuma"));
-		assert.ok(!screen.queryByText("256 MiB"));
+		assert.ok(!screen.queryByText("268.44 MB"));
 	} finally {
 		environmentReading.resolve();
 	}
@@ -671,13 +685,13 @@ it("scopes host cards, independent filters and one container stats panel to the 
 	assert.deepEqual(page.errors, []);
 });
 
-it("renders editable EndpointSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async () => {
+it("renders editable EndpointSettings with Edit tick, surfaces refusals, and falls back to read-only with Use alone", async (t) => {
 	const summaryCell = standInValue(SAMPLE_SUMMARY);
 	const configCell = standInValue(SAMPLE_CONFIG);
 	let stagedKeys = 0;
 	let lastConnectionKeyHandle: string | undefined;
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree: {
 				workspace: pi,
@@ -789,6 +803,7 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	page.render(
 		<div>
@@ -869,13 +884,16 @@ it("renders editable EndpointSettings with Edit tick, surfaces refusals, and fal
 	assert.deepEqual(page.errors, []);
 });
 
-it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async () => {
+it("validates Endpoint Make fields, tests the staged key, and wires Your preferences -> Portainer", async (t) => {
+	const lanHelp =
+		"Before saving, Portainer can only test public hosts. Choose Save anyway, then use Test connection in Settings.";
 	let latestMakeState: MakeState<PortainerEndpointInput> | undefined;
 	const firstProbe = Promise.withResolvers<void>();
 	const testTlsChoices: boolean[] = [];
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
+			as: { person: ids.person("owner"), name: "Owner", owner: true },
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
@@ -909,8 +927,8 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 									keyHint: "ptr_••••1234",
 								}),
 								dropKey: async () => ({ dropped: true }),
-								testDraft: async ({ allowInsecureTls }) => {
-									const ok = testTlsChoices.length > 0;
+								testDraft: async ({ baseUrl, allowInsecureTls }) => {
+									const ok = baseUrl !== SAMPLE_CONFIG.baseUrl;
 									testTlsChoices.push(allowInsecureTls ?? false);
 									if (!ok) await firstProbe.promise;
 									return {
@@ -922,7 +940,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 										onlineEnvironmentCount: 0,
 										stackCount: ok ? 1 : 0,
 										containerCount: ok ? 3 : 0,
-										error: ok ? null : "ECONNREFUSED",
+										error: ok ? null : lanHelp,
 									};
 								},
 							}),
@@ -937,6 +955,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 
 	page.render(
 		<PortainerEndpointMake
@@ -986,7 +1005,7 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	} finally {
 		firstProbe.resolve();
 	}
-	await screen.findByText(/Connection test failed — ECONNREFUSED/);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	await user.click(screen.getByRole("button", { name: "Save anyway" }));
 	await waitFor(() => {
@@ -1002,21 +1021,32 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 		}
 	});
 
-	// Changing TLS policy invalidates the accepted draft; retesting makes it ready again.
+	// Changes invalidate Save anyway. A LAN draft still refuses, even with self-signed TLS enabled.
 	await user.click(screen.getByRole("checkbox", { name: "Allow self-signed TLS" }));
 	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
 	assert.ok(!screen.queryByText(/Connection test failed/));
 	await user.click(test);
+	await screen.findByText(`Connection test failed — ${lanHelp}`);
+	await waitFor(() => assert.equal(latestMakeState?.kind, "missing"));
+
+	// The stand-in accepts the ordinary public-host draft.
+	fireEvent.change(urlField, { target: { value: "portainer.example.net" } });
+	await user.click(test);
 	await screen.findByText(/Connected .*Portainer 2\.27\.6/);
 	assert.ok(screen.getByText(/key works, but Portainer returned no Docker environments/));
 	await waitFor(() => assert.ok(latestMakeState?.kind === "ready" && latestMakeState.input.allowInsecureTls === true));
-	assert.deepEqual(testTlsChoices, [false, true]);
+	assert.deepEqual(testTlsChoices, [false, true, true]);
 
 	page.render(<PreferencesProbe />);
 	await waitFor(() => {
 		assert.equal(document.querySelector("[data-portainer-preferences]") !== null, true);
 		assert.equal(document.querySelector("[data-portainer-opens]")?.getAttribute("data-portainer-opens"), "menu");
 		assert.match(document.querySelector("[data-portainer-global-endpoints]")?.textContent ?? "", /Homelab Portainer/);
+		// The input renders the default before the preference connection can accept writes.
+		assert.equal(
+			document.querySelector("[data-saved-refresh-minutes]")?.getAttribute("data-saved-refresh-minutes"),
+			"5",
+		);
 	});
 
 	const minutes = await screen.findByRole<HTMLInputElement>("spinbutton", {
@@ -1024,14 +1054,35 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	});
 	assert.equal(minutes.value, "5");
 	assert.equal(minutes.step, "1");
-	fireEvent.change(minutes, { target: { value: "0" } });
-	fireEvent.blur(minutes);
-	assert.ok(screen.getByText("Enter a whole number from 1 to 60."));
-	fireEvent.change(minutes, { target: { value: "7" } });
+	await user.clear(minutes);
+	await user.keyboard("0{Tab}");
+	await screen.findByText("Enter a whole number from 1 to 60.");
+	assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
 	minutes.focus();
-	await user.keyboard("{Enter}");
-	await waitFor(() => assert.equal(minutes.value, "7"));
-	assert.equal(minutes.hasAttribute("readonly"), false);
+	assert.ok(document.activeElement === minutes);
+	await user.keyboard("{Control>}a{/Control}7");
+	assert.equal(minutes.value, "7");
+	// Loading the page is not a barrier for preference writes. Observe both sides of the save.
+	page.frames.gate('"value":7');
+	try {
+		await user.keyboard("{Enter}");
+		await waitFor(
+			() => {
+				// The gate holds all subsequent calls, not just the preference write.
+				assert.equal(page.frames.held()[0]?.kind, "call", "refresh write sent");
+				assert.equal(minutes.readOnly, true, "refresh write pending");
+			},
+			{ timeout: 5000 },
+		);
+		assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);
+	} finally {
+		page.frames.release();
+	}
+	await waitFor(async () => assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 7));
+	await waitFor(() => {
+		assert.equal(minutes.value, "7");
+		assert.equal(minutes.readOnly, false);
+	});
 	assert.ok(screen.getByRole("combobox", { name: /Refresh scale/ }));
 	await page.user.click(document.querySelector<HTMLElement>('[data-portainer-pref-filter="standalone"]')!);
 	await waitFor(() => {

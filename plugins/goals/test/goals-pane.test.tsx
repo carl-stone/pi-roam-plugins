@@ -1,10 +1,10 @@
+// catalogue-test: preferences powertoys
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
+import { it } from "node:test";
 import { allow, constant, BACKGROUND_CONTEXT as context, deny, invalid } from "@earendil-works/pi-roam/v1";
 import { PiKeys } from "@earendil-works/pi-roam/v1/commands";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { ids, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, type StandIn } from "@earendil-works/pi-roam/v1/testing/page";
 import { useHostedRoute, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PageRoot } from "@earendil-works/pi-roam/v1/web/kit";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
@@ -12,6 +12,7 @@ import { waitFor, within } from "@testing-library/dom";
 import { CloseReady, closeTabFixture } from "../../../shared/pane-close/test/close-request.tsx";
 import { TabNameReporters, TestSessionTabsProvider } from "../../../shared/pane-close/test/tabs.tsx";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
+import { type FixturePage, fixturePage, type StandIn } from "../../../shared/test/component.ts";
 import { ModelAllowlistPreference, PowertoysTerminalUpload } from "../../powertoys/contract.ts";
 import { anthropic, anthropicRow, haiku, modelRows, sonnet } from "../../powertoys/test/model-fixtures.ts";
 import powertoysWeb from "../../powertoys/web.tsx";
@@ -86,7 +87,7 @@ function required(selector: string, scope: ParentNode = document): HTMLElement {
 	return node;
 }
 
-async function openPicker(activePage: PageStandIns, rows: string) {
+async function openPicker(activePage: FixturePage, rows: string) {
 	const trigger = await waitFor(() => required(`${rows} [data-providers-model-trigger]`));
 	assert.ok(trigger.closest("label") === null);
 	await activePage.user.click(trigger);
@@ -106,7 +107,7 @@ function goalEditor() {
 	};
 }
 
-async function replaceValue(activePage: PageStandIns, control: HTMLInputElement | HTMLTextAreaElement, value: string) {
+async function replaceValue(activePage: FixturePage, control: HTMLInputElement | HTMLTextAreaElement, value: string) {
 	await activePage.user.clear(control);
 	if (value) await activePage.user.type(control, value);
 }
@@ -137,7 +138,7 @@ function goalSettings(serveSettings: () => GoalsSettings, onConfigure: (choice: 
 function StandaloneGoalsPane() {
 	const route = useHostedRoute(goalsPaneRoute, EMPTY_PIECE, NOOP);
 	return (
-		<div style={{ width: "460px", height: "580px" }}>
+		<div style={{ display: "flex", flexDirection: "column", width: "460px", height: "580px" }}>
 			<GoalsSidePane conversation={ROOT_CONVERSATION} route={route} session={testSession} />
 		</div>
 	);
@@ -158,25 +159,12 @@ function PreferencesProbe() {
 	);
 }
 
-let page: PageStandIns | undefined;
-
-beforeEach(() => {
-	page = undefined;
-});
-
-afterEach(async () => {
-	if (page !== undefined) {
-		await page.close(context);
-		page = undefined;
-	}
-});
-
-it("validates a goal draft and protects it from agent closes until the submission completes", async () => {
+it("validates a goal draft and protects it from agent closes until the submission completes", async (t) => {
 	const area = closeTabFixture(GoalsPane.part);
 	let closeRequest: (() => void) | undefined;
 	const writes: SetGoalInput[] = [];
 	const finishSave = Promise.withResolvers<void>();
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree,
 			builtIns,
@@ -236,6 +224,7 @@ it("validates a goal draft and protects it from agent closes until the submissio
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(
 		<>
 			<TabNameReporters part={GoalsPane.part} pieces={[[]]} session={testSession} tabs={area.tabs} />
@@ -291,7 +280,10 @@ it("validates a goal draft and protects it from agent closes until the submissio
 		expectedRevision: 0,
 	};
 	try {
-		await page.user.dblClick(submit);
+		await page.user.click(submit);
+		// Press again at the same spot even if Chromium has already disabled the button.
+		await page.user.mouse.down();
+		await page.user.mouse.up();
 		await waitFor(() => assert.deepEqual(writes, [expected]));
 		closeRequest();
 		await waitFor(() => assert.deepEqual(area.closed, [area.expected.slice(1)]));
@@ -319,7 +311,7 @@ it("validates a goal draft and protects it from agent closes until the submissio
 	assert.deepEqual(page.errors, []);
 });
 
-it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and pauses and stops", async () => {
+it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and pauses and stops", async (t) => {
 	let current: SessionGoalSnapshot = {
 		session: testSession,
 		revision: 2,
@@ -356,7 +348,7 @@ it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and p
 		],
 	};
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree,
 			preferences: [
@@ -445,6 +437,7 @@ it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and p
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<StandaloneGoalsPane />);
 
 	await waitFor(() => {
@@ -470,7 +463,7 @@ it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and p
 		"Status: active · Turns used: 2\nObjective: Migrate all storage adapters to WAL mode",
 	);
 	await page.user.keyboard("{Escape}");
-	await waitFor(() => assert.equal(page!.screen.queryByRole("dialog", { name: "Send to Agent" }), null));
+	await waitFor(() => assert.ok(page.screen.queryByRole("dialog", { name: "Send to Agent" }) === null));
 	await page.user.click(fields.cancel);
 	assert.ok(document.activeElement === edit);
 	assert.ok(document.querySelector("[data-goals-form]") === null);
@@ -525,7 +518,7 @@ it("edits a goal with the PowerToys allowlist, shows linked Plan progress, and p
 	assert.deepEqual(page.errors, []);
 });
 
-it("keeps Goals preferences and the read-only pane usable when GoalsService denies access", async () => {
+it("keeps Goals preferences and the read-only pane usable when GoalsService denies access", async (t) => {
 	const readOnlyGoal: SessionGoalSnapshot = {
 		...emptyGoal,
 		revision: 1,
@@ -535,7 +528,7 @@ it("keeps Goals preferences and the read-only pane usable when GoalsService deni
 		turnsUsed: 1,
 	};
 
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree,
 			preferences: [[GoalsPanePreference, true]],
@@ -584,6 +577,7 @@ it("keeps Goals preferences and the read-only pane usable when GoalsService deni
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(
 		<>
 			<StandaloneGoalsPane />
@@ -601,7 +595,7 @@ it("keeps Goals preferences and the read-only pane usable when GoalsService deni
 		);
 		assert.ok(document.querySelector("[data-goals-default-model-rows]") === null);
 		assert.ok(document.querySelector("[data-goals-toolbar]") === null);
-		assert.equal(page!.screen.queryByRole("button", { name: "Send to Agent" }), null);
+		assert.ok(page.screen.queryByRole("button", { name: "Send to Agent" }) === null);
 		assert.equal(document.querySelector("[data-goals-objective]")?.textContent, "Read-only objective");
 		assert.ok(document.querySelector("[data-goals-form]") === null);
 		assert.equal(document.querySelector("[data-goals-opens]")?.getAttribute("data-goals-opens"), "menu");
@@ -619,9 +613,9 @@ it("keeps Goals preferences and the read-only pane usable when GoalsService deni
 	assert.deepEqual(page.errors, []);
 });
 
-it("selects and clears the default model in Your preferences → Goals", async () => {
+it("selects and clears the default model in Your preferences → Goals", async (t) => {
 	let defaultModel: ModelChoice | null = null;
-	page = await pageStandIns(
+	const page = await fixturePage(
 		{
 			tree,
 			builtIns,
@@ -640,13 +634,18 @@ it("selects and clears the default model in Your preferences → Goals", async (
 		},
 		context,
 	);
+	t.after(() => page.close(context));
 	page.render(<PreferencesProbe />);
 
 	const rows = "[data-goals-default-model-rows]";
 	const trigger = () => required(`${rows} [data-providers-model-trigger]`);
 	let picker = await openPicker(page, rows);
 	await page.user.click(required(`[data-providers-model="${haiku.model}"]`, picker));
-	await waitFor(() => assert.match(trigger().textContent ?? "", /Claude Haiku/));
+	await waitFor(() => {
+		assert.match(trigger().textContent ?? "", /Claude Haiku/);
+		// The label updates before the closing menu leaves its portal.
+		assert.equal(picker.isConnected, false);
+	});
 	assert.deepEqual(defaultModel, haikuChoice);
 
 	picker = await openPicker(page, rows);

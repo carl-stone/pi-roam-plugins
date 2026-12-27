@@ -14,16 +14,19 @@ import {
 	owner,
 	person,
 	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
 	type TestHarness,
 	testHarness,
 	testModelProvider,
 	testServer,
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
-import { CODEMODE_TOOL_NAME, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { CODEMODE_TOOL_NAME, configure, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stagePlugin } from "../../../scripts/lib/stage-plugin.ts";
+import { MAX_PLAN_ITEMS, SessionPlan } from "../../plan/contract.ts";
+import { SessionPlanDoc } from "../../plan/worker.ts";
 import { formatGoalModelLabel, GoalsService, SessionGoal } from "../contract.ts";
-import { admitGoalContinuation, selectContinuationModel } from "../worker.ts";
+import { SessionGoalDoc, selectContinuationModel } from "../worker.ts";
 
 const faux = ids.model("faux-1");
 const reasoning = ids.model("faux-thinking");
@@ -57,6 +60,7 @@ it("formats a goal model using both provider and model IDs, with a model ID fall
 		model: faux,
 		name: "Faux one",
 		reasoning: false,
+		thinkingLevels: ["off" as const],
 		contextWindow: 80_000,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
@@ -123,7 +127,7 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 			const pi = await server.host.root(async (call) => (await call.get(Things, {})).pi({}, call), context);
 			const provider = await testModelProvider(
 				server,
-				{ workspace: pi, by, script: ["Response from the global default"] },
+				{ workspace: pi, by, script: ["Response from the global default", "Response from the global default"] },
 				context,
 			);
 			const defaultModel = { provider, model: faux, thinking: "off" } satisfies ModelChoice;
@@ -215,18 +219,25 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 						/not offered/,
 					);
 					assert.deepEqual((await goal.readGoal({}, call)).modelOverride, override);
-					assert.deepEqual(
-						(await goal.setGoal({ objective: "Keep the override", activate: false }, call)).modelOverride,
-						override,
+					const beforeEdit = await goal.readGoal({}, call);
+					const edited = await goal.setGoal({ objective: "Keep the override", activate: false }, call);
+					assert.deepEqual(edited.modelOverride, override);
+					assert.deepEqual(edited.budgets, beforeEdit.budgets);
+					assert.equal(edited.turnsUsed, 0);
+					const cleared = await goal.setGoal(
+						{
+							objective: "Clear the override and turn limit",
+							modelOverride: null,
+							maxTurns: null,
+							activate: false,
+						},
+						call,
 					);
-					assert.equal(
-						(await goal.setGoal({ objective: "Clear the override", modelOverride: null, activate: false }, call))
-							.modelOverride,
-						null,
-					);
+					assert.equal(cleared.modelOverride, null);
+					assert.deepEqual(cleared.budgets, { ...beforeEdit.budgets, maxTurns: null });
 					const shownToFirstEditor = await goal.readGoal({}, call);
 					const secondEdit = await goal.setGoal(
-						{ objective: "Second edit", expectedRevision: shownToFirstEditor.revision },
+						{ objective: "Second edit", expectedRevision: shownToFirstEditor.revision, activate: false },
 						call,
 					);
 					await assert.rejects(
@@ -236,76 +247,13 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 					assert.deepEqual(await goal.readGoal({}, call), secondEdit);
 				}, context);
 
-				const open = await harness.harness(context);
-				const conversation = await open.durable.root(context);
-				for (const action of ["pause", "edit"] as const) {
-					const active = await harness.host.root(async (call) => {
-						const goal = await call.get(SessionGoal, { session: harness.session });
-						assert.ok(goal.setGoal);
-						return goal.setGoal({ objective: "Reject stale continuations" }, call);
-					}, context);
-					const entered = Promise.withResolvers<void>();
-					const release = Promise.withResolvers<void>();
-					const dispatch = admitGoalContinuation(open, {
-						convId: conversation.id,
-						session: harness.session,
-						revision: active.revision,
-						linkedPlan: null,
-						requestId: `stale-${action}`,
-						prompt: `Stale continuation after ${action}`,
-						selectModel: async () => {
-							if (action === "pause") {
-								entered.resolve();
-								await release.promise;
-							}
-							return { kind: "change", choice: defaultModel };
-						},
-						prepareModel: async () => {
-							assert.equal(action, "edit", "a paused goal cannot change the conversation model");
-							entered.resolve();
-							await release.promise;
-							return true;
-						},
-					});
-					try {
-						await Promise.race([
-							entered.promise,
-							dispatch.then(() => assert.fail("dispatch did not enter model selection")),
-						]);
-						await harness.host.root(async (call) => {
-							const goal = await call.get(SessionGoal, { session: harness.session });
-							assert.ok(goal.pause && goal.setGoal);
-							if (action === "pause") await goal.pause({}, call);
-							else await goal.setGoal({ objective: "Edited while validating the continuation model" }, call);
-						}, context);
-					} finally {
-						release.resolve();
-						await dispatch;
-					}
-					assert.equal((await conversation.agent(context)).model?.modelId, override.model);
-					assert.doesNotMatch(
-						JSON.stringify((await conversation.context(context)).messages),
-						/Stale continuation after/,
-					);
-				}
+				// Stale-dispatch, budget-recheck, busy-reject, and no-model
+				// admission guards are covered deterministically against
+				// `admitGoalContinuation` in goals-engine.test.ts: an active
+				// goal in an idle conversation now starts work on its own, so
+				// there is no stable active-and-idle state to dispatch into.
 				const last = await readGoal(harness);
-				assert.equal(last.status, "active");
-				const blocked = await admitGoalContinuation(open, {
-					convId: conversation.id,
-					session: harness.session,
-					revision: last.revision,
-					linkedPlan: null,
-					requestId: "no-eligible-model",
-					prompt: "Must not dispatch without a verified model",
-					selectModel: async (_conversation, rejected) => {
-						if (rejected.length === 0) return { kind: "change", choice: defaultModel };
-						assert.deepEqual(rejected, [defaultModel]);
-						return { kind: "unavailable" };
-					},
-					prepareModel: async () => false,
-				});
-				assert.equal(blocked?.status, "blocked");
-				assert.doesNotMatch(JSON.stringify((await conversation.context(context)).messages), /Must not dispatch/);
+				assert.equal(last.status, "paused");
 				await harness.host.root(async (call) => {
 					const goal = await call.get(SessionGoal, { session: harness.session });
 					assert.ok(goal.reset);
@@ -340,7 +288,12 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 					assert.deepEqual(
 						(
 							await goal.setGoal(
-								{ objective: "Check the default", maxTurns: 2, modelOverride: revokedOverride },
+								{
+									objective: "Check the default",
+									maxTurns: 2,
+									modelOverride: revokedOverride,
+									activate: false,
+								},
 								call,
 							)
 						).modelOverride,
@@ -358,7 +311,13 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 						/not offered/,
 					);
 				}, context);
-				assert.equal((await inherited.ask("Use the default", context)).status, "done");
+				// Resuming in the idle conversation admits the first turn
+				// itself; no user message is needed to start the loop.
+				await inherited.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: inherited.session });
+					assert.ok(goal.resume);
+					await goal.resume({}, call);
+				}, context);
 				const conversation = await waitForBudget(inherited, test.signal);
 				const transcript = JSON.stringify((await conversation.context(context)).messages);
 				assert.match(transcript, /Autonomous Goal Continuation.*Check the default/);
@@ -375,6 +334,192 @@ it("keeps Goals defaults owner-only, applies a valid override, and skips a revok
 				});
 			}, context);
 			assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), { defaultModel: null });
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("admits on idle activate/resume and continues after a length ending", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "goals-idle-"));
+	try {
+		const pluginDir = await stagePlugin(isolated, "goals");
+		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+		try {
+			const harness = await testHarness(server, { plugins: [pluginDir, TEST_PLACES] }, context);
+			try {
+				harness.respond([
+					() => fauxAssistantMessage("Cut off mid-thought", { stopReason: "length" }),
+					() => fauxAssistantMessage("Finished the objective."),
+					() => fauxAssistantMessage("Resumed and finished."),
+				]);
+				// Pane activation in an idle conversation starts the loop
+				// without a user message; the length ending counts as a turn
+				// and admits a continuation instead of stalling active.
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Idle start", maxTurns: 2 }, call);
+				}, context);
+				const conversation = await waitForBudget(harness, test.signal);
+				let transcript = JSON.stringify((await conversation.context(context)).messages);
+				assert.match(transcript, /Autonomous Goal Continuation.*Idle start/);
+				assert.equal((await readGoal(harness)).turnsUsed, 2);
+
+				// A paused goal stays put; resuming it idle admits a turn.
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Resume start", maxTurns: 1, activate: false }, call);
+				}, context);
+				await delay(150);
+				assert.equal((await readGoal(harness)).turnsUsed, 0, "paused goal does not self-start");
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.resume);
+					await goal.resume({}, call);
+				}, context);
+				await waitForBudget(harness, test.signal);
+				transcript = JSON.stringify((await conversation.context(context)).messages);
+				assert.match(transcript, /Autonomous Goal Continuation.*Resume start/);
+
+				// With Plan absent, the breaker still counts quiet runs. It must not
+				// mistake a missing plugin for a linked checklist which timed out.
+				harness.respond(Array.from({ length: 5 }, () => () => fauxAssistantMessage("No progress to report.")));
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "No linked checklist", maxTurns: 8 }, call);
+				}, context);
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(10_000)]);
+				let stalled = await readGoal(harness);
+				while (stalled.status === "active" && !signal.aborted) {
+					await delay(20);
+					stalled = await readGoal(harness);
+				}
+				assert.equal(stalled.status, "blocked");
+				assert.equal(stalled.turnsUsed, 3);
+				assert.equal(stalled.linkedPlan, null);
+			} finally {
+				await harness.close(context);
+			}
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("stops a goal if the main run fails before a model request", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "goals-no-request-"));
+	try {
+		const plugin = await stagePlugin(isolated, "goals");
+		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+		try {
+			const harness = await testHarness(server, { plugins: [plugin, TEST_PLACES] }, context);
+			try {
+				const open = await harness.harness(context);
+				const conversation = await open.durable.root(context);
+				await open.durable.commit(async (tx) => {
+					// Simulate resuming a previously saved goal after the model went away.
+					await configure(tx, conversation.id, { model: null });
+					const doc = await tx.doc(SessionGoalDoc);
+					doc.status = "active";
+					doc.objective = "Stop before making a request";
+					doc.startedAtMs = Date.now();
+					doc.revision = 1;
+				}, context);
+				const end = await harness.ask("Try an ordinary turn", context);
+				assert.equal(end.status, "unanswered");
+				if (end.status === "unanswered") assert.equal(end.reason, "no_model");
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(8_000)]);
+				let goal = await readGoal(harness);
+				while (goal.status === "active" && !signal.aborted) {
+					await delay(20);
+					goal = await readGoal(harness);
+				}
+				assert.equal(goal.status, "blocked");
+				assert.equal(goal.turnsUsed, 0);
+				assert.match(goal.stopReason ?? "", /before the first model request/);
+				await conversation.waitForIdle(withAbortSignal(signal, context));
+			} finally {
+				await harness.close(context);
+			}
+		} finally {
+			await server.close(context);
+		}
+	} finally {
+		await rm(isolated, { recursive: true, force: true });
+	}
+});
+
+it("uses the Plan worker’s real checklist to complete a goal", async (test) => {
+	const isolated = await mkdtemp(join(tmpdir(), "goals-checklist-"));
+	try {
+		const goals = await stagePlugin(isolated, "goals");
+		const plan = await stagePlugin(isolated, "plan", ["@lezer/markdown", "@lezer/common", "@lezer/highlight"]);
+		const server = await testServer({ plugins: [isolated, TEST_MODEL_PROVIDER, TEST_PLACES] }, context);
+		try {
+			const harness = await testHarness(server, { plugins: [goals, plan, TEST_PLACES] }, context);
+			try {
+				await harness.host.root(async (call) => {
+					const linked = await call.get(SessionPlan, { session: harness.session });
+					assert.ok(linked.update);
+					const saved = await linked.update({ plan: [{ step: "Verify output", status: "completed" }] }, call);
+					assert.equal(saved.ok, true);
+				}, context);
+				let requests = 0;
+				harness.respond([
+					() => {
+						requests += 1;
+						return fauxAssistantMessage("Checked the output.");
+					},
+				]);
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Verify the output", maxTurns: 4 }, call);
+				}, context);
+				const signal = AbortSignal.any([test.signal, AbortSignal.timeout(10_000)]);
+				let goal = await readGoal(harness);
+				while (goal.status === "active" && !signal.aborted) {
+					await delay(20);
+					goal = await readGoal(harness);
+				}
+				assert.equal(goal.status, "complete");
+				assert.equal(goal.linkedPlan?.completed, 1);
+				assert.equal(goal.linkedPlan?.percent, 100);
+				assert.equal(goal.turnsUsed, 1);
+				assert.equal(requests, 1);
+
+				// Simulate data saved before the Plan write cap. The adopted checklist
+				// must include the last pending step even when all preceding steps are complete.
+				const open = await harness.harness(context);
+				await open.durable.commit(async (tx) => {
+					const doc = await tx.doc(SessionPlanDoc);
+					doc.markdown = [
+						...Array.from({ length: MAX_PLAN_ITEMS }, () => "- [x] Done"),
+						"- [ ] Still pending",
+					].join("\n");
+					doc.revision += 1;
+				}, context);
+				harness.respond([() => fauxAssistantMessage("No change to the old plan.")]);
+				await harness.host.root(async (call) => {
+					const goal = await call.get(SessionGoal, { session: harness.session });
+					assert.ok(goal.setGoal);
+					await goal.setGoal({ objective: "Keep the old pending step", maxTurns: 1 }, call);
+				}, context);
+				await waitForBudget(harness, test.signal);
+				const legacy = await readGoal(harness);
+				assert.equal(legacy.linkedPlan?.completed, MAX_PLAN_ITEMS);
+				assert.equal(legacy.linkedPlan?.total, MAX_PLAN_ITEMS + 1);
+				assert.equal(legacy.linkedPlan?.nextStep, "Still pending");
+			} finally {
+				await harness.close(context);
+			}
 		} finally {
 			await server.close(context);
 		}

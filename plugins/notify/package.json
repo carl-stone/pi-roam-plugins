@@ -1,9 +1,12 @@
 {
 	"name": "@rcarmo/pi-roam-plugin-notify",
-	"version": "0.4.10",
+	"version": "0.4.11",
 	"description": "Pushover and HTTPS Web Push / webhook operator alerts with pi.secrets vault sealing, optional model summarizer, session triggers, and quiet-hour suppression.",
 	"type": "module",
 	"license": "MIT",
+	"keywords": [
+		"pi-roam-plugin"
+	],
 	"homepage": "https://rcarmo.github.io/pi-roam-plugins/plugins/notify/",
 	"exports": {
 		"./contract": "./contract.ts",

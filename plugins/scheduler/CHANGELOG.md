@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.10] - 2026-12-26
+
+- Run up to four scheduled tasks at once so a long script does not block other tasks or registered jobs. Keep script claims leased for the duration of a run.
+- Cron accepts three-letter month and weekday names, rejects malformed fields and fires only on the first occurrence of a repeated local minute.
+
+## [0.2.9] - 2026-12-26
+
+- Search up to eight years for a cron firing so Feb 29 schedules work across non-leap centuries. Find matches on both sides of clock changes and reject impossible dates or quiet hours that cover every firing.
+- Preserve the next firing when editing a task’s name or other non-scheduling fields. Repair older tasks with no next run in batches after dispatching due tasks. Disable only schedules that provably cannot fire; report and retry unresolved schedules.
+
+## [0.2.8] - 2026-12-26
+
+- Add an agent guide for `rcarmo.scheduler:agent-guide` in Pi Roam’s built-in Docs.
+
 ## [0.2.7] - 2026-12-26
 
 - Show progress while loading the Scheduler pane or its settings.

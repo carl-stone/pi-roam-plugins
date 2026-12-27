@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ModelId } from "@earendil-works/pi-roam/v1/providers";
@@ -174,28 +175,40 @@ it("synthesizes Dream consolidations via a selected ModelProvider and tracks spe
 
 		const harness = await testHarness(server, { plugins: [dreamDir, usageDir, TEST_PLACES] }, context);
 		try {
-			// Record a real activity signal before running consolidation.
-			await server.host.root(async (ctx) => {
-				const svc = await ctx.get(DreamService, {});
-				try {
-					await svc.recordSignal(
-						{
-							session: ids.session("signal-src"),
-							excerpt: "Implemented quorum lease handoff.",
-						},
-						ctx,
-					);
-				} finally {
-					svc.release();
-				}
-			}, context);
+			// A worker can report its own activity, but cannot change owner settings or start maintenance.
+			await server.host.root(
+				async (ctx) => {
+					const svc = await ctx.get(DreamService, {});
+					try {
+						await assert.rejects(svc.configure({ autoDreamEnabled: false }, ctx), /only the machine owner/);
+						await assert.rejects(svc.rebuildIndex({}, ctx), /only the machine owner/);
+						await assert.rejects(svc.runDream({ force: true }, ctx), /only the machine owner/);
+						await assert.rejects(
+							svc.recordSignal({ session: ids.session("another-session"), excerpt: "Out of scope" }, ctx),
+							/own session/,
+						);
+						assert.deepEqual(
+							await svc.recordSignal(
+								{ session: harness.session, excerpt: "Implemented quorum lease handoff." },
+								ctx,
+							),
+							{ recorded: true },
+						);
+					} finally {
+						svc.release();
+					}
+				},
+				context,
+				{ principal: { kind: "worker", session: harness.session } },
+			);
 
 			// Consolidation is owner-only: run via the service as the owner, agents only query.
 			await server.host.root(
 				async (ctx) => {
 					const svc = await ctx.get(DreamService, {});
 					try {
-						const ran = await svc.runDream({ days: 1, force: true, trigger: "manual" }, ctx);
+						const ran = await svc.runDream({ days: 1, force: true, trigger: "scheduled" }, ctx);
+						assert.equal(ran.run.trigger, "manual", "only Scheduler can initiate a scheduled run");
 						assert.equal(ran.run.status, "consolidated");
 						assert.equal(ran.run.synthesized, true);
 						assert.equal(ran.status.synthesizerUsage.calls, 1);
@@ -305,6 +318,72 @@ it("confines notesDir, filters stale query hits, coalesces concurrent runs, and 
 		]);
 		assert.equal(r1.run.runId, r2.run.runId, "concurrent runs coalesce");
 		assert.equal(synthCalls, 1);
+	} finally {
+		store.close();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("pauses legacy storage without moving notes and resumes only after confirmation", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "dream-migration-"));
+	try {
+		const legacy = join(dir, "old-notes");
+		const managed = join(dir, "dream");
+		const notes = join(managed, "notes");
+		const db = join(managed, "index.sqlite");
+		await mkdir(legacy);
+		const old = join(legacy, "keeper.md");
+		await writeFile(old, "# Saved journal\nPrivate project notes.\n");
+		new DreamIndexStore(db, notes, { notesRoot: managed }).close();
+		const seed = new DatabaseSync(db);
+		seed.prepare("UPDATE dream_config SET value = ? WHERE key = 'notes_dir'").run(legacy);
+		seed.close();
+		for (const confirm of [false, true]) {
+			const store = new DreamIndexStore(db, notes, { notesRoot: managed });
+			try {
+				assert.equal(store.status().storageNeedsReview, true);
+				assert.equal(store.status().notesDir, notes);
+				assert.deepEqual(store.queryNotes("Private project"), []);
+				await assert.rejects(store.runDream({ force: true }), /Confirm a managed notes directory/);
+				if (confirm) {
+					assert.equal(store.configure({ notesDir: notes }).storageNeedsReview, undefined);
+					assert.equal((await store.runDream({ force: true })).run.status, "consolidated");
+				}
+			} finally {
+				store.close();
+			}
+		}
+		assert.equal(await readFile(old, "utf8"), "# Saved journal\nPrivate project notes.\n");
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("skips linked notes instead of indexing them and budgets failed synthesis attempts", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "dream-budgets-"));
+	const notes = join(dir, "notes");
+	let syntheses = 0;
+	const store = new DreamIndexStore(join(dir, "index.sqlite"), notes, {
+		synthesize: async () => {
+			syntheses += 1;
+			throw new Error("Synthetic provider failure");
+		},
+	});
+	try {
+		await writeFile(join(dir, "synthetic.md"), "# Stand-in file\nFixture text.\n");
+		await symlink(join(dir, "synthetic.md"), join(notes, "link.md"));
+		assert.equal(store.rebuildIndex().filesIndexed, 0);
+		store.setSynthesizer({
+			enabled: true,
+			model: { provider: ids.thing("fixture") as never, model: "faux-1" as ModelId, thinking: "off" },
+			prompt: "Summarize.",
+		});
+		const nowMs = Date.now();
+		store.recordSignal("fixture", "Activity.", nowMs - 1000);
+		for (let i = 0; i < 12; i++)
+			await assert.rejects(store.runDream({ days: 2, force: true, nowMs }), /Synthetic provider failure/);
+		await assert.rejects(store.runDream({ days: 2, force: true, nowMs }), /cap reached/);
+		assert.equal(syntheses, 12);
 	} finally {
 		store.close();
 		await rm(dir, { recursive: true, force: true });

@@ -1,15 +1,18 @@
 // Derived SQLite FTS5 Markdown chunk index, fail-closed SHA-256 `source_stale` verifier,
 // and 4-phase Dream consolidation engine (`Orient -> Signal -> Consolidate -> Prune & Index`).
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
-	type Dirent,
-	existsSync,
+	closeSync,
+	constants,
+	fstatSync,
 	lstatSync,
 	mkdirSync,
-	readdirSync,
-	readFileSync,
+	opendirSync,
+	openSync,
+	readSync,
 	renameSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -34,8 +37,11 @@ const MAX_INDEX_FILES = 2000;
 const MAX_INDEX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_INDEX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_INDEX_DEPTH = 12;
+const MAX_INDEX_ENTRIES = 12_000;
+const MAX_INDEX_CHUNKS = 30_000;
 const MAX_SIGNALS_STORED = 10_000;
 const MAX_SIGNALS_PER_RUN = 500;
+const MAX_DIGEST_CHARS = 24_000;
 const MAX_MANUAL_RUNS_PER_DAY = 12;
 
 export class SourceStaleError extends Error {
@@ -133,35 +139,89 @@ export function chunkMarkdownDocument(relPath: string, content: string): Markdow
 	return chunks;
 }
 
-function walkMarkdownFiles(rootDir: string, currentDir = rootDir, acc: string[] = [], depth = 0): string[] {
-	if (depth > MAX_INDEX_DEPTH || acc.length >= MAX_INDEX_FILES || !existsSync(currentDir)) return acc;
-	let entries: Dirent[];
-	try {
-		entries = readdirSync(currentDir, { withFileTypes: true });
-	} catch {
-		return acc;
-	}
-	for (const entry of entries) {
-		if (acc.length >= MAX_INDEX_FILES) break;
-		if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
-		const full = join(currentDir, entry.name);
-		if (entry.isDirectory()) {
-			walkMarkdownFiles(rootDir, full, acc, depth + 1);
-		} else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
-			acc.push(relative(rootDir, full).replaceAll("\\", "/"));
-		}
-	}
-	return acc.sort();
+function pathStat(path: string) {
+	return lstatSync(path, { throwIfNoEntry: false });
 }
 
-/** Atomic write that refuses to follow a symlinked target. */
-function writeFileNoFollow(fullPath: string, content: string): void {
-	if (existsSync(fullPath) && lstatSync(fullPath).isSymbolicLink()) {
-		throw new Error(`refusing to write through symlink: ${fullPath}`);
+function walkMarkdownFiles(rootDir: string, directoryIsSafe: (path: string) => void): string[] {
+	const files: string[] = [];
+	let remaining = MAX_INDEX_ENTRIES;
+	const walk = (path: string, depth: number) => {
+		if (depth > MAX_INDEX_DEPTH || remaining <= 0 || files.length >= MAX_INDEX_FILES) return;
+		try {
+			directoryIsSafe(path);
+			const dir = opendirSync(path);
+			try {
+				while (remaining > 0 && files.length < MAX_INDEX_FILES) {
+					const entry = dir.readSync();
+					if (!entry) break;
+					remaining -= 1;
+					if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+					const full = join(path, entry.name);
+					if (entry.isDirectory()) walk(full, depth + 1);
+					else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+						files.push(relative(rootDir, full).replaceAll("\\", "/"));
+					}
+				}
+			} finally {
+				dir.closeSync();
+			}
+		} catch {
+			// An unreadable or detached subtree does not block the rest of the index.
+		}
+	};
+	walk(rootDir, 0);
+	return files.sort();
+}
+
+/** Read only a regular file, without following a link or allocating from an unchecked size. */
+function readNote(full: string, limit = MAX_INDEX_FILE_BYTES): { text: string; bytes: number } {
+	const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > limit) throw new Error("Not a supported Dream note");
+		const buffer = Buffer.allocUnsafe(stat.size + 1);
+		let size = 0;
+		while (size < buffer.byteLength) {
+			const count = readSync(fd, buffer, size, buffer.byteLength - size, null);
+			if (!count) break;
+			size += count;
+		}
+		if (size !== stat.size) throw new Error("The Dream note changed while reading");
+		return { text: buffer.toString("utf8", 0, size), bytes: size };
+	} finally {
+		closeSync(fd);
 	}
-	const tmp = `${fullPath}.tmp-${process.pid}`;
-	writeFileSync(tmp, content, "utf8");
-	renameSync(tmp, fullPath);
+}
+
+/** Stage a new private file and replace the old note atomically without following its name. */
+function writeFileNoFollow(full: string, content: string, directoryIsSafe: (path: string) => void): void {
+	const parent = dirname(full);
+	directoryIsSafe(parent);
+	const existing = pathStat(full);
+	if (existing && !existing.isFile()) throw new Error("The Dream journal target is not a regular file");
+	const tmp = join(parent, `.dream-${randomUUID()}.tmp`);
+	let created = false;
+	try {
+		const fd = openSync(tmp, "wx", 0o600);
+		created = true;
+		try {
+			writeFileSync(fd, content, "utf8");
+		} finally {
+			closeSync(fd);
+		}
+		directoryIsSafe(parent);
+		renameSync(tmp, full);
+		created = false;
+	} finally {
+		if (created) {
+			try {
+				unlinkSync(tmp);
+			} catch {
+				/* Leave a hidden staging file if cleanup is refused. */
+			}
+		}
+	}
 }
 
 function sanitizeFtsQuery(raw: string): string {
@@ -238,6 +298,7 @@ export class DreamIndexStore {
 	readonly #hooks: DreamStoreHooks;
 	readonly #notesRoot: string;
 	#notesDir: string;
+	#storageNeedsReview = false;
 	#runInFlight: Promise<{ readonly run: DreamRunRecord; readonly status: DreamStatus }> | null = null;
 
 	constructor(dbPath: string, initialNotesDir: string, hooks: DreamStoreHooks = {}) {
@@ -338,8 +399,8 @@ export class DreamIndexStore {
 			try {
 				this.#notesDir = this.#confineNotesDir(savedNotes);
 			} catch {
-				// Previously configured outside the confinement root: fall back to the default.
-				this.#setMeta("notes_dir", this.#notesDir);
+				// Preserve the old setting and do not resume writes until the owner confirms a safe directory.
+				this.#storageNeedsReview = true;
 			}
 			mkdirSync(this.#notesDir, { recursive: true });
 		} else {
@@ -384,11 +445,11 @@ export class DreamIndexStore {
 			throw new Error(`notesDir must stay inside ${this.#notesRoot}`);
 		}
 		let current = this.#notesRoot;
-		for (const part of relative(this.#notesRoot, resolved).split(sep).filter(Boolean)) {
+		for (const part of ["", ...relative(this.#notesRoot, resolved).split(sep).filter(Boolean)]) {
 			current = join(current, part);
-			if (existsSync(current) && lstatSync(current).isSymbolicLink()) {
-				throw new Error(`notesDir must not traverse a symlink: ${current}`);
-			}
+			const type = pathStat(current);
+			if (type && !type.isDirectory())
+				throw new Error("Dream notes must not traverse symlinks or non-directory entries");
 		}
 		return resolved;
 	}
@@ -518,9 +579,13 @@ export class DreamIndexStore {
 		readonly synthesizer?: DreamSynthesizerConfig;
 	}): DreamStatus {
 		if (opts.notesDir?.trim()) {
-			this.#notesDir = this.#confineNotesDir(opts.notesDir);
-			mkdirSync(this.#notesDir, { recursive: true });
-			this.#setMeta("notes_dir", this.#notesDir);
+			if (this.#runInFlight) throw new Error("Wait for the current Dream consolidation before changing storage");
+			const next = this.#confineNotesDir(opts.notesDir);
+			mkdirSync(next, { recursive: true });
+			this.#confineNotesDir(next);
+			this.#notesDir = next;
+			this.#setMeta("notes_dir", next);
+			this.#storageNeedsReview = false;
 			this.rebuildIndex();
 		}
 		if (opts.autoDreamEnabled !== undefined) {
@@ -534,22 +599,28 @@ export class DreamIndexStore {
 
 	/** Rebuilds the strictly-derived SQLite + FTS5 tables from authoritative Markdown files on disk. */
 	rebuildIndex(nowMs = Date.now()): DreamStatus {
-		mkdirSync(this.#notesDir, { recursive: true });
-		const relFiles = walkMarkdownFiles(this.#notesDir);
+		if (this.#storageNeedsReview) return this.status();
+		this.#confineNotesDir(this.#notesDir);
+		const relFiles = walkMarkdownFiles(this.#notesDir, (path) => this.#confineNotesDir(path));
 
 		// Read + chunk outside the transaction, skipping unreadable/oversized files,
 		// so one bad file cannot abort or wedge the rebuild.
 		const slicesByFile: MarkdownChunkSlice[][] = [];
 		let totalBytes = 0;
+		let chunks = 0;
 		for (const rel of relFiles) {
+			if (totalBytes >= MAX_INDEX_TOTAL_BYTES || chunks >= MAX_INDEX_CHUNKS) break;
 			try {
 				const full = join(this.#notesDir, rel);
-				const stat = lstatSync(full);
-				if (!stat.isFile() || stat.size > MAX_INDEX_FILE_BYTES) continue;
-				totalBytes += stat.size;
-				if (totalBytes > MAX_INDEX_TOTAL_BYTES) break;
-				slicesByFile.push(chunkMarkdownDocument(rel, readFileSync(full, "utf8")));
-			} catch {}
+				this.#confineNotesDir(dirname(full));
+				const { text, bytes } = readNote(full, Math.min(MAX_INDEX_FILE_BYTES, MAX_INDEX_TOTAL_BYTES - totalBytes));
+				totalBytes += bytes;
+				const slices = chunkMarkdownDocument(rel, text).slice(0, MAX_INDEX_CHUNKS - chunks);
+				chunks += slices.length;
+				slicesByFile.push(slices);
+			} catch {
+				// Skip notes that disappeared, changed or no longer fit the index budget.
+			}
 		}
 
 		this.#db.exec("BEGIN IMMEDIATE;");
@@ -585,16 +656,20 @@ export class DreamIndexStore {
 
 	/** Verifies the underlying Markdown file on disk still matches `row.source_revision` (and optional `expectedRevision`). */
 	#verifyLiveChunk(row: ChunkRow, expectedRevision?: string): DreamChunkCitation {
-		const fullPath = resolve(this.#notesDir, row.rel_path);
-		if (
-			(fullPath !== this.#notesDir && !fullPath.startsWith(this.#notesDir + sep)) ||
-			!existsSync(fullPath) ||
-			lstatSync(fullPath).isSymbolicLink() ||
-			lstatSync(fullPath).size > MAX_INDEX_FILE_BYTES
-		) {
-			throw new SourceStaleError(row.chunk_id, row.rel_path, `File "${row.rel_path}" was removed or moved.`);
+		let liveContent: string;
+		try {
+			if (this.#storageNeedsReview) throw new Error("Dream storage needs review");
+			const fullPath = resolve(this.#notesDir, row.rel_path);
+			if (!fullPath.startsWith(this.#notesDir + sep)) throw new Error("Note is outside current storage");
+			this.#confineNotesDir(dirname(fullPath));
+			liveContent = readNote(fullPath).text;
+		} catch {
+			throw new SourceStaleError(
+				row.chunk_id,
+				row.rel_path,
+				`File "${row.rel_path}" is not available in the active notes directory.`,
+			);
 		}
-		const liveContent = readFileSync(fullPath, "utf8");
 		const liveRev = computeSha256Hex(liveContent);
 		if (liveRev !== row.source_revision) {
 			throw new SourceStaleError(
@@ -621,6 +696,7 @@ export class DreamIndexStore {
 	}
 
 	queryNotes(query: string, limit = 10): DreamChunkCitation[] {
+		if (this.#storageNeedsReview) return [];
 		const capped = Math.max(1, Math.min(50, limit));
 		const ftsExpr = sanitizeFtsQuery(query);
 		if (!ftsExpr) return [];
@@ -669,7 +745,9 @@ export class DreamIndexStore {
 			.prepare("INSERT INTO dream_signals (session, excerpt, timestamp_ms) VALUES (?, ?, ?)")
 			.run(session, trimmed, clamped);
 		this.#db
-			.prepare("DELETE FROM dream_signals WHERE id NOT IN (SELECT id FROM dream_signals ORDER BY id DESC LIMIT ?)")
+			.prepare(
+				"DELETE FROM dream_signals WHERE id <= (SELECT id FROM dream_signals ORDER BY id DESC LIMIT 1 OFFSET ?)",
+			)
 			.run(MAX_SIGNALS_STORED);
 	}
 
@@ -685,9 +763,11 @@ export class DreamIndexStore {
 		readonly nowMs?: number;
 	}): Promise<{ readonly run: DreamRunRecord; readonly status: DreamStatus }> {
 		if (this.#runInFlight) return this.#runInFlight;
-		const run = this.#runDreamOnce(opts).finally(() => {
-			if (this.#runInFlight === run) this.#runInFlight = null;
-		});
+		const run = Promise.resolve()
+			.then(() => this.#runDreamOnce(opts))
+			.finally(() => {
+				if (this.#runInFlight === run) this.#runInFlight = null;
+			});
 		this.#runInFlight = run;
 		return run;
 	}
@@ -701,25 +781,15 @@ export class DreamIndexStore {
 		const startedAtMs = opts?.nowMs ?? Date.now();
 		const daysWindow = Math.max(1, Math.min(30, opts?.days ?? 1));
 		const trigger = opts?.trigger ?? "manual";
-		if (trigger === "manual") {
-			const dayStartMs = Date.parse(`${new Date(startedAtMs).toISOString().slice(0, 10)}T00:00:00Z`);
-			const today = this.#db
-				.prepare(
-					"SELECT COUNT(*) AS cnt FROM dream_runs WHERE trigger_kind = 'manual' AND status = 'consolidated' AND started_at_ms >= ?",
-				)
-				.get(dayStartMs) as { cnt: number };
-			if (Number(today?.cnt ?? 0) >= MAX_MANUAL_RUNS_PER_DAY) {
-				throw new Error(`rcarmo.dream: manual consolidation cap reached (${MAX_MANUAL_RUNS_PER_DAY}/day)`);
-			}
-		}
+		if (this.#storageNeedsReview)
+			throw new Error("Confirm a managed notes directory in Dream preferences before consolidating");
+		this.#confineNotesDir(this.#notesDir);
 		const lastDreamMs = Number(this.#getMeta("last_dream_at_ms") ?? "0") || 0;
 		const windowFloorMs = Math.max(lastDreamMs, startedAtMs - daysWindow * 86_400_000);
 
 		// Phase 1: Orient — inspect notes hierarchy (`daily/`, `MEMORY.md`).
 		const dailyDir = join(this.#notesDir, "daily");
-		if (existsSync(dailyDir) && lstatSync(dailyDir).isSymbolicLink()) {
-			throw new Error("rcarmo.dream: refusing to write through symlinked daily/ directory");
-		}
+		this.#confineNotesDir(dailyDir);
 		mkdirSync(dailyDir, { recursive: true });
 
 		// Phase 2: Signal — gather session activity since the last consolidation.
@@ -756,6 +826,22 @@ export class DreamIndexStore {
 		const journalRel = `daily/${dayIso}.md`;
 		const journalFull = join(this.#notesDir, journalRel);
 
+		const memoryRootPath = join(this.#notesDir, "MEMORY.md");
+		for (const target of [journalFull, memoryRootPath]) {
+			const stat = pathStat(target);
+			if (stat && (!stat.isFile() || stat.size > MAX_INDEX_FILE_BYTES))
+				throw new Error("Dream journal target is not a supported file");
+		}
+		if (trigger === "manual") {
+			// Reserve before billing, including attempts that fail. Do not rely on the pruned run history.
+			const sameDay = this.#getMeta("manual_attempt_day") === dayIso;
+			const attempts = sameDay ? Number(this.#getMeta("manual_attempts") ?? "0") : 0;
+			if (attempts >= MAX_MANUAL_RUNS_PER_DAY)
+				throw new Error(`Dream manual consolidation cap reached (${MAX_MANUAL_RUNS_PER_DAY}/day)`);
+			this.#setMeta("manual_attempt_day", dayIso);
+			this.#setMeta("manual_attempts", String(attempts + 1));
+		}
+
 		const timeStr = new Date(startedAtMs).toISOString().slice(11, 16);
 		const bySession = new Map<string, string[]>();
 		for (const sig of signals) {
@@ -779,7 +865,11 @@ export class DreamIndexStore {
 				fallbackLines.push("");
 			}
 		}
-		const fallbackBody = fallbackLines.join("\n").trimEnd();
+		const digest = fallbackLines.join("\n").trimEnd();
+		const fallbackBody =
+			digest.length <= MAX_DIGEST_CHARS
+				? digest
+				: `${digest.slice(0, digest.lastIndexOf("\n", MAX_DIGEST_CHARS)).trimEnd()}\n\n- Additional excerpts omitted.`;
 
 		let consolidatedBody = fallbackBody;
 		let synthesized = false;
@@ -793,7 +883,7 @@ export class DreamIndexStore {
 				dayIso,
 				timeStr,
 				signalsCount: signals.length,
-				rawDigest: `<untrusted-session-signals>\n${fallbackBody}\n</untrusted-session-signals>`,
+				rawDigest: fallbackBody,
 			});
 			if (outcome.spend) {
 				dreamTokens = outcome.spend.total;
@@ -810,15 +900,17 @@ export class DreamIndexStore {
 
 		const sectionText = `## Consolidation (${timeStr} UTC)\n\n${consolidatedBody}`;
 		// Re-read at write time so external edits during synthesis are preserved.
-		const headerIfNew =
-			existsSync(journalFull) && !lstatSync(journalFull).isSymbolicLink()
-				? `${readFileSync(journalFull, "utf8").trimEnd()}\n\n`
-				: `# Daily Memory — ${dayIso}\n\n`;
-		writeFileNoFollow(journalFull, `${headerIfNew}${sectionText.trimEnd()}\n`);
+		this.#confineNotesDir(dailyDir);
+		const headerIfNew = pathStat(journalFull)
+			? `${readNote(journalFull).text.trimEnd()}\n\n`
+			: `# Daily Memory — ${dayIso}\n\n`;
+		const journal = `${headerIfNew}${sectionText.trimEnd()}\n`;
+		if (Buffer.byteLength(journal) > MAX_INDEX_FILE_BYTES)
+			throw new Error("Dream journal reached its daily size limit");
+		writeFileNoFollow(journalFull, journal, (path) => this.#confineNotesDir(path));
 
-		// Maintain non-destructive index summary in `notes/MEMORY.md` if absent.
-		const memoryRootPath = join(this.#notesDir, "MEMORY.md");
-		if (!existsSync(memoryRootPath)) {
+		// Maintain a non-destructive summary at `notes/MEMORY.md`.
+		if (!pathStat(memoryRootPath)) {
 			writeFileNoFollow(
 				memoryRootPath,
 				[
@@ -829,6 +921,7 @@ export class DreamIndexStore {
 					`- Latest daily journal: \`${journalRel}\``,
 					"",
 				].join("\n"),
+				(path) => this.#confineNotesDir(path),
 			);
 		}
 
@@ -911,11 +1004,12 @@ export class DreamIndexStore {
 		return {
 			...(piWorkspace !== undefined ? { piWorkspace } : {}),
 			notesDir: this.#notesDir,
+			...(this.#storageNeedsReview ? { storageNeedsReview: true } : {}),
 			autoDreamEnabled,
 			synthesizer: this.synthesizer(),
 			synthesizerUsage: this.synthesizerUsage(),
-			filesIndexed,
-			chunksIndexed,
+			filesIndexed: this.#storageNeedsReview ? 0 : filesIndexed,
+			chunksIndexed: this.#storageNeedsReview ? 0 : chunksIndexed,
 			pendingSignals: Number(pendingRow?.cnt ?? 0),
 			lastIndexedAtMs,
 			lastDreamAtMs,
