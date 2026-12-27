@@ -2,10 +2,10 @@
 // - Multi-window switcher with unacknowledged bell (`🔔`) and `OSC 7501` status/progress badges.
 // - Focused `Mod+F` scrollback search (`Aa`, `Word`, `.*` linear-time regex, match counter).
 // - `OSC 133` Previous / Next prompt navigation, offline Text / HTML / VT capture download,
-//   clipboard image / file drag-drop upload (`<= 16 MiB` × 8 files, quoted path without `Enter`),
+//   clipboard image / file drag-drop upload (quoted paths without `Enter`),
 //   single-driver `BroadcastChannel` Resume / Take over banner, and `Read`-only `"Watching only"` mode.
 
-import { Button, IconButton, Search } from "@earendil-works/elanor-react";
+import { Button, CopyButton, IconButton, Search } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import {
 	AddIcon,
@@ -37,6 +37,7 @@ import {
 import { LoadingStatus } from "../../shared/loading-status/loading-status.tsx";
 import { SendToAgent } from "../../shared/send-to-agent/send-to-agent.tsx";
 import {
+	WEBTERM_UPLOAD_MAX_BATCH_BYTES,
 	WEBTERM_UPLOAD_MAX_BYTES,
 	WEBTERM_UPLOAD_MAX_FILES,
 	WebtermBidiPreference,
@@ -160,6 +161,11 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 		"connecting",
 	);
 	const [dropActive, setDropActive] = useState(false);
+	const [uploadReceipt, setUploadReceipt] = useState<{ session: SessionId; terminal: string; text: string }>();
+	const receipt =
+		uploadReceipt?.session === session && uploadReceipt.terminal === activeTerminal?.id && accessMode === "use"
+			? uploadReceipt.text
+			: undefined;
 
 	// Search state
 	const [searchOpen, setSearchOpen] = useState(false);
@@ -375,36 +381,34 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 
 	const uploadFilesToActive = useCallback(
 		async (rawFiles: readonly File[]) => {
-			if (!svc || !activeTerminal || accessMode !== "use" || rawFiles.length === 0) return;
+			if (!svc || !activeTerminal?.running || accessMode !== "use" || rawFiles.length === 0) return;
 			try {
 				setErrorText(undefined);
-				const slice = rawFiles.slice(0, WEBTERM_UPLOAD_MAX_FILES);
+				setUploadReceipt(undefined);
+				if (rawFiles.length > WEBTERM_UPLOAD_MAX_FILES) throw new Error(t("uploadTooMany"));
+				let total = 0;
+				for (const f of rawFiles) {
+					if (f.size > WEBTERM_UPLOAD_MAX_BYTES) throw new Error(t("uploadFileTooLarge", f.name || "clipboard"));
+					total += f.size;
+				}
+				if (total > WEBTERM_UPLOAD_MAX_BATCH_BYTES) throw new Error(t("uploadBatchTooLarge"));
+
 				const payloads: WebtermUploadFile[] = [];
-				for (const f of slice) {
-					if (f.size > WEBTERM_UPLOAD_MAX_BYTES) {
-						throw new Error(`File "${f.name || "clipboard"}" exceeds 16 MiB limit.`);
-					}
-					const buf = await f.arrayBuffer();
+				for (const f of rawFiles) {
 					payloads.push({
-						name: f.name || "clipboard.png",
+						name: f.name || ".",
 						mime: f.type || "application/octet-stream",
-						base64: arrayBufferToBase64(buf),
+						base64: arrayBufferToBase64(await f.arrayBuffer()),
 					});
 				}
-				await svc.uploadFiles(
-					{
-						session,
-						terminal: activeTerminal.id,
-						files: payloads,
-					},
-					BACKGROUND_CONTEXT,
-				);
-				handleRef.current?.focus();
+				const terminal = activeTerminal.id;
+				const result = await svc.uploadFiles({ session, terminal, files: payloads }, BACKGROUND_CONTEXT);
+				if (!result.inserted) setUploadReceipt({ session, terminal, text: result.quotedText });
 			} catch (err) {
 				setErrorText(err instanceof Error ? err.message : String(err));
 			}
 		},
-		[svc, session, activeTerminal, accessMode],
+		[svc, session, activeTerminal, accessMode, t],
 	);
 
 	const openSearchBar = useCallback(() => {
@@ -480,7 +484,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 		const bodyEl = bodyRef.current;
 		if (!bodyEl) return;
 		const onDragOver = (ev: DragEvent) => {
-			if (accessMode === "use" && activeTerminal && ev.dataTransfer?.types.includes("Files")) {
+			if (accessMode === "use" && activeTerminal?.running && ev.dataTransfer?.types.includes("Files")) {
 				ev.preventDefault();
 				setDropActive(true);
 			}
@@ -488,7 +492,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 		const onDragLeave = () => setDropActive(false);
 		const onDrop = (ev: DragEvent) => {
 			setDropActive(false);
-			if (accessMode !== "use" || !activeTerminal) return;
+			if (accessMode !== "use" || !activeTerminal?.running) return;
 			const files = Array.from(ev.dataTransfer?.files ?? []);
 			if (files.length === 0) return;
 			ev.preventDefault();
@@ -496,7 +500,7 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 			void uploadFilesToActive(files);
 		};
 		const onPaste = (ev: ClipboardEvent) => {
-			if (accessMode !== "use" || !activeTerminal) return;
+			if (accessMode !== "use" || !activeTerminal?.running) return;
 			const dt = ev.clipboardData;
 			if (!dt || dt.getData("text/plain")) return;
 			const files = Array.from(dt.files ?? []);
@@ -691,6 +695,14 @@ export function WebtermSidePane({ session, conversation, route }: SidePartProps<
 			{openError ? (
 				<div className="rcarmo-webterm-notice">
 					<ErrorLine text={openError} />
+				</div>
+			) : null}
+			{receipt ? (
+				<div className="rcarmo-webterm-notice">
+					<output>{t("uploadSaved")}</output>
+					<CopyButton density="compact" hierarchy="secondary" copiedLabel={t("uploadCopied")} value={receipt}>
+						{t("uploadCopy")}
+					</CopyButton>
 				</div>
 			) : null}
 			{errorText ? (

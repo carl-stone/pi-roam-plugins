@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
@@ -115,7 +115,11 @@ const RemoteMachine = fixture.thing("remote", {
 function remoteMachines() {
 	const hosts = new Map<MachineId, { home: FolderPath; pty: boolean }>();
 	const connects: MachineId[] = [];
-	const opens: { machine: MachineId; options: TerminalOptions }[] = [];
+	const opens: {
+		machine: MachineId;
+		options: TerminalOptions;
+		input: string[];
+	}[] = [];
 	const closes: { machine: MachineId; scope: string; id: string }[] = [];
 	const facet = defineFacet((host) => {
 		thingServer(host, RemoteMachine, {
@@ -131,11 +135,16 @@ function remoteMachines() {
 					assert.ok(config, "no other machine may be reached");
 					const terminals: KeptTerminals = {
 						open: async (options) => {
-							opens.push({ machine, options });
+							const kept = `kept-${opens.length + 1}`;
+							const input: string[] = [];
+							opens.push({ machine, options, input });
 							const handle = {
-								kept: `kept-${opens.length}`,
+								kept,
 								exited: new Promise<number>(() => {}),
-								write: () => options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0),
+								write: (bytes: Uint8Array) => {
+									input.push(new TextDecoder().decode(bytes));
+									options.onData?.(new TextEncoder().encode("mocked native PTY\n"), 0);
+								},
 								resize: () => {},
 								detach: () => {},
 							};
@@ -266,6 +275,31 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 						tag: `${session}:${opened.id}`,
 					});
 
+					const uploadDir = join(source.home, "uploads", session);
+					const input = remotes.opens[0]!.input;
+					const inputBefore = input.length;
+					const notes = { name: "review notes.txt", mime: "text/plain", base64: "aGk=" };
+					await assert.rejects(
+						service.uploadFiles(
+							{ session, terminal: opened.id, files: [notes, { ...notes, base64: "invalid!" }] },
+							call,
+						),
+						/Invalid base64/,
+					);
+					await assert.rejects(readdir(uploadDir), { code: "ENOENT" });
+					assert.equal(input.length, inputBefore);
+					const saved = await service.uploadFiles({ session, terminal: opened.id, files: [notes] }, call);
+					assert.equal(saved.inserted, true);
+					const [target] = saved.paths;
+					assert.ok(target);
+					assert.equal(relative(uploadDir, dirname(target)), "");
+					assert.equal(await readFile(target, "utf8"), "hi");
+					assert.deepEqual(
+						input.slice(inputBefore),
+						[`'${target}'`],
+						"only the quoted path is sent, with no Enter",
+					);
+
 					// Run the same service a pane pick calls, including a different target with an explicit folder.
 					const chosen = await service.openTerminal({ session, machine: other.machine, cwd: selected }, call);
 					assert.equal(chosen.machine, other.machine);
@@ -321,6 +355,11 @@ it("publishes agent-opened Webterms to current and late authorized viewers", asy
 								lateService.openTerminal({ session, machine: other.machine }, lateCall),
 								/not available/,
 							);
+							await assert.rejects(
+								lateService.uploadFiles({ session, terminal: opened.id, files: [notes] }, lateCall),
+								/not available/,
+							);
+							assert.deepEqual(await readdir(uploadDir), [basename(target)]);
 							assert.equal(remotes.opens.length, 3, "Read does not grant Use");
 							assert.deepEqual(
 								lateState.value.map((row) => row.id),

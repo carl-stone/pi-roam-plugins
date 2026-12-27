@@ -61,7 +61,6 @@ import {
 	formatTerminalExport,
 	quoteWebtermUploadPaths,
 	RetainedByteRing,
-	sanitizeWebtermUploadName,
 	stripVtToPlainText,
 	VtMetadataScanner,
 	WEBTERM_RUNTIME_JS_PATH,
@@ -69,8 +68,6 @@ import {
 	WEBTERM_RUNTIME_WASM_PATH,
 	WEBTERM_SCOPE,
 	WEBTERM_SOCKET_PATH,
-	WEBTERM_UPLOAD_MAX_BYTES,
-	WEBTERM_UPLOAD_MAX_FILES,
 	WebtermBidiPreference,
 	WebtermFontSizePreference,
 	WebtermPanePreference,
@@ -79,6 +76,7 @@ import {
 	type WebtermSummary,
 } from "./contract.ts";
 import { webtermPlugin } from "./plugin.ts";
+import { saveWebtermUploads } from "./upload.server.ts";
 
 const TICKET_TTL_MS = 60_000;
 const MAX_TERMINALS_PER_SESSION = 12;
@@ -566,9 +564,6 @@ export default defineFacet((host, self) => {
 					if (!managed || managed.session !== session) {
 						throw invalid("args", `Terminal "${terminal}" not found in this session.`);
 					}
-					if (files.length === 0 || files.length > WEBTERM_UPLOAD_MAX_FILES) {
-						throw invalid("args", `At most ${WEBTERM_UPLOAD_MAX_FILES} files may be uploaded at once.`);
-					}
 					const answer = await machineAnswer(things, session, managed.machine, caller, callCtx);
 					checkMachine(managed.machine, caller, answer);
 
@@ -576,41 +571,14 @@ export default defineFacet((host, self) => {
 					if (!machineHost) {
 						throw invalid("args", "rcarmo.webterm: machine cannot be reached.");
 					}
+					if (!managed.running) throw invalid("args", "Webterm uploads require a running terminal.");
 
-					const uploadDir = joinMachinePath(machineHost.uploads, session, machineHost.platform);
-					const mkRes = await machineHost.env.createDir(uploadDir, { recursive: true }, callCtx);
-					if (!mkRes.ok) {
-						throw invalid("args", `Failed creating uploads directory: ${mkRes.error.message}`);
-					}
-
-					const paths: string[] = [];
-					for (const f of files) {
-						const rawBytes = new Uint8Array(Buffer.from(f.base64, "base64"));
-						if (rawBytes.byteLength > WEBTERM_UPLOAD_MAX_BYTES) {
-							throw invalid("args", `File "${f.name}" exceeds 16 MiB upload limit.`);
-						}
-						const safeBase = sanitizeWebtermUploadName(f.name, f.mime.split("/")[1] ?? "bin");
-						let target = "";
-						for (let attempt = 0; attempt < 16; attempt += 1) {
-							const prefix = randomBytes(4).toString("hex");
-							const cand = joinMachinePath(uploadDir, `${prefix}-${safeBase}`, machineHost.platform);
-							const st = await machineHost.env.fileInfo(cand, callCtx);
-							if (!st.ok && st.error.code === "not_found") {
-								target = cand;
-								break;
-							}
-						}
-						if (!target) throw invalid("args", "Could not allocate unique upload filename.");
-						const wr = await machineHost.env.writeFile(target, rawBytes, callCtx);
-						if (!wr.ok) throw invalid("args", `Failed saving "${safeBase}": ${wr.error.message}`);
-						paths.push(target);
-					}
-
+					const paths = await saveWebtermUploads(machineHost, session, files, callCtx);
 					const quotedText = quoteWebtermUploadPaths(paths, machineHost.platform);
-					if (managed.running) {
-						managed.write(new TextEncoder().encode(quotedText));
-					}
-					return { paths, quotedText };
+					// The Windows connector may start a different shell; never inject PowerShell syntax into it.
+					const inserted = managed.running && machineHost.platform === "posix";
+					if (inserted) managed.write(new TextEncoder().encode(quotedText));
+					return { paths, quotedText, inserted };
 				},
 
 				closeTerminal: async ({ session, terminal }, callCtx) => {

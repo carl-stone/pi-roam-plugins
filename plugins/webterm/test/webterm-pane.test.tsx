@@ -23,6 +23,7 @@ import { useState } from "react";
 import { sendStandIn } from "../../../shared/send-to-agent/test/stand-in.ts";
 import { fixturePage, standIn, standInValue } from "../../../shared/test/component.ts";
 import {
+	WEBTERM_UPLOAD_MAX_BYTES,
 	WebtermBidiPreference,
 	WebtermFontSizePreference,
 	WebtermPanePreference,
@@ -95,6 +96,7 @@ async function openWebtermPane(
 		failFirstAttach = false,
 		secondAttach,
 		allowOpen = false,
+		allowUpload = false,
 		refuseFirstOpen = false,
 		viewport,
 	}: {
@@ -103,6 +105,7 @@ async function openWebtermPane(
 		failFirstAttach?: boolean;
 		secondAttach?: Promise<void>;
 		allowOpen?: boolean;
+		allowUpload?: boolean;
 		refuseFirstOpen?: boolean;
 		viewport?: Viewport;
 	} = {},
@@ -220,7 +223,15 @@ async function openWebtermPane(
 									sendInput: unexpected("sendInput"),
 									readOutput: unexpected("readOutput"),
 									exportCapture: unexpected("exportCapture"),
-									uploadFiles: unexpected("uploadFiles"),
+									uploadFiles: async (args) => {
+										record("uploadFiles", args);
+										if (!allowUpload) throw invalid("args", "Unexpected file upload");
+										return {
+											paths: ["C:\\Demo files\\notes.txt"],
+											quotedText: "'C:\\Demo files\\notes.txt'",
+											inserted: false,
+										};
+									},
 									closeTerminal: unexpected("closeTerminal"),
 								};
 							},
@@ -703,3 +714,57 @@ it("keeps the previous renderer and reports a failed save when preferences are u
 	assert.deepEqual(await page.readPreference(WebtermRendererPreference), initialRenderer);
 	assert.deepEqual(page.errors, []);
 });
+
+for (const viewport of [PHONE, DESKTOP]) {
+	it(`preflights the whole file selection and offers explicit copy at ${viewport.width}px`, async (test) => {
+		const page = await openWebtermPane(test, { viewport, allowUpload: true });
+		const { screen, user } = page;
+		page.render(<PaneHarness />);
+		const terminal = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Webterm input" });
+		const input = document.querySelector<HTMLInputElement>("[data-webterm-pane] input[type=file]");
+		assert.ok(input);
+		const files = ["one.txt", "two.txt", "three.txt"].map((name) => {
+			const file = new File(["hi"], name, { type: "text/plain" });
+			Object.defineProperty(file, "size", { value: WEBTERM_UPLOAD_MAX_BYTES });
+			return file;
+		});
+		const reads = files.map((file) => test.mock.method(file, "arrayBuffer"));
+		fireEvent.change(input, { target: { files } });
+		await screen.findByText("Uploads are limited to 32 MiB per batch.");
+		assert.deepEqual(page.terminalCalls(), [attachCall()]);
+		assert.ok(reads.every((read) => read.mock.callCount() === 0));
+
+		const clipboard = test.mock.method(navigator.clipboard, "writeText", async () => {});
+		fireEvent.change(input, { target: { files: [new File(["hi"], "notes.txt", { type: "text/plain" })] } });
+		const copy = await screen.findByRole("button", { name: "Copy quoted paths" });
+		assert.equal(clipboard.mock.callCount(), 0, "upload does not write to the clipboard automatically");
+		copy.focus();
+		for (const scheme of ["dark", "light"] as const) {
+			await page.behavior.setViewport(viewport, scheme);
+			await waitFor(() => assert.equal(matchMedia("(prefers-color-scheme: dark)").matches, scheme === "dark"));
+			assert.ok(document.activeElement === copy);
+			const bounds = copy.getBoundingClientRect();
+			assert.ok(bounds.left >= 0 && bounds.right <= viewport.width + 1);
+		}
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			assert.deepEqual(
+				clipboard.mock.calls.map((call) => call.arguments),
+				[["'C:\\Demo files\\notes.txt'"]],
+			),
+		);
+		assert.equal(terminal.value, "");
+		assert.deepEqual(page.terminalCalls(), [
+			attachCall(),
+			{
+				method: "uploadFiles",
+				args: {
+					session: testSession,
+					terminal: sampleSummary.id,
+					files: [{ name: "notes.txt", mime: "text/plain", base64: "aGk=" }],
+				},
+			},
+		]);
+		assert.deepEqual(page.errors, []);
+	});
+}
