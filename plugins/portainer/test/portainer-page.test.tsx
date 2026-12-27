@@ -1067,8 +1067,11 @@ it("validates Endpoint Make fields, tests the staged key, and wires Your prefere
 	try {
 		await user.keyboard("{Enter}");
 		await waitFor(
-			() =>
-				assert.equal(page.frames.held().filter((frame) => frame.kind === "call").length, 1, "refresh write sent"),
+			() => {
+				// The gate holds all subsequent calls, not just the preference write.
+				assert.equal(page.frames.held()[0]?.kind, "call", "refresh write sent");
+				assert.equal(minutes.readOnly, true, "refresh write pending");
+			},
 			{ timeout: 5000 },
 		);
 		assert.equal((await page.readPreference(PortainerRefreshMinutesPreference)).value, 5);

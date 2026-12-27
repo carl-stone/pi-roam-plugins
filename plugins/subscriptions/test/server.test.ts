@@ -44,7 +44,7 @@ function jsonResponse(body: unknown, status = 200, headers?: Record<string, stri
 	});
 }
 
-it("keeps Radius credentials on the configured HTTPS gateway and rejects invalid destinations before dispatch", async () => {
+it("binds Radius billing to this Pi’s configured issuer, not credential metadata", async () => {
 	const calls: string[] = [];
 	const fetcher = async (url: string, init: RequestInit) => {
 		calls.push(url);
@@ -55,17 +55,34 @@ it("keeps Radius credentials on the configured HTTPS gateway and rejects invalid
 			current_period: { ends_at: "", actual_charged: 0 },
 		});
 	};
-	for (const raw of [
-		"http://gateway.example",
-		"https://invalid host",
-		"ftp://gateway.example",
-		"https://user@gateway.example",
-	]) {
-		await assert.rejects(fetchRadiusUsage("fixture", fetcher, raw), /HTTPS Radius gateway/);
+	const before = process.env.PI_ROAM_RADIUS_GATEWAY;
+	try {
+		delete process.env.PI_ROAM_RADIUS_GATEWAY;
+		for (const raw of ["", "https://different.example.invalid", "https://other.pi.dev", "http://radius.pi.dev"]) {
+			await assert.rejects(fetchRadiusUsage("fixture", fetcher, raw), /Sign in to Radius again/);
+		}
+		assert.deepEqual(calls, []);
+		await fetchRadiusUsage("fixture", fetcher);
+		assert.deepEqual(calls.splice(0), ["https://radius.pi.dev/v1/billing"]);
+
+		const configured = "https://radius.example.invalid:9443";
+		process.env.PI_ROAM_RADIUS_GATEWAY = configured;
+		for (const [legacy, canonical] of [
+			[undefined, undefined],
+			[undefined, "https://radius.pi.dev"],
+			["https://different.example.invalid", configured],
+			[configured, "https://different.example.invalid"],
+			[undefined, `${configured}/billing`],
+		] as const) {
+			await assert.rejects(fetchRadiusUsage("fixture", fetcher, legacy, canonical), /Sign in to Radius again/);
+		}
+		assert.deepEqual(calls, []);
+		await fetchRadiusUsage("fixture", fetcher, undefined, configured);
+		assert.deepEqual(calls, [`${configured}/v1/billing`]);
+	} finally {
+		if (before === undefined) delete process.env.PI_ROAM_RADIUS_GATEWAY;
+		else process.env.PI_ROAM_RADIUS_GATEWAY = before;
 	}
-	assert.equal(calls.length, 0);
-	await fetchRadiusUsage("fixture", fetcher, "gateway.example:9443/v1");
-	assert.deepEqual(calls, ["https://gateway.example:9443/v1/billing"]);
 });
 
 it("normalises payloads across all eleven Pi Roam subscription and credit usage adapters", async () => {
