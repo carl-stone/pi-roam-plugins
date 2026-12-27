@@ -4,11 +4,11 @@ Add a Linux host to Pi Roam’s machine picker. Use it for sessions, agent work,
 
 ## Before you pair the first machine
 
-Installing the plugin adds the machine type and dashboard. **The Pi operator sets up one parent per Pi.** After that, each remote host needs one installation command.
+Installing the plugin adds the machine type and dashboard. **The Pi operator sets up one parent per Pi.** After that, pair each remote host from its machine settings.
 
-1. On the Linux server that runs Pi, follow [Set up the parent](https://github.com/rcarmo/pi-roam-plugins/tree/main/tools/hydra). Use the [release](https://github.com/rcarmo/pi-roam-plugins/releases) matching this plugin. If the matching release is not available, wait for it or use your own verified build and distribution mirror.
+1. Find the [release](https://github.com/rcarmo/pi-roam-plugins/releases) matching this plugin. In the source at its `pi-roam-hydra-v<VERSION>` tag, follow **Set up the parent** in `tools/hydra/README.md` on the Linux server that runs Pi. If the matching release is not available, wait for it or use your own verified build, instructions and distribution mirror.
 2. Choose who runs the parent. Pi can supervise a locally installed, checksum-pinned executable, including in a container without systemd. Alternatively, run it under your service manager. Use one supervisor, not both. Keep the parent’s private state on persistent storage.
-3. Enable Hydra. On the remote host, check for x86-64 or ARM64 Linux, systemd 250 or later and the [installer prerequisites](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md). You need root for installation, not for daily use.
+3. Enable Hydra. On the remote host, check for x86-64 or ARM64 Linux, systemd 250 or later and the installer prerequisites in `tools/hydra/installation.md` at that tag. You need root for installation, not for daily use.
 
 ## Choose how the machines connect
 
@@ -21,18 +21,18 @@ Relay operators can observe endpoint IDs, network addresses, timing and traffic 
 
 ## Pair a machine
 
-![Hydra settings on a parent with signed discovery enabled](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/hydra-pairing.png)
+1. As a Pi owner, create a named **Hydra machine**. A machine created in a session is only pickable in that session. To use it in new sessions, create it in their parent project. Check who gains **Use** and **Work** there before pairing.
+2. Choose the connection options. Leave **Linux execution account** blank for the managed `pi-hydra` account on a fresh install or to keep a retained binding. To use an existing local non-root account, enter its name and use a matching archive with `--user` support. The installer leaves that account and its home unchanged.
+3. For **Automatic installation**, choose **Create installation command** and **Copy installation command**. Paste it in a private root shell with history, verbose input and tracing off. It detects the architecture, verifies the archive, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
+4. Check **Link status** in machine settings. Both **Connected · Direct** and **Connected · Relay** are valid. Select the machine and a project folder for a session, then run `id -un` in its terminal. Expect `pi-hydra` or the retained or selected account.
 
-1. As a Pi owner, create a **Hydra machine** in the intended workspace. Give it a name and check who has access.
-2. Choose the connection options, then **Create installation command** and **Copy installation command**. An unused command lets its holder claim this machine for ten minutes. Creating another replaces it.
-3. Run the command in a private root shell on the remote host with history and tracing off. Keep it out of chat and logs. The command detects the architecture, checks the archive, installs Hydra and the unmodified `pi-env` daemon, and starts the services.
-4. Check **Link status** in machine settings. Both **Connected · Direct** and **Connected · Relay** are valid. Select the machine and a project folder for a session. Run `id -un` in its terminal. You should see `pi-hydra`.
+For **Manual installation**, verify the matching archive against its release’s `SHA256SUMS` and extract it in a private directory. In the same settings, choose **Create pairing record** and **Copy pairing record**. Run the installer invocation shown there as root in a private terminal. Paste the record and press Enter only at the installer’s `Enter pairing record:` prompt. See **Manual installation** in `tools/hydra/installation.md` at the matching release tag for the terminal steps. Either method issues a single-use invitation that expires after ten minutes. Creating another replaces it. Keep commands and records out of chat and logs.
 
-The `pi-hydra-link` account holds the remote identity. Give `pi-hydra` access only to the project folders it needs. Agents also need **Work** on the machine. A reconnect does not replay an interrupted command. Check what finished before trying again.
+The separate `pi-hydra-link` account holds the remote identity. Pi Roam commands use the execution account’s permissions; give it access only to the project folders it needs. Agents also need **Work** on the machine. A reconnect does not replay an interrupted command. Check what finished before trying again.
 
 ## Provision with an agent
 
-Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection before you grant wider access. The owner handles the private installation command.
+Ask the agent to read `rcarmo.hydra:hydra-provision` with Pi’s Docs tool. It can check prerequisites, explain relay options and verify the connection before you grant wider access. An agent can prepare a verified archive for manual installation. The owner handles the installation command or pairing record privately.
 
 For automatic skill discovery, copy `SKILL.md` from the verified release archive or `skills/hydra-provision/SKILL.md` from the plugin. Run this from the project root on the machine where the agent works, after checking for an existing skill:
 
@@ -58,9 +58,9 @@ Agents can open the pane with `rcarmo__hydra__pane__open({})` or request closure
 
 ## Revoke or replace a machine
 
-A Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the host, invalidates the pairing and clears its history. The machine and its workspace permissions remain. To reconnect the same host, issue a fresh command for the same parent and machine. You can choose a different route in the fresh command; the installer keeps the remote identity and restores the former route if local activation fails. Check permissions again before pairing a replacement host.
+A Pi owner with edit access can choose **Revoke pairing** and confirm. This disconnects the host, invalidates the pairing and clears its history. The machine and its workspace permissions remain. To reconnect the same host, issue a fresh invitation for the same parent and machine. You can choose a different route for the fresh invitation; the installer keeps the remote identity and restores the former route if local activation fails. Check permissions again before pairing a replacement host.
 
-Deleting the machine in Pi also revokes access. Neither operation uninstalls services or erases remote files. To stop retries on a retired host, run `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. See [upgrade, rollback and removal](https://github.com/rcarmo/pi-roam-plugins/blob/main/tools/hydra/installation.md) for managed installations. The installer will not take over accounts from an unmanaged preview.
+Deleting the machine in Pi also revokes access. Neither operation uninstalls services or erases remote files. To stop retries on a retired host, run `systemctl disable --now pi-hydra.service pi-hydra-env.socket`. For upgrade, rollback or removal, see `tools/hydra/installation.md` at the matching release tag. The installer will not take over accounts from an unmanaged preview.
 
 ## Installation
 
