@@ -275,7 +275,7 @@ it("requires a real task handle and checks stopped state and exit status", async
 	);
 });
 
-it("requires a successful storage download task without changing the existing admission tier", async () => {
+it("requires destructive opt-in and a successful storage download task", async () => {
 	const call = {
 		workflow: "storage.download_url",
 		node: "pve-a",
@@ -283,17 +283,19 @@ it("requires a successful storage download task without changing the existing ad
 		download_url: "https://downloads.example.invalid/fixture.iso",
 		filename: "fixture.iso",
 	} as const;
+	await assert.rejects(runProxmoxWorkflow(auth, call, { transport: noRequest() }), /destructive workflows disabled/);
+	const authorised = { ...auth, allowDestructive: true };
 	const noTask = fixture(() => null);
-	await assert.rejects(runProxmoxWorkflow(auth, call, noTask), /did not return a task UPID/);
+	await assert.rejects(runProxmoxWorkflow(authorised, call, noTask), /did not return a task UPID/);
 	assert.deepEqual(
 		noTask.requests.map(({ method }) => method),
 		["POST"],
 	);
 	const failed = fixture(({ method }) => (method === "POST" ? UPID : { status: "stopped", exitstatus: "ERROR" }));
-	await assert.rejects(runProxmoxWorkflow(auth, call, failed), /Proxmox task failed/);
+	await assert.rejects(runProxmoxWorkflow(authorised, call, failed), /Proxmox task failed/);
 	const warned = { status: "stopped", exitstatus: "WARNINGS: 1" };
 	const success = fixture(({ method }) => (method === "POST" ? UPID : warned));
-	const result = await runProxmoxWorkflow(auth, call, success);
+	const result = await runProxmoxWorkflow(authorised, call, success);
 	assert.deepEqual(result.result, {
 		upid: UPID,
 		task: warned,
