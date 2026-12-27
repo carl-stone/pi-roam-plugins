@@ -1291,6 +1291,7 @@ it(
 			);
 			assert.ok(!(await browser.evaluate(`Boolean(document.querySelector('${card}'))`)));
 			assert.equal(countStats(), 2);
+			await browser.click('[data-portainer-env="1"] button[aria-label^="View host"]');
 			await checkCardPreview(
 				page,
 				pi,

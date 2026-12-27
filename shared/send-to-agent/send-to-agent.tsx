@@ -35,7 +35,7 @@ type Recipient = {
 	readonly label: string;
 	readonly change: () => void;
 	readonly changeLabel: string;
-	readonly loadingLabel: string;
+	readonly loading: ReactNode;
 	readonly unavailableLabel: string;
 };
 export type ChooseSendRecipient = (review: (recipient: Recipient) => ReactNode) => ReactNode;
@@ -172,7 +172,7 @@ function ChosenPreview({ recipient, preview }: { recipient: Recipient; preview: 
 		return (
 			<>
 				<RowNote>{recipient.label}</RowNote>
-				<RowNote>{hold.kind === "loading" ? recipient.loadingLabel : recipient.unavailableLabel}</RowNote>
+				{hold.kind === "loading" ? recipient.loading : <RowNote>{recipient.unavailableLabel}</RowNote>}
 				<Button density="compact" hierarchy="tertiary" onClick={recipient.change}>
 					{recipient.changeLabel}
 				</Button>

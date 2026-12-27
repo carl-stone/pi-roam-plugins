@@ -120,7 +120,7 @@ function Conversations({
 			label: `${name} · ${conversation.label}`,
 			change: () => select(null),
 			changeLabel: t("paneSendChangeRecipient"),
-			loadingLabel: t("paneSendLoadingRecipients"),
+			loading: <LoadingStatus label={t("paneSendLoadingRecipients")} />,
 			unavailableLabel: t("paneSendRecipientUnavailable"),
 		})
 	) : (
