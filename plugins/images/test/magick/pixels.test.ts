@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
-import { type IMagickImage, ImageMagick, initializeImageMagick, MagickFormat } from "@imagemagick/magick-wasm";
+import { type IMagickImage, ImageMagick, MagickFormat } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
+import { initialiseMagick } from "../../codec/magick-runtime.ts";
 import { pixelsHandlers } from "../../codec/primitive-pixels.ts";
 import type { PrimitiveContext } from "../../codec/primitives-api.ts";
 import { pixelsSpecs } from "../../magick/pixels.ts";
@@ -41,7 +41,7 @@ const palette = Buffer.from("R0lGODlhAgABAIABAP8AAAAA/yH5BAEAAAEALAAAAAACAAEAAAI
 
 describe("bounded Magick pixel primitives", () => {
 	before(async () => {
-		await initializeImageMagick(await readFile(new URL("../../vendor/raster-codec-scalar.wasm", import.meta.url)));
+		await initialiseMagick();
 	});
 
 	it("copies getArea and getReadOnlyArea rectangles in native channel order", () => {

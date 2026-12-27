@@ -138,7 +138,7 @@ it("discovers and invokes Images tools through actual staged Code Mode", { timeo
 					const inspected=await tools.rcarmo__images__tools__process({action:"info",input:"shape.png"});
 					const resized=await tools.rcarmo__images__tools__process({action:"resize",input:"shape.png",output:"output.webp",width:6});
 					const primitive = await tools.rcarmo__images__tools__help({primitive:"image.crop"});
-					const pipeline = await tools.rcarmo__images__tools__magick({input:"shape.png",output:"pipeline.png",steps:[{op:"image.rotate",args:{degrees:90}},{op:"image.crop",args:{width:4,height:3}}]});
+					const pipeline = await tools.rcarmo__images__tools__magick({input:"shape.png",output:"pipeline.png",steps:[{op:"image.rotate",args:{degrees:90}},{op:"image.crop",args:{width:4,height:3}},{op:"image.statistics"}]});
 					const refusal = await tools.rcarmo__images__tools__magick({input:"shape.png",output:"not-written.png",steps:[{op:"image.read"}]});
 					return {help, inspected, resized, primitive, pipeline, refusal};
 				`,
@@ -157,6 +157,7 @@ it("discovers and invokes Images tools through actual staged Code Mode", { timeo
 			assert.ok((await readFile(join(folder, "output.webp"))).length > 20);
 			assert.match(result, /Crop a rectangle inside/);
 			assert.match(result, /image primitive unavailable/);
+			assert.match(result, /standardDeviation/);
 			assert.equal(PNG.sync.read(await readFile(join(folder, "pipeline.png"))).height, 3);
 			assert.equal((await readdir(folder)).includes("not-written.png"), false);
 		} finally {

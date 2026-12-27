@@ -1,9 +1,8 @@
 // The unprivileged codec process accepts bounded bytes, not workspace paths or code.
 // ImageMagick policy adapted from PiClaw v4.1.3 (MIT). See vendor/PROVENANCE.md.
-import { readFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { ConfigurationFiles, type IMagickImage, initializeImageMagick, ResourceLimits } from "@imagemagick/magick-wasm";
+import type { IMagickImage } from "@imagemagick/magick-wasm";
 import {
 	formats,
 	MAX_EDGE,
@@ -16,6 +15,7 @@ import {
 	type RasterFormat,
 } from "./limits.ts";
 import { runMagick } from "./magick-engine.ts";
+import { initialiseMagick } from "./magick-runtime.ts";
 import { editRaster } from "./raster-edit.ts";
 import { detectRasterFormat, looksLikeSvg } from "./raster-format.ts";
 import { svgRaster, textRaster } from "./svg.ts";
@@ -37,30 +37,6 @@ function checkImage(image: IMagickImage, request: RasterCodecRequest) {
 		throw Error("Image dimensions exceed the pixel budget");
 	}
 	return w * h;
-}
-async function initialise(camera: boolean) {
-	const config = ConfigurationFiles.default;
-	config.policy.data = `<?xml version="1.0"?><policymap>
-		<policy domain="delegate" rights="none" pattern="*"/>
-		<policy domain="filter" rights="none" pattern="*"/>
-		<policy domain="path" rights="none" pattern="*"/>
-		<policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Regular.ttf"/>
-		<policy domain="path" rights="read" pattern="/fonts/Inter-Bold.ttf"/>
-		<policy domain="coder" rights="none" pattern="*"/>
-		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
-		<policy domain="coder" rights="read" pattern="XC"/>
-	</policymap>`;
-	await initializeImageMagick(await readFile(new URL("../vendor/raster-codec-scalar.wasm", import.meta.url)), config);
-	ResourceLimits.width = BigInt(MAX_EDGE);
-	ResourceLimits.height = BigInt(MAX_EDGE);
-	ResourceLimits.area = BigInt(camera ? MAX_JPEG_PIXELS : MAX_PIXELS);
-	ResourceLimits.disk = 0n;
-	ResourceLimits.memory = (camera ? 256n : 128n) * 1024n * 1024n;
-	ResourceLimits.maxMemoryRequest = (camera ? 192n : 64n) * 1024n * 1024n;
-	ResourceLimits.maxProfileSize = 5n * 1024n * 1024n;
-	ResourceLimits.listLength = BigInt(MAX_FRAMES + 1);
-	ResourceLimits.time = 5n;
 }
 
 function inputMatches(bytes: Buffer, format: InputFormat) {
@@ -95,7 +71,7 @@ async function processImage(job: Job, primary: Buffer, overlay?: Buffer): Promis
 		};
 	}
 	const camera = job.input === "jpeg";
-	await initialise(camera);
+	await initialiseMagick(camera);
 	return editRaster(
 		{
 			action: "edit",
@@ -120,7 +96,7 @@ async function run(): Promise<Uint8Array[]> {
 		overlayLength: number;
 	};
 	if (version === 1 && job?.action === "magick") {
-		await initialise(false);
+		await initialiseMagick(false);
 		return resultFrame(await runMagick(job, bytes));
 	}
 	if (

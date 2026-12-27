@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
-import { type IMagickImage, ImageMagick, initializeImageMagick, MagickFormat } from "@imagemagick/magick-wasm";
+import { type IMagickImage, ImageMagick, MagickFormat } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
+import { initialiseMagick } from "../../codec/magick-runtime.ts";
 import { measureHandlers } from "../../codec/primitive-measure.ts";
 import type { PrimitiveContext } from "../../codec/primitives-api.ts";
 import { measureSpecs } from "../../magick/measure.ts";
@@ -50,7 +50,7 @@ const inspectBytes = (image: IMagickImage) =>
 
 describe("bounded Magick measurement primitives", () => {
 	before(async () => {
-		await initializeImageMagick(await readFile(new URL("../../vendor/raster-codec-scalar.wasm", import.meta.url)));
+		await initialiseMagick();
 	});
 
 	it("reports scalar compare distortion without modifying the inspected frame", () => {

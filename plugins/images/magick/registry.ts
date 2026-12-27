@@ -1,8 +1,10 @@
 import { geometrySpecs } from "./geometry.ts";
 import { bindingInventory, imageProperties } from "./inventory.ts";
+import { measureSpecs } from "./measure.ts";
+import { pixelsSpecs } from "./pixels.ts";
 import { type Args, type PrimitiveId, type PrimitiveSpec, validate } from "./spec.ts";
 
-export const specs: readonly PrimitiveSpec[] = [...geometrySpecs];
+export const specs: readonly PrimitiveSpec[] = [...geometrySpecs, ...measureSpecs, ...pixelsSpecs];
 export const byId = new Map<string, PrimitiveSpec>(specs.map((entry) => [entry.id, entry]));
 if (byId.size !== specs.length) throw Error("Duplicate primitive descriptor");
 const nonCallable: Partial<Record<PrimitiveId, string>> = {

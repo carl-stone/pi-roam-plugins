@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import {
 	type IMagickImage,
 	type IMagickImageCollection,
@@ -13,7 +12,10 @@ import {
 import { byId, checkSteps, MAX_SEQUENCE, MAX_SOURCES } from "../magick/registry.ts";
 import { type PrimitiveId, type Value, validate } from "../magick/spec.ts";
 import { formats, MAX_EDGE, MAX_FRAMES, MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, type RasterFormat } from "./limits.ts";
+import { interFont } from "./magick-runtime.ts";
 import { geometryHandlers } from "./primitive-geometry.ts";
+import { measureHandlers } from "./primitive-measure.ts";
+import { pixelsHandlers } from "./primitive-pixels.ts";
 import type { PrimitiveContext, PrimitiveHandler } from "./primitives-api.ts";
 import { rasterFormats } from "./raster-edit.ts";
 import { detectRasterFormat } from "./raster-format.ts";
@@ -21,22 +23,12 @@ import { svgRaster } from "./svg.ts";
 import type { ByteSource, MagickJob, RasterCodecResult } from "./types.ts";
 
 const handlers = new Map<string, PrimitiveHandler>();
-for (const family of [geometryHandlers])
+for (const family of [geometryHandlers, measureHandlers, pixelsHandlers])
 	for (const [id, handler] of Object.entries(family)) {
 		if (!handler || handlers.has(id) || !byId.has(id)) throw Error("Invalid image primitive handler");
 		handlers.set(id, handler);
 	}
 if (handlers.size !== byId.size) throw Error("Missing image primitive handler");
-
-const fonts = new Set<string>();
-function interFont(weight: "regular" | "bold" = "regular") {
-	const name = weight === "bold" ? "Inter-Bold.ttf" : "Inter-Regular.ttf";
-	if (!fonts.has(name)) {
-		Magick.addFont(name, readFileSync(new URL(`../vendor/fonts/${name}`, import.meta.url)));
-		fonts.add(name);
-	}
-	return name;
-}
 
 function checkExtent(width: number, height: number, frames = 1): number {
 	if (
