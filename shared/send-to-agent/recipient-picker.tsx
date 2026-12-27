@@ -41,7 +41,7 @@ export function RecipientPicker({ t, review }: Props) {
 	const chooseSession = (
 		<>
 			<strong>{t("paneSendRecipient")}</strong>
-			{sessions.length > 10 && (
+			{(sessions.length > 10 || search !== "") && (
 				<SearchField
 					placeholder={t("paneSendSearchSessions")}
 					clearLabel={t("paneSendClearSearch")}

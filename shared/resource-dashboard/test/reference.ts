@@ -158,7 +158,7 @@ export function detachedSharing(pi: WorkspaceId, name: string) {
 			await pick("Conversation", "Main conversation");
 			await within(dialog).findByText("Review session · Main conversation");
 			const context = `${scope}\n${item}`;
-			assert.equal(preview()?.textContent, context);
+			await waitFor(() => assert.equal(preview()?.textContent, context));
 			assert.deepEqual(sent, []);
 			const note = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Optional note" });
 			await page.user.type(note, "Draft for this recipient");
