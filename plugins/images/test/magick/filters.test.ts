@@ -1,31 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { before, it } from "node:test";
-import {
-	ConfigurationFiles,
-	type IMagickImage,
-	ImageMagick,
-	initializeImageMagick,
-	MagickFormat,
-} from "@imagemagick/magick-wasm";
+import { type IMagickImage, ImageMagick, MagickFormat } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
+import { initialiseMagick } from "../../codec/magick-runtime.ts";
 import { filtersHandlers } from "../../codec/primitive-filters.ts";
 import { filtersSpecs } from "../../magick/filters.ts";
 import { type Args, type PrimitiveId, validate } from "../../magick/spec.ts";
 
-before(async () => {
-	const config = ConfigurationFiles.default;
-	config.policy.data = `<?xml version="1.0"?><policymap>
-		<policy domain="delegate" rights="none" pattern="*"/><policy domain="filter" rights="none" pattern="*"/>
-		<policy domain="path" rights="none" pattern="*"/><policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
-		<policy domain="coder" rights="none" pattern="*"/>
-		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
-	</policymap>`;
-	await initializeImageMagick(
-		await readFile(new URL("../../vendor/raster-codec-scalar.wasm", import.meta.url)),
-		config,
-	);
-});
+before(() => initialiseMagick());
 
 // A bright impulse, texture and a pronounced vertical edge make different effects measurable.
 function makeFixture(size = 32, alpha = 255) {

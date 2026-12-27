@@ -1,34 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { before, it } from "node:test";
-import {
-	AlphaAction,
-	ConfigurationFiles,
-	type IMagickImage,
-	ImageMagick,
-	initializeImageMagick,
-	MagickColor,
-	MagickFormat,
-} from "@imagemagick/magick-wasm";
+import { AlphaAction, type IMagickImage, ImageMagick, MagickColor, MagickFormat } from "@imagemagick/magick-wasm";
 import { PNG } from "pngjs";
+import { initialiseMagick } from "../../codec/magick-runtime.ts";
 import { colourHandlers } from "../../codec/primitive-colour.ts";
 import { colourSpecs } from "../../magick/colour.ts";
 import { type Args, type PrimitiveId, validate } from "../../magick/spec.ts";
 
-before(async () => {
-	const config = ConfigurationFiles.default;
-	// Use a memory PNG fixture with the same disabled delegates and path policy as the codec.
-	config.policy.data = `<?xml version="1.0"?><policymap>
-		<policy domain="delegate" rights="none" pattern="*"/><policy domain="filter" rights="none" pattern="*"/>
-		<policy domain="path" rights="none" pattern="*"/><policy domain="path" rights="read|write" pattern="/tmp/magick-*"/>
-		<policy domain="coder" rights="none" pattern="*"/>
-		<policy domain="coder" rights="read|write" pattern="{JPEG,PNG,GIF,WEBP,TIFF,AVIF,HEIC}"/>
-	</policymap>`;
-	await initializeImageMagick(
-		await readFile(new URL("../../vendor/raster-codec-scalar.wasm", import.meta.url)),
-		config,
-	);
-});
+before(() => initialiseMagick());
 
 const bands = [
 	[16, 16, 16, 255],

@@ -13,6 +13,9 @@ import { byId, checkSteps, MAX_SEQUENCE, MAX_SOURCES } from "../magick/registry.
 import { type PrimitiveId, type Value, validate } from "../magick/spec.ts";
 import { formats, MAX_EDGE, MAX_FRAMES, MAX_INPUT, MAX_OUTPUT, MAX_PIXELS, type RasterFormat } from "./limits.ts";
 import { interFont } from "./magick-runtime.ts";
+import { colourHandlers } from "./primitive-colour.ts";
+import { compressionHandlers } from "./primitive-compression.ts";
+import { filtersHandlers } from "./primitive-filters.ts";
 import { geometryHandlers } from "./primitive-geometry.ts";
 import { measureHandlers } from "./primitive-measure.ts";
 import { pixelsHandlers } from "./primitive-pixels.ts";
@@ -23,7 +26,14 @@ import { svgRaster } from "./svg.ts";
 import type { ByteSource, MagickJob, RasterCodecResult } from "./types.ts";
 
 const handlers = new Map<string, PrimitiveHandler>();
-for (const family of [geometryHandlers, measureHandlers, pixelsHandlers])
+for (const family of [
+	geometryHandlers,
+	measureHandlers,
+	pixelsHandlers,
+	colourHandlers,
+	filtersHandlers,
+	compressionHandlers,
+])
 	for (const [id, handler] of Object.entries(family)) {
 		if (!handler || handlers.has(id) || !byId.has(id)) throw Error("Invalid image primitive handler");
 		handlers.set(id, handler);
@@ -138,6 +148,7 @@ export async function runMagick(job: MagickJob, buffer: Buffer): Promise<RasterC
 		job.steps,
 		job.sources.map(({ id }) => id),
 		!!job.format,
+		job.format,
 	);
 	if (job.sources.some(({ id }) => typeof id !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(id)))
 		throw Error("Invalid image source identifier");

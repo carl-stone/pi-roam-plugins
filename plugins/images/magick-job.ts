@@ -79,6 +79,7 @@ export function validateJob(args: MagickInput) {
 		args.steps as Step[],
 		sources.map(({ id }) => id),
 		!!output,
+		format,
 	);
 	return { input, output, format, sources, steps };
 }

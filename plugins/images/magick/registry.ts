@@ -1,10 +1,21 @@
+import type { RasterFormat } from "../codec/limits.ts";
+import { colourSpecs } from "./colour.ts";
+import { compressionSpecs } from "./compression.ts";
+import { filtersSpecs } from "./filters.ts";
 import { geometrySpecs } from "./geometry.ts";
 import { bindingInventory, imageProperties } from "./inventory.ts";
 import { measureSpecs } from "./measure.ts";
 import { pixelsSpecs } from "./pixels.ts";
 import { type Args, type PrimitiveId, type PrimitiveSpec, validate } from "./spec.ts";
 
-export const specs: readonly PrimitiveSpec[] = [...geometrySpecs, ...measureSpecs, ...pixelsSpecs];
+export const specs: readonly PrimitiveSpec[] = [
+	...geometrySpecs,
+	...measureSpecs,
+	...pixelsSpecs,
+	...colourSpecs,
+	...filtersSpecs,
+	...compressionSpecs,
+];
 export const byId = new Map<string, PrimitiveSpec>(specs.map((entry) => [entry.id, entry]));
 if (byId.size !== specs.length) throw Error("Duplicate primitive descriptor");
 const nonCallable: Partial<Record<PrimitiveId, string>> = {
@@ -28,7 +39,12 @@ export const MAX_STEPS = 12;
 export const MAX_SOURCES = 4;
 export const MAX_SEQUENCE = 8;
 
-export function checkSteps(steps: readonly Step[], sources: readonly string[], willWrite: boolean): CheckedStep[] {
+export function checkSteps(
+	steps: readonly Step[],
+	sources: readonly string[],
+	willWrite: boolean,
+	outputFormat?: RasterFormat,
+): CheckedStep[] {
 	if (!Array.isArray(steps) || steps.length === 0 || steps.length > MAX_STEPS)
 		throw Error("Image pipelines require 1–12 steps");
 	const permitted = new Set(sources);
@@ -41,6 +57,9 @@ export function checkSteps(steps: readonly Step[], sources: readonly string[], w
 			throw Error(`Step ${index + 1} has unexpected fields`);
 		const descriptor = byId.get(step.op);
 		if (!descriptor) throw Error(`Step ${index + 1}: image primitive unavailable; use help for the inventory`);
+		if (descriptor.outputFormats && (!outputFormat || !descriptor.outputFormats.includes(outputFormat))) {
+			throw Error(`Step ${index + 1} requires ${descriptor.outputFormats.join(" or ").toUpperCase()} output`);
+		}
 		const args = step.args ?? {};
 		validate(descriptor.args, args, `step ${index + 1} args`);
 		for (const field of descriptor.sourceFields ?? []) {

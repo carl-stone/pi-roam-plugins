@@ -1,3 +1,5 @@
+import type { RasterFormat } from "../codec/limits.ts";
+
 // Data-only descriptors, shared by discovery, the host and the isolated child.
 export type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 export type Args = Record<string, Value>;
@@ -63,6 +65,8 @@ export type PrimitiveSpec = {
 	example: Args;
 	/** Names of arguments holding pre-authorised auxiliary source identifiers. */
 	sourceFields?: readonly string[];
+	/** Explicit output formats for an encoder-specific operation. */
+	outputFormats?: readonly RasterFormat[];
 	/** Useful for reported variants that the binding supports but the plugin does not offer. */
 	restrictions?: string;
 };
