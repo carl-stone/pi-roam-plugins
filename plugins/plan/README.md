@@ -4,6 +4,12 @@ Share a checklist with the agent and other people in a session. Open **Plan** fr
 
 [![Three of six steps complete, one in progress and two pending. The Plan pane shows 50% progress.](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/plan-pane.png)](https://rcarmo.github.io/pi-roam-plugins/assets/screenshots/plan-pane.png)
 
+## Follow progress in the conversation
+
+A successful Plan tool update shows a read-only **Plan** card while that revision is still current. The count covers the whole checklist. The card shows up to six steps, including the in-progress step, and uses top-level Markdown headings to group them. An ellipsis marks a shortened label. A newer change anywhere in the session removes the old card.
+
+Choose **Open Plan** to see the full checklist. This focuses an existing Plan tab without changing its draft or conversation. A new tab follows the session view’s conversation. **Enable plan pane** also controls whether the card offers this button. Read access is required to see the card.
+
 ## Work through a plan
 
 Anyone with read access can follow progress. You need **Send** access to edit the plan or submit it to the agent.

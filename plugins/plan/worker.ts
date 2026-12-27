@@ -12,6 +12,7 @@ import {
 	forbidden,
 	int,
 	invalid,
+	type JsonObject,
 	lit,
 	obj,
 	oneOf,
@@ -30,6 +31,7 @@ import {
 	hook,
 	LiveDoc,
 	type Message,
+	type ToolOutcome,
 	type UserMessage,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -72,6 +74,7 @@ import {
 	utf8ByteLength,
 } from "./contract.ts";
 import { planPlugin } from "./plugin.ts";
+import { isPlanResultRevision, PLAN_NAMESPACE } from "./result-subject.ts";
 
 export type StoredSessionPlan = {
 	adopted: boolean;
@@ -93,8 +96,6 @@ export const SessionPlanDoc = defineDoc<StoredSessionPlan>({
 		revision: 0,
 	}),
 });
-
-const PLAN_NAMESPACE = "rcarmo__plan";
 
 /**
  * Upper bound on `beforeRequest` snapshot-commit retries under contention.
@@ -226,6 +227,18 @@ function unwrapMutationForTool(result: PlanMutationResult): StructuredSessionPla
 	return result.plan;
 }
 
+/** Durable supplies the outcome only for a successful settled call, including after a retry. */
+function mutationSubject(_args: object, outcome?: ToolOutcome): JsonObject {
+	const answer = outcome?.structuredOutput;
+	if (!answer || typeof answer !== "object" || Array.isArray(answer) || answer.adopted !== true) return {};
+	return isPlanResultRevision(answer.revision) ? { revision: answer.revision } : {};
+}
+
+function unifiedSubject(args: object, outcome?: ToolOutcome): JsonObject {
+	if (!outcome || preparePlanArguments(args).action === "read") return {};
+	return mutationSubject(args, outcome);
+}
+
 import { PlanPaneCloseRequests, servePlanPaneClose } from "./pane-close.worker.ts";
 
 export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost<PiRoamPrincipal>) => {
@@ -332,6 +345,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const unifiedPlanTool = defineTool({
 			name: `${PLAN_NAMESPACE}__plan`,
+			subject: unifiedSubject,
 			description:
 				"Read or mutate the current session's 3-state Plan checklist (`action`: `read`/`get`, `patch`, `update`, `edit`, `write`/`set`, or `reset`). Normalizes at most one `in_progress` (`[-]`) item.",
 			parameters: obj({
@@ -365,6 +379,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const patchTool = defineTool({
 			name: `${PLAN_NAMESPACE}__patch`,
+			subject: mutationSubject,
 			description:
 				"Applies batch `patches` (`add`, `update`, or `remove`) to the session's Plan checklist by 1-based `index` or unique `match`, normalizing at most one `in_progress` item.",
 			parameters: obj({
@@ -378,6 +393,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const updateTool = defineTool({
 			name: `${PLAN_NAMESPACE}__update`,
+			subject: mutationSubject,
 			description:
 				"Replaces the session's Plan checklist with structured `{ explanation?, plan: [{ step, status }] }` items (`pending`, `in_progress`, or `completed`; at most one `in_progress`).",
 			parameters: obj({
@@ -392,6 +408,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const editTool = defineTool({
 			name: `${PLAN_NAMESPACE}__edit`,
+			subject: mutationSubject,
 			description:
 				"Applies atomic exact-text `edits` (`replace`, `delete`, `insert_after`, `insert_before`, `append`, `prepend`) to the session's Plan Markdown.",
 			parameters: obj({
@@ -409,6 +426,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const writeTool = defineTool({
 			name: `${PLAN_NAMESPACE}__write`,
+			subject: mutationSubject,
 			description:
 				"Replaces the session's whole Plan Markdown checklist (normalized with at most one `[-]` in-progress item; <= 64 KiB).",
 			parameters: obj({
@@ -422,6 +440,7 @@ export default defineFacet((host: import("@earendil-works/pi-roam/v1").FacetHost
 
 		const resetTool = defineTool({
 			name: `${PLAN_NAMESPACE}__reset`,
+			subject: mutationSubject,
 			description: "Resets the session's Plan checklist back to the default 5-item checklist.",
 			parameters: obj({
 				expectedRevision: opt(int({ min: 0 })),

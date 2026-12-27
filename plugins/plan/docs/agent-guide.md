@@ -22,4 +22,4 @@ Batch `add`, `update` or `remove` operations by unique text or 1-based index. Ke
 
 Confirm before replacing shared work with `rcarmo__plan__update` (structured steps), `rcarmo__plan__write` (Markdown, up to 64 KiB) or `rcarmo__plan__reset` (five starter items). Pass `expectedRevision` each time. New writes accept up to 512 tasks with 4,000 characters each. Legacy reads retain every status; use the raw Markdown to recover a long label.
 
-People need Read to follow and Send to edit or submit. **Save and send** can steer a running turn. `rcarmo__plan__pane__close({})` requests closure but leaves unsaved drafts open.
+People need Read to follow and Send to edit or submit. A successful tool mutation can show a read-only checklist in the conversation while that revision is current. **Open Plan** opens or focuses the pane for the person who clicks it. It does not publish a draft or send a request. **Save and send** is a separate pane action that can steer a running turn. `rcarmo__plan__pane__close({})` requests closure but leaves unsaved drafts open.
