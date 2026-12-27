@@ -15,6 +15,7 @@ import {
 	withAbortSignal,
 } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
+import { reconnectMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import {
 	owner,
 	person,
@@ -50,6 +51,7 @@ it("requires a live owner approval, then installs once via private native stdin"
 	await writeFile(join(dir, "distribution"), distribution);
 	await writeFile(join(dir, "trace"), "");
 	await writeFile(join(dir, "writes"), "");
+	await writeFile(join(dir, "mode"), "ok");
 	const trace = async () =>
 		(await readFile(join(dir, "trace"), "utf8"))
 			.trim()
@@ -86,10 +88,16 @@ it("requires a live owner approval, then installs once via private native stdin"
 				);
 			const machine = (await make(Hydra.name, "Hydra endpoint")) as HydraId;
 			const transport = (await make(Fixture.name, "Trusted Linux guest")) as MachineId;
-			const propose = (machine: HydraId, via = transport) =>
-				server.host.root(async (c) => (await c.get(Provision, {})).propose({ machine, transport: via }, c), ctx, {
-					principal: worker,
-				});
+			const propose = (machine: HydraId, via = transport, execution_user?: string) =>
+				server.host.root(
+					async (c) =>
+						(await c.get(Provision, {})).propose(
+							{ machine, transport: via, ...(execution_user === undefined ? {} : { execution_user }) },
+							c,
+						),
+					ctx,
+					{ principal: worker },
+				);
 			const status = (operation: string, principal: typeof worker | typeof by = worker) =>
 				server.host.root(async (c) => (await c.get(Provision, {})).status({ operation }, c), ctx, {
 					principal,
@@ -124,11 +132,14 @@ it("requires a live owner approval, then installs once via private native stdin"
 				assert.fail("Provisioning did not finish");
 			};
 
+			for (const invalid of ["root", "pi-hydra-link", "not an account", "--bad", "me\n"]) {
+				await assert.rejects(propose(machine, transport, invalid));
+			}
 			harness.respond([
 				() =>
 					fauxAssistantMessage(
 						fauxToolCall(CODEMODE_TOOL_NAME, {
-							code: `return await tools.rcarmo__hydra__provision__request(${JSON.stringify({ machine, transport })})`,
+							code: `return await tools.rcarmo__hydra__provision__request(${JSON.stringify({ machine, transport, execution_user: "me" })})`,
 						}),
 						{ stopReason: "toolUse" },
 					),
@@ -140,12 +151,16 @@ it("requires a live owner approval, then installs once via private native stdin"
 			const { operation } = JSON.parse(result.text.slice(result.text.indexOf("{")));
 			assert.deepEqual(await status(operation), { status: "awaiting approval" });
 			const row = await review();
-			assert.match(row.description, /Hydra endpoint.*Trusted Linux guest.*rendezvous lookup off/);
+			assert.match(
+				row.description,
+				/Hydra endpoint.*as root on Trusted Linux guest.*existing Linux account me\. Rendezvous lookup stays off/,
+			);
+			assert.equal((row.input as { execution_user?: string }).execution_user, "me");
 			assert.equal(
 				Object.keys(row.input as object)
 					.sort()
 					.join(),
-				"machine,machineName,transport,transportKind,transportName",
+				"execution_user,machine,machineName,transport,transportKind,transportName",
 			);
 			await assert.rejects(answer(row.request, true, other));
 			await assert.rejects(status(operation, { kind: "worker", session: "different-session" as SessionId }));
@@ -163,13 +178,17 @@ it("requires a live owner approval, then installs once via private native stdin"
 			assert.deepEqual(env, { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" });
 			assert.equal(inheritEnv, false);
 			assert.deepEqual(argv.slice(0, 3), ["/bin/sh", "-eu", "-c"]);
-			assert.match(argv[3], /sha256sum -c[\s\S]*\/bin\/sh \.\/install\.sh/);
+			assert.match(
+				argv[3],
+				/id -u\)[\s\S]*sha256sum -c[\s\S]*hydra-installer-ready-v1[\s\S]*\/bin\/sh \.\/install\.sh --user "\$4"/,
+			);
 			assert.ok(argv[3].includes(archivePreparation({ base: "$1", x64: "$2", arm64: "$3" }).join("\n")));
 			assert.deepEqual(argv.slice(4), [
 				"hydra-install",
 				"https://release.invalid/hydra",
 				"1".repeat(64),
 				"2".repeat(64),
+				"me",
 			]);
 
 			for (const [mode, expected] of [
@@ -181,10 +200,26 @@ it("requires a live owner approval, then installs once via private native stdin"
 				const next = (await make(Hydra.name, mode)) as HydraId;
 				await writeFile(join(dir, "mode"), mode);
 				const receipt = await propose(next);
-				await answer((await review()).request, mode !== "reject");
+				const defaultReview = await review();
+				assert.match(defaultReview.description, /managed or retained Linux account/);
+				await answer(defaultReview.request, mode !== "reject");
 				await finished(receipt.operation, expected);
 				await assert.rejects(stat(join(dir, slotOf(next), "invite")), { code: "ENOENT" });
 			}
+			assert.ok((await trace()).slice(1).every(({ argv }) => argv.at(-1) === ""));
+			for (const mode of ["nonroot", "no-ready", "unexpected"]) {
+				const next = (await make(Hydra.name, mode)) as HydraId;
+				await writeFile(join(dir, "mode"), mode);
+				const receipt = await propose(next, transport, "me");
+				await answer((await review()).request, true);
+				await finished(receipt.operation, "failed");
+				for (const name of ["invite", ".provisioning"]) {
+					await assert.rejects(stat(join(dir, slotOf(next), name)), { code: "ENOENT" });
+				}
+			}
+			assert.equal(await readFile(join(dir, "writes"), "utf8"), "write\n".repeat(4), "no stdin without readiness");
+			const processes = (await trace()).length;
+			assert.equal(processes, 7);
 			const stale = (await make(Hydra.name, "stale review")) as HydraId;
 			const nonlinux = (await make(Fixture.name, "Non-Linux endpoint")) as MachineId;
 			await writeFile(join(dir, "mode"), "nonlinux");
@@ -192,7 +227,7 @@ it("requires a live owner approval, then installs once via private native stdin"
 			const wrongPlatform = await propose(stale, nonlinux);
 			await answer((await review()).request, true);
 			await finished(wrongPlatform.operation, "failed");
-			assert.equal((await trace()).length, 4, "no process on a non-Linux endpoint");
+			assert.equal((await trace()).length, processes, "no process on a non-Linux endpoint");
 			await assert.rejects(stat(join(dir, slotOf(stale), "invite")), { code: "ENOENT" });
 
 			for (const malformed of [
@@ -217,6 +252,13 @@ it("requires a live owner approval, then installs once via private native stdin"
 			await answer((await review()).request, true);
 			await finished(staleName.operation, "refused");
 			await assert.rejects(stat(join(dir, slotOf(stale), "invite")), { code: "ENOENT" });
+			await writeFile(join(dir, "mode"), "ok");
+			const staleConnection = await propose(stale);
+			// An SSH settings change also drops the kept connection. The Thing and name stay the same.
+			await server.host.root((c) => reconnectMachine(transport, c), ctx);
+			await answer((await review()).request, true);
+			await finished(staleConnection.operation, "refused");
+			await assert.rejects(stat(join(dir, slotOf(stale), "invite")), { code: "ENOENT" });
 
 			const manual = await propose(stale);
 			const manualOptions = { mode: "auto", relay: "", rendezvous: true, executionUser: "labuser" };
@@ -226,7 +268,7 @@ it("requires a live owner approval, then installs once via private native stdin"
 			await answer((await review()).request, true);
 			await finished(manual.operation, "refused");
 			assert.equal(await ticketMatches(), true);
-			assert.equal((await trace()).length, 4, "no process for stale reviews or a pending manual record");
+			assert.equal((await trace()).length, processes, "no process for stale reviews or a pending manual record");
 
 			const revoked = (await make(Hydra.name, "revoked")) as HydraId;
 			const receipt = await propose(revoked);
@@ -248,8 +290,9 @@ it("requires a live owner approval, then installs once via private native stdin"
 			await writeFile(join(dir, "mode"), "paused");
 			const paused = await propose(revoked);
 			await answer((await review()).request, true);
-			for (let i = 0; i < 120 && (await trace()).length === 4; i++) await delay(25);
-			assert.equal((await trace()).length, 5);
+			for (let i = 0; i < 120 && (await trace()).length === processes; i++) await delay(25);
+			assert.equal((await trace()).length, processes + 1);
+			assert.equal(await readFile(join(dir, "writes"), "utf8"), "write\n".repeat(4), "process start is not ready");
 			await things.setRole({ ...role, role: "none" }, ctx);
 			await writeFile(join(dir, "resume"), "");
 			await finished(paused.operation, "failed");
@@ -316,7 +359,7 @@ it("requires a live owner approval, then installs once via private native stdin"
 			await utimes(join(folder, ".provisioning"), expired, expired);
 			await assert.rejects(thatAttempt.validate());
 			await thatAttempt.retire();
-			assert.equal((await trace()).length, 5, "no extra dispatch or replay");
+			assert.equal((await trace()).length, processes + 1, "no extra dispatch or replay");
 		} finally {
 			await harness.close(ctx);
 		}

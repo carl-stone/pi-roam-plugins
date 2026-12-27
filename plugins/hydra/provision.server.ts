@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
 	allow,
+	awaitWithContext,
 	BACKGROUND_CONTEXT,
 	type Context,
 	type Ctx,
@@ -35,6 +36,7 @@ import { directory, type ProvisionDistribution, provisionDistribution, provision
 import { hydraPlugin } from "./plugin.ts";
 import { type Proposal, Provision, ProvisionReview, type ProvisionStatus, reviewMs } from "./provision-contract.ts";
 import { type InstallTransport, machineInstaller } from "./provision-transport.server.ts";
+import { validExecutionUser } from "./setup.ts";
 
 type Selection = Static<typeof Proposal>;
 type Operation = Selection & {
@@ -168,6 +170,8 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			return {
 				propose: async (input, ctx) => {
 					if (principal.kind !== "worker" || !services) throw refused();
+					const executionUser = input.execution_user === "pi-hydra" ? "" : (input.execution_user ?? "");
+					if (!validExecutionUser(executionUser)) throw refused();
 					const { runtime, keep, lifetime } = services;
 					const parentDir = () => directory(runtime().dataDir);
 					const session = principal.session;
@@ -196,16 +200,36 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 						active.delete(input.transport);
 					};
 					try {
+						// Bind the review to the kept connection as it stands now. A name and Thing ID
+						// survive an SSH address or credential change; the keeper's connection does not.
+						const reach = async (c: Context) => {
+							const remote = await keep().reach(input.transport, target.kind, c);
+							if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv)) throw refused();
+							return remote.env.connection;
+						};
+						const preflight = withAbortSignal(AbortSignal.timeout(15_000), ctx);
+						const connection = await reach(preflight);
+						const connectionSession = await awaitWithContext(connection.session(), preflight);
+						const checkConnection = async (c: Context) => {
+							if (
+								(await reach(c)) !== connection ||
+								(await awaitWithContext(connection.session(), c)) !== connectionSession
+							)
+								throw refused();
+						};
+						await authority(operation, owner, ctx);
 						const { request } = await raiseAsServer(
 							things,
 							ProvisionReview,
 							{
 								workspace: session,
 								input: {
-									...input,
+									machine: input.machine,
+									transport: input.transport,
 									machineName: slot.name,
 									transportName: target.name,
 									transportKind: target.kind,
+									...(executionUser ? { execution_user: executionUser } : {}),
 								},
 								by: { kind: "agent", session },
 								to: [owner],
@@ -249,26 +273,19 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 													throw refused();
 											};
 											await check();
+											await checkConnection(installCtx);
 											operation.status = "installing";
 											operation.status = await executeInstall(
 												dir,
 												input.machine,
 												setup,
 												async (archive, stdin, ctx) => {
-													const remote = await keep().reach(input.transport, target.kind, ctx);
-													if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv))
-														throw refused();
-													const connection = remote.env.connection;
+													await checkConnection(ctx);
 													await check();
-													return machineInstaller(connection)(
+													return machineInstaller(connection, executionUser)(
 														archive,
 														async () => {
-															const current = await keep().reach(input.transport, target.kind, ctx);
-															if (
-																!(current?.env instanceof RemoteExecutionEnv) ||
-																current.env.connection !== connection
-															)
-																throw refused();
+															await checkConnection(ctx);
 															return stdin();
 														},
 														ctx,

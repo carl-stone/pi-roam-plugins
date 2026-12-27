@@ -17,7 +17,7 @@ export function contributeProvisionTools(host: FacetHost<PiRoamPrincipal>): void
 					defineTool({
 						name: "rcarmo__hydra__provision__request",
 						description:
-							"Ask the Pi owner to approve installing Hydra. Pass the unpaired Hydra machine Thing ID as machine and the already configured remote root Machine Thing ID as transport. The owner approves in the Inbox. No invitation is returned.",
+							"Ask the Pi owner to approve installing Hydra. Pass the unpaired Hydra Machine Thing ID as machine and an existing trusted native root Machine Thing ID as transport. Optionally set execution_user to an existing non-root Linux account; omit it for the managed or retained account. Hydra does not elevate the transport. The owner approves in Inbox. No invitation is returned.",
 						parameters: Proposal,
 						structuredOutputSchema: ProvisionReceipt,
 						replay: "unsafe",
