@@ -285,7 +285,7 @@ export const ICON_ITEMS: readonly IconManifestItem[] = [
 		tierLabel: "STUDIO",
 		roamManifestIcon: "image",
 		subtitle: "Offline image tools",
-		summary: "Inspect, edit and convert workspace images, rasterise SVG and create GIFs using PiClaw’s WASM codec.",
+		summary: "Inspect, edit and convert workspace images, rasterise SVG and create GIFs with ImageMagick WASM.",
 		...itemPaths("images"),
 	},
 	{
