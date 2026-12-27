@@ -56,6 +56,8 @@ jobs:
           persist-credentials: false
       - name: Exercise upgrades, rollback and identity recovery without root
         run: python3 tools/hydra/test-install.py
+      - name: Exercise private delivery helpers without live hosts
+        run: python3 -B tools/hydra/handoff_test.py
 
   build:
     permissions:

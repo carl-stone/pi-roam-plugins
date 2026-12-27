@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
 	awaitWithContext,
@@ -32,7 +33,14 @@ import {
 import { MachineConnections, type MachineKeep } from "@earendil-works/pi-roam/v1/server/environments";
 import { Hydra } from "./contract.ts";
 import { pairingPin } from "./grants.ts";
-import { directory, type ProvisionDistribution, provisionDistribution, provisionInvitation } from "./invite.ts";
+import { listHandoffs, readHandoff, runHandoff } from "./handoff.server.ts";
+import {
+	directory,
+	installationBlock,
+	type ProvisionDistribution,
+	provisionDistribution,
+	provisionInvitation,
+} from "./invite.ts";
 import { hydraPlugin } from "./plugin.ts";
 import { type Proposal, Provision, ProvisionReview, type ProvisionStatus, reviewMs } from "./provision-contract.ts";
 import { type InstallTransport, machineInstaller } from "./provision-transport.server.ts";
@@ -129,13 +137,13 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		const personKey = callerKey({ kind: "person", person: owner, name: "" });
 		const things = await ctx.get(Things, {});
 		const ownerAccess = await ctx.get(OwnerAccess, { callerKey: personKey });
-		const answer = (thing: typeof machine | typeof transport, key: typeof personKey) =>
+		const answer = (thing: typeof machine | NonNullable<typeof transport>, key: typeof personKey) =>
 			things.answerOf({ workspace, thing, callerKey: key }, ctx);
 		const [slot, target, workerSlot, workerTarget, places] = await Promise.all([
 			answer(machine, personKey),
-			answer(transport, personKey),
+			transport === undefined ? undefined : answer(transport, personKey),
 			answer(machine, callerKey(principal)),
-			answer(transport, callerKey(principal)),
+			transport === undefined ? undefined : answer(transport, callerKey(principal)),
 			things.archivedOf({ workspaces: [workspace] }, ctx),
 		]);
 		if (
@@ -149,15 +157,19 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 			!slot.ticks.includes("pair") ||
 			workerSlot?.kind !== Hydra.name ||
 			workerSlot.version !== slot.version ||
-			!workerSlot.ticks.includes("work") ||
-			target?.implements !== Machine.name ||
-			target.kind === ThisDevice.name ||
-			!target.ticks.includes("use") ||
-			workerTarget?.kind !== target.kind ||
-			workerTarget.implements !== Machine.name ||
-			workerTarget.version !== target.version ||
-			!workerTarget.ticks.includes("work") ||
-			String(machine) === String(transport)
+			!workerSlot.ticks.includes("work")
+		)
+			throw refused();
+		if (
+			transport !== undefined &&
+			(target?.implements !== Machine.name ||
+				target.kind === ThisDevice.name ||
+				!target.ticks.includes("use") ||
+				workerTarget?.kind !== target.kind ||
+				workerTarget.implements !== Machine.name ||
+				workerTarget.version !== target.version ||
+				!workerTarget.ticks.includes("work") ||
+				String(machine) === String(transport))
 		)
 			throw refused();
 		ctx.abortSignal?.throwIfAborted();
@@ -168,8 +180,19 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 		Provision,
 		(_params, principal) => {
 			return {
+				handoffs: async (ctx) => {
+					if (principal.kind !== "worker" || !services) throw refused();
+					const dir = directory(services.runtime().dataDir);
+					const handoffs = (await listHandoffs(dir))
+						.filter((item) => item.workspace === principal.session)
+						.map(({ id, label, delivery }) => ({ id, label, delivery }));
+					ctx.abortSignal?.throwIfAborted();
+					return { handoffs };
+				},
 				propose: async (input, ctx) => {
 					if (principal.kind !== "worker" || !services) throw refused();
+					const { transport, handoff } = input;
+					if ((transport === undefined) === (handoff === undefined)) throw refused();
 					const executionUser = input.execution_user === "pi-hydra" ? "" : (input.execution_user ?? "");
 					if (!validExecutionUser(executionUser)) throw refused();
 					const { runtime, keep, lifetime } = services;
@@ -191,32 +214,100 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 					for (const [id, entry] of operations) {
 						if (entry.expires + 15 * 60_000 < Date.now()) operations.delete(id);
 					}
-					if (active.has(input.machine) || active.has(input.transport) || operations.size >= 128) throw refused();
+					const profile =
+						handoff === undefined ? undefined : await readHandoff(dir, handoff).catch(() => undefined);
+					if (handoff !== undefined && profile?.workspace !== session) throw refused();
+					const lock = transport ?? `handoff:${profile?.id}`;
+					if (active.has(input.machine) || active.has(lock) || operations.size >= 128) throw refused();
 					active.add(input.machine);
-					active.add(input.transport);
+					active.add(lock);
 					const id = randomUUID();
 					const release = () => {
 						active.delete(input.machine);
-						active.delete(input.transport);
+						active.delete(lock);
 					};
+					// Profiles can wait for first boot. Leave time to retire the invitation before expiry.
+					const installMs = profile ? 9 * 60_000 : 180_000;
 					try {
-						// Bind the review to the kept connection as it stands now. A name and Thing ID
-						// survive an SSH address or credential change; the keeper's connection does not.
-						const reach = async (c: Context) => {
-							const remote = await keep().reach(input.transport, target.kind, c);
-							if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv)) throw refused();
-							return remote.env.connection;
-						};
-						const preflight = withAbortSignal(AbortSignal.timeout(15_000), ctx);
-						const connection = await reach(preflight);
-						const connectionSession = await awaitWithContext(connection.session(), preflight);
-						const checkConnection = async (c: Context) => {
-							if (
-								(await reach(c)) !== connection ||
-								(await awaitWithContext(connection.session(), c)) !== connectionSession
-							)
-								throw refused();
-						};
+						let checkTransport: (ctx: Context) => Promise<void>;
+						let install: InstallTransport;
+						const transportReview: {
+							transport?: NonNullable<typeof transport>;
+							handoff?: string;
+							destination?: string;
+							delivery?: "private-stdin" | "retained-payload";
+							transportName: string;
+							transportKind: string;
+						} = profile
+							? {
+									handoff: profile.id,
+									transportName: profile.label,
+									transportKind: "handoff",
+									destination: profile.destination,
+									delivery: profile.delivery,
+								}
+							: {
+									...(transport === undefined ? {} : { transport }),
+									transportName: target?.name ?? "",
+									transportKind: target?.kind ?? "",
+								};
+						if (profile) {
+							checkTransport = async (c) => {
+								const current = await readHandoff(dir, profile.id);
+								if (current.revision !== profile.revision || current.workspace !== session) throw refused();
+								c.abortSignal?.throwIfAborted();
+							};
+							install = async (archive, stdin, c) => {
+								await checkTransport(c);
+								const record = await stdin();
+								await checkTransport(c);
+								const result = await runHandoff(
+									profile,
+									`${installationBlock(archive, executionUser, record.trimEnd())}\n`,
+									c,
+								);
+								// The runner may have submitted an irreversible remote operation even when it exits non-zero.
+								if (!result) throw refused();
+								if (profile.delivery === "retained-payload") {
+									// A first-boot runner can report that it submitted the job before the guest comes up.
+									while (!(await pairingPin(dir, input.machine))?.usable) {
+										await delay(2_000, undefined, { signal: c.abortSignal });
+									}
+								}
+								c.abortSignal?.throwIfAborted();
+								return true;
+							};
+						} else {
+							if (!transport || !target) throw refused();
+							// A name and Thing ID survive an SSH address or credential change; the kept connection does not.
+							const reach = async (c: Context) => {
+								const remote = await keep().reach(transport, target.kind, c);
+								if (remote?.platform !== "posix" || !(remote.env instanceof RemoteExecutionEnv))
+									throw refused();
+								return remote.env.connection;
+							};
+							const preflight = withAbortSignal(AbortSignal.timeout(15_000), ctx);
+							const connection = await reach(preflight);
+							const connectionSession = await awaitWithContext(connection.session(), preflight);
+							checkTransport = async (c) => {
+								if (
+									(await reach(c)) !== connection ||
+									(await awaitWithContext(connection.session(), c)) !== connectionSession
+								)
+									throw refused();
+							};
+							install = async (archive, stdin, c) => {
+								await checkTransport(c);
+								return machineInstaller(connection, executionUser)(
+									archive,
+									async () => {
+										await checkTransport(c);
+										return stdin();
+									},
+									c,
+								);
+							};
+						}
 						await authority(operation, owner, ctx);
 						const { request } = await raiseAsServer(
 							things,
@@ -225,10 +316,8 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 								workspace: session,
 								input: {
 									machine: input.machine,
-									transport: input.transport,
 									machineName: slot.name,
-									transportName: target.name,
-									transportKind: target.kind,
+									...transportReview,
 									...(executionUser ? { execution_user: executionUser } : {}),
 								},
 								by: { kind: "agent", session },
@@ -264,42 +353,31 @@ export function serveProvision(host: FacetHost<PiRoamPrincipal>, self: FacetSelf
 											const check = async () => {
 												const current = await authority(operation, owner, installCtx);
 												if (
-													current.target.kind !== target.kind ||
-													current.target.version !== target.version ||
-													current.target.name !== target.name ||
+													current.target?.kind !== target?.kind ||
+													current.target?.version !== target?.version ||
+													current.target?.name !== target?.name ||
 													current.slot.name !== slot.name ||
 													parentDir() !== dir
 												)
 													throw refused();
 											};
 											await check();
-											await checkConnection(installCtx);
+											await checkTransport(installCtx);
 											operation.status = "installing";
 											operation.status = await executeInstall(
 												dir,
 												input.machine,
 												setup,
-												async (archive, stdin, ctx) => {
-													await checkConnection(ctx);
-													await check();
-													return machineInstaller(connection, executionUser)(
-														archive,
-														async () => {
-															await checkConnection(ctx);
-															return stdin();
-														},
-														ctx,
-													);
-												},
+												install,
 												check,
 												installCtx,
 											);
 										},
-										withAbortSignal(AbortSignal.timeout(180_000), run),
+										withAbortSignal(AbortSignal.timeout(installMs), run),
 									);
 								},
 								withAbortSignal(
-									AbortSignal.any([lifetime, AbortSignal.timeout(reviewMs + 180_000)]),
+									AbortSignal.any([lifetime, AbortSignal.timeout(reviewMs + installMs)]),
 									BACKGROUND_CONTEXT,
 								),
 							)

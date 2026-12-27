@@ -1,13 +1,17 @@
-import { admin, bool, method, obj, oneOf, opt, Server, type Static, str } from "@earendil-works/pi-roam/v1";
+import { admin, arr, bool, method, obj, oneOf, opt, Server, type Static, str } from "@earendil-works/pi-roam/v1";
 import { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import type { HydraId } from "./contract.ts";
 import { hydraPlugin } from "./plugin.ts";
 
 export const reviewMs = 5 * 60_000;
 const ExecutionUser = opt(str({ max: 32 }));
+const HandoffId = str({ min: 1, max: 48, pattern: "^[a-z][a-z0-9-]*$" });
+const Delivery = oneOf("private-stdin", "retained-payload");
+export const Handoffs = obj({ handoffs: arr(obj({ id: HandoffId, label: str(), delivery: Delivery }), { max: 32 }) });
 export const Proposal = obj({
 	machine: str<HydraId>({ min: 1, max: 200 }),
-	transport: MachineId,
+	transport: opt(MachineId),
+	handoff: opt(HandoffId),
 	execution_user: ExecutionUser,
 });
 export const ProvisionReceipt = obj({ operation: str({ min: 36, max: 36 }) });
@@ -18,7 +22,10 @@ export const ProvisionReview = hydraPlugin.request("provision-review", {
 	version: 1,
 	input: obj({
 		machine: str(),
-		transport: MachineId,
+		transport: opt(MachineId),
+		handoff: opt(HandoffId),
+		destination: opt(str()),
+		delivery: opt(Delivery),
 		machineName: str(),
 		transportName: str(),
 		transportKind: str(),
@@ -31,11 +38,28 @@ export const ProvisionReview = hydraPlugin.request("provision-review", {
 	raisedBy: "agents",
 	title: "Install Hydra on a machine",
 	lasts: reviewMs,
-	describe: ({ machineName, machine, transportName, transportKind, transport, execution_user }) => {
+	describe: ({
+		machineName,
+		machine,
+		transportName,
+		transportKind,
+		transport,
+		handoff,
+		destination,
+		delivery,
+		execution_user,
+	}) => {
 		const account = execution_user
 			? `Run Hydra work as the existing Linux account ${execution_user}.`
 			: "Run Hydra work as the managed or retained Linux account.";
-		return `Pair ${machineName} (${machine}) by installing Hydra as root on ${transportName} (${transportKind}, ${transport}). ${account} Rendezvous lookup stays off.`;
+		const target = handoff
+			? `${transportName} (${handoff}) → ${destination}`
+			: `${transportName} (${transportKind}, ${transport})`;
+		const retention =
+			delivery === "retained-payload"
+				? " This channel may retain the setup block, including its single-use invitation."
+				: "";
+		return `Pair ${machineName} (${machine}) by installing Hydra as root on ${target}. ${account} Rendezvous lookup stays off.${retention}`;
 	},
 });
 
@@ -46,6 +70,7 @@ export const Provision = hydraPlugin.remote("provision", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	methods: {
+		handoffs: method(undefined, Handoffs),
 		propose: method(Proposal, ProvisionReceipt),
 		status: method(ProvisionReceipt, obj({ status: ProvisionStatus })),
 	},

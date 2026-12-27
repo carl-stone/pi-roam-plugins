@@ -299,6 +299,75 @@ it("requires a live owner approval, then installs once via private native stdin"
 			assert.equal(await readFile(join(dir, "writes"), "utf8"), "write\n".repeat(4));
 			await assert.rejects(stat(join(dir, slotOf(revoked), "invite")), { code: "ENOENT" });
 
+			// The same approval works for a private handoff; agents cannot supply or read its script.
+			const waiting = (await make(Hydra.name, "Handoff target")) as HydraId;
+			const handoffs = join(dir, "handoffs");
+			await mkdir(handoffs, { mode: 0o700 });
+			const profileFile = join(handoffs, "guest.json");
+			const signalFile = join(dir, "handoff-called");
+			const pinFolder = join(dir, slotOf(waiting));
+			const script = `umask 077
+set -f
+record=
+while IFS= read -r line; do
+  case "$line" in '  sh ./install.sh --user me '*) IFS= read -r record;; esac
+done
+set -- $record
+[ "$#" = 4 ] && [ "$2" = public ] && [ "$3" = '${slotOf(waiting)}' ]
+[ "$4" = "$(cat '${pinFolder}/invite')" ]
+printf '%s' '${"4".repeat(64)}' > '${pinFolder}/peer'
+printf '%s\n' handoff >> '${signalFile}'
+printf '%s\n' "$record" >&2`;
+			const profile = {
+				workspace: harness.session,
+				label: "Lab QEMU handoff",
+				destination: "Lab cluster, VM 42",
+				delivery: "retained-payload",
+				script,
+			};
+			const save = (next = profile) => writeFile(profileFile, JSON.stringify(next), { mode: 0o600 });
+			await save();
+			const access = <T>(
+				run: (c: Parameters<Parameters<typeof server.host.root>[0]>[0]) => Promise<T>,
+				session = harness.session,
+			) => server.host.root(run, ctx, { principal: { kind: "worker", session } });
+			const list = (session = harness.session) =>
+				access(async (c) => (await c.get(Provision, {})).handoffs(c), session);
+			const ask = (extra: object = {}) =>
+				access(async (c) =>
+					(await c.get(Provision, {})).propose(
+						{
+							machine: waiting,
+							handoff: "guest",
+							execution_user: "me",
+							...extra,
+						},
+						c,
+					),
+				);
+			assert.deepEqual(await list(), {
+				handoffs: [{ id: "guest", label: "Lab QEMU handoff", delivery: "retained-payload" }],
+			});
+			assert.deepEqual(await list("different-session" as SessionId), { handoffs: [] });
+			await assert.rejects(ask({ transport }));
+			await assert.rejects(ask({ handoff: "unknown" }));
+			const pendingProfile = await ask();
+			const handoffReview = await review();
+			assert.match(handoffReview.description, /Lab cluster, VM 42.*Linux account me.*may retain the setup block/);
+			assert.equal("script" in (handoffReview.input as object), false);
+			await assert.rejects(stat(signalFile), { code: "ENOENT" });
+			await assert.rejects(stat(join(pinFolder, "invite")), { code: "ENOENT" });
+			await save({ ...profile, destination: "Changed destination" });
+			await answer(handoffReview.request, true);
+			await finished(pendingProfile.operation, "refused");
+			await assert.rejects(stat(signalFile), { code: "ENOENT" });
+			await save();
+			const chosenProfile = await ask();
+			await answer((await review()).request, true);
+			await finished(chosenProfile.operation, "paired");
+			assert.equal(await readFile(signalFile, "utf8"), "handoff\n");
+			await assert.rejects(stat(join(pinFolder, "invite")), { code: "ENOENT" });
+
 			// An automatic install cannot replace a live manual invite or be displaced mid-run by one.
 			const setup = await provisionDistribution(dir, revoked);
 			assert.equal(setup.route, "public");
