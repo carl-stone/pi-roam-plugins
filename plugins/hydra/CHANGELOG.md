@@ -1,3 +1,10 @@
+## [0.3.1] - 2026-12-27
+
+- Request installation over a trusted native Machine connection. A Pi owner approves it in Inbox; the pairing record stays on the installer’s private input.
+- Bound worker channels and pairing work, reserve capacity for authenticated reconnects and check revocation independently of admission.
+- Recheck pairing authority when state changes, keep invitation rotations durable and allow owners to revoke unusable pins.
+- Bound automatic archive downloads and require HTTPS. Refuse accidental downgrades during an upgrade; verified rollback still works.
+
 ## [0.3.0] - 2026-12-27
 
 - Choose an existing non-root Linux account for commands, Files and terminals, or keep the managed `pi-hydra` account.
