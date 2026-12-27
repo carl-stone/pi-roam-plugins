@@ -32,6 +32,7 @@ import {
 	SessionParts,
 	type SideCommandsProps,
 	sidePart,
+	toolCard,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect } from "react";
 import { closableSidePaneIds } from "../../shared/pane-close/pane-close.ts";
@@ -40,10 +41,13 @@ import { messages, PlanContextEntry, PlanPaneClose, PlanPanePreference } from ".
 import { PlanPane, planPaneRoute } from "./contract.web.ts";
 import { PlanIcon } from "./icon.tsx";
 import { PlanSidePane } from "./plan-pane.tsx";
+import { planResultCard } from "./plan-result.tsx";
 import { planPlugin } from "./plugin.ts";
+import { PLAN_RESULT_TOOLS } from "./result-subject.ts";
 
+export { ChecklistStatusGlyph as PlanStatusGlyph } from "./checklist-preview.tsx";
 export { PlanIcon } from "./icon.tsx";
-export { PlanChecklistView, PlanSidePane, PlanStatusGlyph } from "./plan-pane.tsx";
+export { PlanChecklistView, PlanSidePane } from "./plan-pane.tsx";
 
 export const OpenPlanPaneCommand: Command = {
 	id: planPlugin.id("open-pane"),
@@ -82,23 +86,23 @@ function PlanSessionCommands({ open }: SideCommandsProps<ConversationKey | undef
 	return null;
 }
 
-function makePlanSidePart(inMenu: boolean): SessionPart {
-	return sidePart({
-		token: PlanPane,
-		title: messages.message("paneTitle"),
-		icon: PlanIcon,
-		route: planPaneRoute,
-		component: PlanSidePane,
-		tabName: PaneCloseWatcher,
-		keepMounted: true, // A background tab keeps its local draft and source history.
+const PLAN_SIDE_PART = sidePart({
+	token: PlanPane,
+	title: messages.message("paneTitle"),
+	icon: PlanIcon,
+	route: planPaneRoute,
+	component: PlanSidePane,
+	tabName: PaneCloseWatcher,
+	keepMounted: true, // A background tab keeps its local draft and source history.
+	opens: "menu",
+	commands: PlanSessionCommands,
+});
 
-		opens: inMenu ? "menu" : "open",
-		...(inMenu ? { commands: PlanSessionCommands } : {}),
-	});
-}
-
-const PLAN_MENU_PARTS: readonly SessionPart[] = [makePlanSidePart(true)];
-const PLAN_HIDDEN_PARTS: readonly SessionPart[] = [makePlanSidePart(false)];
+const PLAN_MENU_PARTS: readonly SessionPart[] = [PLAN_SIDE_PART];
+// Keep the hosted component and tab reporter mounted when only the navigation preference changes.
+const PLAN_HIDDEN_PARTS: readonly SessionPart[] = [
+	PLAN_SIDE_PART.slot === "side" ? { ...PLAN_SIDE_PART, opens: "open", commands: undefined } : PLAN_SIDE_PART,
+];
 const CURRENT_PREFS = ["current"] as const;
 
 export default defineFacet((host, self) => {
@@ -106,6 +110,7 @@ export default defineFacet((host, self) => {
 
 	// Keep `PlanContextEntry` invisible in the chat transcript while preserving its model-context contribution.
 	entryRenderer(self, PlanContextEntry, () => null);
+	for (const tool of PLAN_RESULT_TOOLS) toolCard(self, tool, planResultCard);
 
 	let setMenuInParts: ((inMenu: boolean) => void) | undefined;
 	contribute(host, planPlugin.id("session-parts"), (contribSelf) => {
