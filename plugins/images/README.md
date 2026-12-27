@@ -8,7 +8,7 @@ Paths are relative to the conversation’s working folder. The agent needs Work 
 
 SVG rendering uses bundled fonts only. It accepts shapes, text, gradients and local fragment references; external resources, stylesheets, scripts, embedded images and foreign markup are refused. Characters outside Inter’s coverage may be missing. Use `strip_metadata: true` when preparing a file to share; supported profiles can otherwise survive encoding.
 
-The authored code is MIT. [Third-party notices](./vendor/PROVENANCE.md) document the codec, resvg and Inter licences, exact assets and replacement instructions.
+The authored code is MIT. [Third-party notices](https://github.com/rcarmo/pi-roam-plugins/blob/main/plugins/images/vendor/PROVENANCE.md) document the codec, resvg and Inter licences, exact assets and replacement instructions.
 
 ## Installation
 
