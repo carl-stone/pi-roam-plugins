@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.12] - 2026-12-27
+
+- Require destructive opt-in before a node downloads a URL into storage.
+
 ## [0.2.11] - 2026-12-26
 
 - Require destructive opt-in for guest-agent execution and host-level create options. Keep backup restores separate from ordinary guest creation.

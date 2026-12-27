@@ -12,7 +12,7 @@ Inspect `api("rcarmo__proxmox__cluster")` in Code Mode. Use `rcarmo__proxmox__cl
 
 ## Check authority before changes
 
-New clusters default to read-only. People with Edit manage the token and guardrails. Running commands through the QEMU guest agent (`vm.agent.exec`) also requires destructive opt-in. The token also limits access. Keep credentials private and respect refusals.
+New clusters default to read-only. People with Edit manage the token and guardrails. Running commands through the QEMU guest agent (`vm.agent.exec`) and downloading into node storage (`storage.download_url`) also require destructive opt-in. The token also limits access. Keep credentials private and respect refusals.
 
 Confirm the precise target, downtime and recovery plan before changes such as a restart, migration or rollback. Check workflow restrictions first. Use `backup.restore` for backups, with the source storage, backup volume, and QEMU or LXC guest type when needed. Leave `force` off unless the person explicitly approved replacing a guest. Read the task status before retrying an interrupted operation.
 
