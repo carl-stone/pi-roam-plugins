@@ -591,6 +591,32 @@ exec "$@"
         self.assertFalse((self.home / "invite").exists())
         self.assertEqual(self.state()["events"].count("groupadd pi-hydra-link"), 1)
 
+    def test_upgrade_refuses_downgrade_and_preserves_explicit_rollback(self):
+        self.fake_binary("pi-roam-hydra", "1.9.9")
+        self.run_installer()
+        former = os.readlink(self.bin / "current")
+        self.fake_binary("pi-roam-hydra", "1.10.0")
+        self.run_installer("upgrade")
+        newer = os.readlink(self.bin / "current")
+        self.assertNotEqual(former, newer)
+        self.assert_deployment(newer)
+        self.assertEqual(os.readlink(self.bin / "previous"), former)
+
+        before = self.state()["events"]
+        self.fake_binary("pi-roam-hydra", "1.9.9")
+        self.assertIn("older than the installed release", self.run_installer("upgrade", code=1))
+        self.assert_deployment(newer)
+        self.assertEqual(os.readlink(self.bin / "previous"), former)
+        self.assertEqual(sorted(x.name for x in self.bin.glob("release.*")), sorted([former, newer]))
+        for malformed in ("1.10", "1.010.0", "1.10.0-rc.1"):
+            self.fake_binary("pi-roam-hydra", malformed)
+            self.assertIn("Cannot determine the bundled", self.run_installer("upgrade", code=1))
+        self.assertEqual(self.state()["events"], before)
+
+        self.run_installer("rollback")
+        self.assert_deployment(former)
+        self.assertEqual(os.readlink(self.bin / "previous"), newer)
+
     def test_activation_failure_and_interrupted_upgrade(self):
         self.run_installer(route="auto")
         old = os.readlink(self.bin / "current")

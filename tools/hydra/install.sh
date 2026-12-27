@@ -154,6 +154,25 @@ if [ "$action" = pair ]; then
     unset record
 fi
 
+hydra_version() (
+    output=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C "$1" --version 9<&-) || exit 1
+    case $output in 'pi-roam-hydra '*) version=${output#pi-roam-hydra };; *) exit 1;; esac
+    case $version in ''|*[!0-9.]*) exit 1;; esac
+    printf '%s\n' "$version" | awk -F '[.]' '
+        NF != 3 { exit 1 }
+        { for (i=1; i<=3; i++) if ($i !~ /^(0|[1-9][0-9]*)$/) exit 1; print }'
+)
+not_older() {
+    LC_ALL=C awk -v offered="$1" -v installed="$2" 'BEGIN {
+        split(offered, a, "[.]"); split(installed, b, "[.]");
+        for (i=1; i<=3; i++) {
+            # Compare decimal digits exactly, without awk numeric rounding.
+            if (length(a[i]) != length(b[i])) exit (length(a[i]) < length(b[i]));
+            if ("v" a[i] != "v" b[i]) exit ("v" a[i] < "v" b[i]);
+        }
+    }'
+}
+
 bundle_check() {
     bundle=$(pwd -P)
     root_dir "$bundle" && trusted_path "$bundle" sticky || fail 'Extract the verified archive in a trusted root-owned directory.'
@@ -175,8 +194,7 @@ bundle_check() {
             END { exit !(n==20 && b[1]==127 && b[2]==69 && b[3]==76 && b[4]==70 &&
                 b[5]==2 && b[6]==1 && b[7]==1 && b[19]==machine && b[20]==0) }' || fail "Wrong native architecture: $bc_file"
     done
-    hv=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C ./pi-roam-hydra --version 9<&-) || fail 'Cannot run the bundled pi-roam-hydra.'
-    case $hv in 'pi-roam-hydra '[0-9]*) :;; *) fail 'Unexpected pi-roam-hydra version output.';; esac
+    hv=$(hydra_version ./pi-roam-hydra) || fail 'Cannot determine the bundled pi-roam-hydra version.'
     ev=$(timeout -k 2 10 env -i PATH="$PATH" LC_ALL=C ./pi-env --version 9<&-) || fail 'Cannot run the bundled pi-env.'
     [ "$ev" = 'pi-env 1.12.0' ] || fail 'This installer requires the bundled pi-env 1.12.0.'
 }
@@ -764,7 +782,11 @@ case $action in
         if [ "$current" = - ]; then new=$(make_release); fi;;
     upgrade)
         [ "$current" != - ] || fail 'No Hydra deployment to upgrade. Pair from this bundle instead.'
-        if ! same_bundle; then new=$(make_release); next_previous=$current; fi;;
+        if ! same_bundle; then
+            cv=$(hydra_version "$bin/$current/pi-roam-hydra") || fail 'Cannot determine the installed Hydra version.'
+            not_older "$hv" "$cv" || fail 'This bundle is older than the installed release. Use rollback to restore the previous release.'
+            new=$(make_release); next_previous=$current
+        fi;;
     rollback)
         [ "$current" != - ] && [ "$previous" != - ] || fail 'No previous Hydra deployment to roll back to.'
         new=$previous; next_previous=$current;;

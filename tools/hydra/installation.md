@@ -48,7 +48,7 @@ If local service activation fails, the installer tries to restore the previous r
 
 ## Upgrade, roll back or uninstall
 
-Download the intended release for the host, authenticate its checksum, and extract it in a trusted root-owned directory. When extracting as root, use `tar --no-same-owner --no-same-permissions -xzf`. From that directory, run one of these commands as root; none takes an invitation:
+Get the intended archive from the official release or a mirror you trust. Check it against the expected SHA-256 digest before running its installer. A checksum downloaded from the same source checks the file’s integrity; it does not independently authenticate the publisher. Extract the archive in a trusted root-owned directory with `tar --no-same-owner --no-same-permissions -xzf`. From that directory, run one of these commands as root; none takes an invitation:
 
 ```sh
 sh install.sh upgrade
@@ -56,7 +56,7 @@ sh install.sh rollback
 sh install.sh uninstall
 ```
 
-- `upgrade` replaces the selected release and retains the former release. A separate pairing command never replaces an installed release. `rollback` swaps the current and previous releases. Both preserve the boot enablement and running state of the link and socket. The link reconnects, and in-flight channels may fail. Neither command stops accepted pi-env service instances.
+- `upgrade` replaces the selected release and retains the former release. It refuses an archive older than the installed release. Use `rollback` to swap the current and retained releases deliberately. A pairing command never replaces an installed release. Upgrade and rollback preserve the boot enablement and running state of the link and socket. The link reconnects, and in-flight channels may fail. Neither command stops accepted pi-env service instances.
 - If activation fails, the installer tries to restore the previous release and unit state. If interrupted, the next invocation with a verified installer tries to restore that state before continuing. Activation checks local systemd state; a running service does not establish that the parent is reachable. Check the machine in Pi Roam after maintenance.
 - `uninstall` removes the managed units and binaries. Close active pi-env sessions and kept terminals first. It retains the execution and link accounts, their homes, and the ownership and enrolment records under `/usr/local/lib/pi-hydra`. A later install for the same parent and slot uses the retained key. To revoke access, remove the machine pairing at the parent as a separate step.
 
